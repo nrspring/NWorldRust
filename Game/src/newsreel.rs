@@ -137,6 +137,9 @@ pub enum Event {
     PersonBorn { name: String, parent: String, country: Option<CountryId> },
     /// The subject is a newborn, the child of the person called `parent`, who was named `name`.
     ChildNamed { name: String, parent: String },
+    /// The subject is a person, called `name`, who the player marked to have no more children, or with `no_more` false, let
+    /// have them again.
+    PersonChildrenSet { name: String, no_more: bool },
     /// The subject is a person who was called `from` and is now `title` `name`.
     PersonRenamed { from: String, name: String, title: String },
     /// The subject is a kind of title, called `name`, and it was added when the first person of the kind joined.
@@ -635,6 +638,8 @@ impl News {
                 None => format!("{parent}, a nomad, has a child"),
             },
             Event::ChildNamed { ref name, ref parent } => format!("{parent}'s child is named {name}"),
+            Event::PersonChildrenSet { ref name, no_more: true } => format!("{name} is to have no more children"),
+            Event::PersonChildrenSet { ref name, no_more: false } => format!("{name} may have children again"),
             Event::PersonRenamed { ref from, ref name, ref title } => {
                 if from == name {
                     format!("{name} takes the title {title}")

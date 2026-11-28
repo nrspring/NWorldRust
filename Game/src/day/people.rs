@@ -29,7 +29,7 @@ impl DaySave {
         let type_name = title_type::clean_name(title_type)?;
         let title_type = self.title_type_id(type_name);
         let id = PersonId::new();
-        self.people.push(Person { id, name: name.clone(), title: title.clone(), title_type, country: Some(country), at: None, points: DAILY_POINTS, age_days: 0, parent: None, unnamed_child_of: None, in_fort: None, aboard: None });
+        self.people.push(Person { id, name: name.clone(), title: title.clone(), title_type, country: Some(country), at: None, points: DAILY_POINTS, age_days: 0, no_more_children: false, parent: None, unnamed_child_of: None, in_fort: None, aboard: None });
         self.newsreel.push(News::about(id, Event::PersonJoined { title, name, country: Some(country) }));
         Ok(())
     }
@@ -60,16 +60,17 @@ impl DaySave {
         Ok(())
     }
 
-    /// Lets the people of an age for it have children: each with the chance their age gives (see [`person::daily_birth_chance`]),
+    /// Lets the people of an age for it have children, but for those marked to have no more (see
+    /// [`set_person_no_more_children`](Self::set_person_no_more_children)): each with the chance their age gives (see [`person::daily_birth_chance`]),
     /// which `random`, a number from 0 up to 1 for each, decides. A child is born where their parent stands (nowhere, if the parent
     /// is not on the map), belongs where their parent does, and is in the newsreel.
     pub fn have_children(&mut self, mut random: impl FnMut() -> f32) {
-        let parents: Vec<Person> = self.people.iter().filter(|p| random() < person::daily_birth_chance(p.age_days)).cloned().collect();
+        let parents: Vec<Person> = self.people.iter().filter(|p| !p.no_more_children && random() < person::daily_birth_chance(p.age_days)).cloned().collect();
         for parent in parents {
             let title_type = self.title_type_id(person::CHILD_TITLE.to_owned());
             let id = PersonId::new();
             let name = person::child_name(&parent.name);
-            self.people.push(Person { id, name: name.clone(), title: person::CHILD_TITLE.to_owned(), title_type, country: parent.country, at: parent.at, points: if parent.is_inside() { 0 } else { DAILY_POINTS }, age_days: 0, parent: Some(parent.id), unnamed_child_of: Some(parent.name.clone()), in_fort: parent.in_fort, aboard: parent.aboard });
+            self.people.push(Person { id, name: name.clone(), title: person::CHILD_TITLE.to_owned(), title_type, country: parent.country, at: parent.at, points: if parent.is_inside() { 0 } else { DAILY_POINTS }, age_days: 0, no_more_children: false, parent: Some(parent.id), unnamed_child_of: Some(parent.name.clone()), in_fort: parent.in_fort, aboard: parent.aboard });
             self.newsreel.push(News::about(id, Event::PersonBorn { name, parent: parent.name, country: parent.country }));
         }
     }
@@ -87,6 +88,36 @@ impl DaySave {
         person.name = name.clone();
         self.newsreel.push(News::about(id, Event::ChildNamed { name, parent }));
         Ok(())
+    }
+
+    /// Marks the person with this id to have no more children, or with `no_more` false lets them have children again, which is
+    /// reported in the newsreel unless it is no change. An error says why it can't be done.
+    pub fn set_person_no_more_children(&mut self, id: PersonId, no_more: bool) -> Result<(), String> {
+        let person = self.people.iter_mut().find(|p| p.id == id).ok_or("There is no such person.")?;
+        if person.no_more_children != no_more {
+            person.no_more_children = no_more;
+            let name = person.name.clone();
+            self.newsreel.push(News::about(id, Event::PersonChildrenSet { name, no_more }));
+        }
+        Ok(())
+    }
+
+    /// The living children of the person with this id who may still have children of their own.
+    pub fn children_still_having(&self, id: PersonId) -> Vec<PersonId> {
+        self.people.iter().filter(|p| p.parent == Some(id) && !p.no_more_children).map(|p| p.id).collect()
+    }
+
+    /// The living descendants of the person with this id who may still have children: children, their children, and so on. Only
+    /// the living are in a day, so the line is not followed past one who has died.
+    pub fn descendants_still_having(&self, id: PersonId) -> Vec<PersonId> {
+        let mut line = vec![id];
+        let mut next = 0;
+        while next < line.len() {
+            let parent = line[next];
+            line.extend(self.people.iter().filter(|p| p.parent == Some(parent)).map(|p| p.id));
+            next += 1;
+        }
+        self.people.iter().filter(|p| !p.no_more_children && line[1..].contains(&p.id)).map(|p| p.id).collect()
     }
 
     /// The name of the country `person` belongs to, for showing: "Nomad" if they belong to none.
@@ -225,6 +256,68 @@ mod tests {
         // Another of the same kind adds nothing more of that kind.
         day.found_person("Tomas Rue", "Chancellor", "Head of State").unwrap();
         assert_eq!(day.newsreel.iter().filter(|n| matches!(n.event, Event::TitleTypeAdded { .. })).count(), 1);
+    }
+
+    #[test]
+    fn one_marked_to_have_no_more_children_has_none_until_let_again_and_others_still_do() {
+        let mut day = day();
+        day.found_country("Aldoria").unwrap();
+        day.found_person("Mara Voss", "President", "Head of State").unwrap();
+        day.found_person("Tomas Rue", "Chancellor", "Head of State").unwrap();
+        let (mara, tomas) = (day.people[0].id, day.people[1].id);
+        for person in &mut day.people {
+            person.age_days = 30 * DAYS_PER_YEAR;
+        }
+        day.newsreel.clear();
+
+        day.set_person_no_more_children(mara, true).unwrap();
+        day.set_person_no_more_children(mara, true).unwrap();
+        assert!(day.person(mara).unwrap().no_more_children && !day.person(tomas).unwrap().no_more_children);
+        assert_eq!(day.newsreel.iter().map(|n| n.headline(&day)).collect::<Vec<_>>(), ["Mara Voss is to have no more children"], "said once");
+
+        // A number that would give anyone a child gives one only to the other.
+        day.have_children(|| 0.0);
+        let parents: Vec<_> = day.people.iter().filter_map(|p| p.parent).collect();
+        assert_eq!(parents, [tomas]);
+        assert!(!day.people[2].no_more_children, "a child is not marked");
+
+        // It is saved, and carries forward.
+        let saved: DaySave = serde_json::from_str(&serde_json::to_string(&day).unwrap()).unwrap();
+        assert!(saved.person(mara).unwrap().no_more_children);
+        assert!(day.following(day.date.next()).person(mara).unwrap().no_more_children);
+
+        day.set_person_no_more_children(mara, false).unwrap();
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Mara Voss may have children again");
+        day.have_children(|| 0.0);
+        assert!(day.people.iter().any(|p| p.parent == Some(mara)));
+        assert!(day.set_person_no_more_children(PersonId::new(), true).is_err());
+    }
+
+    #[test]
+    fn the_children_and_the_whole_line_below_a_person_are_those_who_may_still_have_children() {
+        let mut day = day();
+        day.found_country("Aldoria").unwrap();
+        for name in ["Mara", "Tomas", "Ines", "Pell", "Other"] {
+            day.found_person(name, "President", "Head of State").unwrap();
+        }
+        let ids: Vec<PersonId> = day.people.iter().map(|p| p.id).collect();
+        let [mara, tomas, ines, pell, other] = ids[..] else { panic!() };
+        // Tomas and Ines are Mara's, and Pell is Tomas's.
+        for (child, parent) in [(tomas, mara), (ines, mara), (pell, tomas)] {
+            day.people.iter_mut().find(|p| p.id == child).unwrap().parent = Some(parent);
+        }
+        assert_eq!(day.children_still_having(mara), [tomas, ines]);
+        assert_eq!(day.descendants_still_having(mara), [tomas, ines, pell]);
+        assert!(day.children_still_having(other).is_empty() && day.descendants_still_having(pell).is_empty());
+
+        // One switched off already isn't asked about again, but the line goes on below them.
+        day.set_person_no_more_children(tomas, true).unwrap();
+        assert_eq!(day.children_still_having(mara), [ines]);
+        assert_eq!(day.descendants_still_having(mara), [ines, pell]);
+
+        // Past one who has died, the line is not known.
+        day.people.retain(|p| p.id != tomas);
+        assert_eq!(day.descendants_still_having(mara), [ines]);
     }
 
     #[test]

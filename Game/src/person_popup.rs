@@ -1,13 +1,17 @@
 //! The person popup, opened by clicking a person who is already picked: what there is to know of them (their name, their title, the
-//! country they belong to, and the movement points they have left today), and a button to end their moves for the day. Clicking
-//! their country lists the countries, and "Nomad" for none, to move them to, and "Rename" edits their name and title.
+//! country they belong to, and the movement points they have left today), a switch for them to have no more children, and a
+//! button to end their moves for the day. Clicking their country lists the countries, and "Nomad" for none, to move them to,
+//! and "Rename" edits their name and title. Switching off the children of one who has children asks whether to switch those
+//! off too.
 
 use macroquad::prelude::*;
 use nworld_view::style::{self, Style, Weight};
 
 use crate::day::DaySave;
+use crate::hud;
 use crate::ids::{CountryId, PersonId};
 use crate::movement::DAILY_POINTS;
+use crate::options;
 use crate::person;
 
 const CARD_WIDTH: f32 = 380.0;
@@ -30,6 +34,10 @@ pub enum Change {
     EndMoves(PersonId),
     /// The person belongs to this country from now on, or to none, as a nomad.
     Country(PersonId, Option<CountryId>),
+    /// The person is to have no more children, or with `false`, may have them again.
+    NoMoreChildren(PersonId, bool),
+    /// Each of these descendants of the person is to have no more children either.
+    DescendantsNoMoreChildren(Vec<PersonId>),
 }
 
 impl Change {
@@ -38,6 +46,8 @@ impl Change {
         match self {
             Self::EndMoves(id) => day.end_person_moves(*id),
             Self::Country(id, country) => day.set_person_country(*id, *country),
+            Self::NoMoreChildren(id, no_more) => day.set_person_no_more_children(*id, *no_more),
+            Self::DescendantsNoMoreChildren(ids) => ids.iter().try_for_each(|id| day.set_person_no_more_children(*id, true)),
         }
     }
 }
@@ -56,6 +66,8 @@ pub struct PersonPopup {
     /// Whether the list of countries is showing, and how far down it is scrolled.
     choosing: bool,
     scroll: usize,
+    /// Whether it is asking if the descendants of the person, just switched off, should be too.
+    asking: bool,
 }
 
 impl PersonPopup {
@@ -67,9 +79,10 @@ impl PersonPopup {
         *self = Self { person: Some(person), opened_at: get_time(), fresh: true, ..Self::default() };
     }
 
-    /// What Esc does: closes the list of countries if it is showing, and otherwise the popup.
+    /// What Esc does: closes the list of countries or the question about their children if one is showing, which leaves the
+    /// children as they are, and otherwise the popup.
     pub fn escape(&mut self) {
-        if !std::mem::take(&mut self.choosing) {
+        if !std::mem::take(&mut self.choosing) && !std::mem::take(&mut self.asking) {
             self.person = None;
         }
     }
@@ -82,6 +95,8 @@ impl PersonPopup {
     /// Shows why the change that `show` gave couldn't be made.
     pub fn fail(&mut self, message: String) {
         self.error = Some(message);
+        // Nothing was changed, so there is nothing to follow up.
+        self.asking = false;
     }
 
     /// Takes the mouse and Enter for this frame and draws the popup over everything. A person who is not in `day` is not shown. Returns
@@ -100,8 +115,17 @@ impl PersonPopup {
         let (screen_w, screen_h) = (screen_width(), screen_height());
         draw_rectangle(0.0, 0.0, screen_w, screen_h, Color::new(0.02, 0.03, 0.05, 0.6 * ease));
 
+        // The question about their children takes the place of the popup until it is answered.
+        if self.asking {
+            let (children, branch) = (day.children_still_having(person.id), day.descendants_still_having(person.id));
+            if !branch.is_empty() {
+                return self.ask_about_children(style, &person.name, children, branch, ease, clicked);
+            }
+            self.asking = false;
+        }
+
         let error_height = if self.error.is_some() { 24.0 } else { 0.0 };
-        let height = ROWS_TOP + ROW_HEIGHT * 4.0 + 16.0 + error_height + (BUTTON_HEIGHT + 10.0) * 2.0 + BUTTON_HEIGHT + PADDING;
+        let height = ROWS_TOP + ROW_HEIGHT * 5.0 + 16.0 + error_height + (BUTTON_HEIGHT + 10.0) * 2.0 + BUTTON_HEIGHT + PADDING;
         let card = Rect::new((screen_w - CARD_WIDTH) * 0.5, (screen_h - height) * 0.5 + (1.0 - ease) * 18.0, CARD_WIDTH, height);
         style::card(card, 18.0, style::PANEL);
 
@@ -117,8 +141,8 @@ impl PersonPopup {
         // What there is to know, a row each.
         let inner_x = card.x + PADDING;
         let inner_w = card.w - PADDING * 2.0;
-        let rows: Vec<Rect> = (0..4).map(|k| Rect::new(inner_x, card.y + ROWS_TOP + ROW_HEIGHT * k as f32, inner_w, ROW_HEIGHT)).collect();
-        for y in [rows[0].y, rows[1].y, rows[2].y, rows[3].y, rows[3].bottom()] {
+        let rows: Vec<Rect> = (0..5).map(|k| Rect::new(inner_x, card.y + ROWS_TOP + ROW_HEIGHT * k as f32, inner_w, ROW_HEIGHT)).collect();
+        for y in [rows[0].y, rows[1].y, rows[2].y, rows[3].y, rows[4].y, rows[4].bottom()] {
             draw_line(inner_x, y, inner_x + inner_w, y, 1.0, style::BORDER);
         }
         let value_row = |label: &str, value: &str, row: Rect, swatch: Option<Color>, color: Color| {
@@ -150,12 +174,21 @@ impl PersonPopup {
         value_row("Age", &person.age_words(), rows[2], None, style::TEXT);
         value_row("Movement", &moves, rows[3], None, if person.points == 0 { style::TEXT_MUTED } else { style::TEXT });
 
+        // The switch for them to have no more children. The click that brought the popup up isn't one on it.
+        let mut no_more = person.no_more_children;
+        options::toggle(style, Rect::new(rows[4].x - 12.0, rows[4].y, rows[4].w + 24.0, rows[4].h), "No more children", None, &mut no_more, !self.choosing);
+        if clicked && no_more != person.no_more_children {
+            self.error = None;
+            change = Some(Change::NoMoreChildren(person.id, no_more));
+            self.asking = no_more && !day.descendants_still_having(person.id).is_empty();
+        }
+
         if let Some(error) = &self.error {
-            style.text(error, inner_x, rows[3].bottom() + 22.0, 12, Weight::Regular, style::ERROR);
+            style.text(error, inner_x, rows[4].bottom() + 22.0, 12, Weight::Regular, style::ERROR);
         }
 
         // The button that ends their moves for the day, which only works while they have some left.
-        let end = Rect::new(inner_x, rows[3].bottom() + 16.0 + error_height, inner_w, BUTTON_HEIGHT);
+        let end = Rect::new(inner_x, rows[4].bottom() + 16.0 + error_height, inner_w, BUTTON_HEIGHT);
         let can_end = person.points > 0;
         let over_end = can_end && end.contains(mouse) && !self.choosing;
         style::rounded_rect(end, 8.0, if over_end { style::BORDER_STRONG } else { style::HOVER });
@@ -245,6 +278,61 @@ impl PersonPopup {
         }
         change
     }
+
+    /// Draws the question whether those below the person called `name` should have no more children either, and returns the
+    /// answer once there is one. `children` are the ones next below and `branch` all of them, which is offered apart when it
+    /// is more. Enter, or a click outside, leaves them as they are.
+    fn ask_about_children(&mut self, style: &Style, name: &str, children: Vec<PersonId>, branch: Vec<PersonId>, ease: f32, clicked: bool) -> Option<Change> {
+        let mouse = Vec2::from(mouse_position());
+        let mut buttons: Vec<(String, Vec<PersonId>)> = Vec::new();
+        if !children.is_empty() {
+            buttons.push((children_label(children.len()), children.clone()));
+        }
+        if branch != children {
+            buttons.push((branch_label(branch.len()), branch));
+        }
+        buttons.push(("Only this person".to_owned(), Vec::new()));
+
+        let inner_w = CARD_WIDTH - PADDING * 2.0;
+        let lines = hud::wrap(style, &format!("{name} will have no more children. Should those below them stop too?"), 14, inner_w);
+        let text_height = 20.0 * lines.len() as f32;
+        let height = PADDING * 2.0 + 28.0 + text_height + 12.0 + (BUTTON_HEIGHT + 10.0) * buttons.len() as f32;
+        let card = Rect::new((screen_width() - CARD_WIDTH) * 0.5, (screen_height() - height) * 0.5 + (1.0 - ease) * 18.0, CARD_WIDTH, height);
+        style::card(card, 18.0, style::PANEL);
+        let inner_x = card.x + PADDING;
+        style.text("Their children too?", inner_x, card.y + PADDING + 14.0, 20, Weight::Semibold, style::TEXT);
+        for (k, line) in lines.iter().enumerate() {
+            style.text(line, inner_x, card.y + PADDING + 44.0 + 20.0 * k as f32, 14, Weight::Regular, style::TEXT_MUTED);
+        }
+
+        let top = card.y + PADDING + 28.0 + text_height + 12.0;
+        let mut answer = None;
+        for (k, (label, ids)) in buttons.into_iter().enumerate() {
+            let button = Rect::new(inner_x, top + (BUTTON_HEIGHT + 10.0) * k as f32, inner_w, BUTTON_HEIGHT);
+            let over = button.contains(mouse);
+            style::rounded_rect(button, 8.0, if over { style::BORDER_STRONG } else { style::HOVER });
+            style.text_centered(&label, button, 14, Weight::Semibold, style::TEXT);
+            if clicked && over {
+                answer = Some(ids);
+            }
+        }
+
+        let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
+        if answer.is_some() || enter || (clicked && !card.contains(mouse)) {
+            self.asking = false;
+        }
+        answer.filter(|ids| !ids.is_empty()).map(Change::DescendantsNoMoreChildren)
+    }
+}
+
+/// What the button for switching off the `count` children is called.
+fn children_label(count: usize) -> String {
+    if count == 1 { "Their child too".to_owned() } else { format!("Their {count} children too") }
+}
+
+/// What the button for switching off all `count` below them is called.
+fn branch_label(count: usize) -> String {
+    if count == 1 { "Their one living descendant".to_owned() } else { format!("The whole branch, all {count}") }
 }
 
 #[cfg(test)]
@@ -271,6 +359,16 @@ mod tests {
     }
 
     #[test]
+    fn esc_drops_the_question_about_their_children_before_it_closes_the_popup() {
+        let mut popup = PersonPopup { person: Some(PersonId::new()), asking: true, ..PersonPopup::default() };
+        popup.escape();
+        assert!(popup.is_open() && !popup.asking);
+        popup.escape();
+        assert!(!popup.is_open());
+        assert_eq!((children_label(1), children_label(3), branch_label(5)), ("Their child too".to_owned(), "Their 3 children too".to_owned(), "The whole branch, all 5".to_owned()));
+    }
+
+    #[test]
     fn ending_their_moves_does_what_it_says_to_the_day() {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
         day.found_country("Aldoria").unwrap();
@@ -281,5 +379,11 @@ mod tests {
         assert!(Change::EndMoves(PersonId::new()).apply(&mut day).is_err(), "they are not there");
         Change::Country(id, None).apply(&mut day).unwrap();
         assert_eq!(day.people[0].country, None);
+        Change::NoMoreChildren(id, true).apply(&mut day).unwrap();
+        assert!(day.people[0].no_more_children);
+        day.found_person("Tomas Rue", "Chancellor", "Head of State").unwrap();
+        day.people[1].parent = Some(id);
+        Change::DescendantsNoMoreChildren(day.children_still_having(id)).apply(&mut day).unwrap();
+        assert!(day.people[1].no_more_children);
     }
 }

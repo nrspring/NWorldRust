@@ -60,6 +60,10 @@ pub struct Person {
     /// How old they are, in days of the game. A new person is born that day, so it starts at nothing, and each day adds one.
     #[serde(default = "unknown_age")]
     pub age_days: u32,
+    /// Set by the player for one who is to have no more children, as for a branch of a family that no longer matters. Children
+    /// they have already are not affected, and nor are those children's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_more_children: bool,
     /// The id of their parent, if they were born in the game. The parent may since have died, and so be found only in the files
     /// of earlier days.
     #[serde(default, skip_serializing_if = "Option::is_none")]

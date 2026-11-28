@@ -159,7 +159,7 @@ mod tests {
     use crate::test_support;
 
     fn person_at(at: Option<(f32, f32)>) -> Person {
-        Person { id: PersonId::new(), name: "Mara Voss".to_owned(), title: "President".to_owned(), title_type: TitleTypeId::new(), country: Some(CountryId::new()), at, points: 200, age_days: 0, parent: None, unnamed_child_of: None, in_fort: None, aboard: None }
+        Person { id: PersonId::new(), name: "Mara Voss".to_owned(), title: "President".to_owned(), title_type: TitleTypeId::new(), country: Some(CountryId::new()), at, points: 200, age_days: 0, no_more_children: false, parent: None, unnamed_child_of: None, in_fort: None, aboard: None }
     }
 
     #[test]
