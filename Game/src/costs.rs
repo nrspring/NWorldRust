@@ -107,7 +107,7 @@ impl Buildable {
             Self::Way(Kind::Road) => format!("Joins regions into routes. Fails {} of days.", percent(ROAD_FAILURE)),
             Self::Bridge => format!("Carries a route across a river. Fails {} of days.", percent(BRIDGE_FAILURE)),
             Self::Gatherer(kind) => format!("Provides {} {} a day while it has a route to a city.", format::thousands_u64(kind.daily_yield()), kind.product()),
-            Self::Shipyard(kind) => format!("Where warships are built: {} only, resting between ships.", if kind == ShipyardKind::Small { "small ones" } else { "small and large ones" }),
+            Self::Shipyard(kind) => format!("Where warships and transports are built: {}, resting between ships.", if kind == ShipyardKind::Small { "small ones only" } else { "of every size" }),
             Self::Barracks(kind) => format!(
                 "Trains a militia of its country in the same region into {}, for {} coins and {} {} a member. Rests a day for every {} trained.",
                 kind.trains_into(),

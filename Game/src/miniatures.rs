@@ -22,7 +22,8 @@
 //!   red roof beside a fenced paddock with a horse in it.
 //! - **People** are one figure on a round silver rim: in the country's colors, with a gold cap and a staff.
 //! - **Warships** are hulls with sails, in a gold ring on the water: a small one has one mast and a striped sail, and a large one is
-//!   longer and has three masts and a row of gun ports.
+//!   longer and has three masts and a row of gun ports. **Transports** are broad hulls heaped
+//!   with crates and barrels, with plain sails and a mast more for each size.
 //!
 //! Their flags wave, the wheels and pumps of a gatherer that is working turn, its fires smoke, and ships rock on the water. This
 //! is the game's own drawing, and not part of drawing the map.
@@ -47,6 +48,8 @@ pub enum Look {
     Person,
     /// A warship, small or large.
     Ship { large: bool },
+    /// A transport of size 1 (small) to 3 (large).
+    Transport { size: usize },
     Woodcutter,
     Sawmill,
     Stonecutter,
@@ -71,6 +74,7 @@ impl Look {
         match self {
             Look::Militia { .. } | Look::Archers { .. } | Look::Cavalry { .. } | Look::Person => UNIT,
             Look::Ship { large } => if large { 1.3 } else { 1.0 },
+            Look::Transport { size } => 0.85 + 0.15 * size as f32,
             Look::Woodcutter | Look::Stonecutter => 1.0,
             Look::Sawmill | Look::Quarry | Look::IronMine | Look::CopperMine | Look::SulphurPit | Look::OilWell => 1.25,
             Look::Shipyard { large } => if large { 1.6 } else { 1.25 },
@@ -93,6 +97,7 @@ impl Look {
             Look::Person => UNIT * 1.65,
             Look::Cavalry { .. } => UNIT * 1.7,
             Look::Ship { large } => if large { 1.95 } else { 1.45 },
+            Look::Transport { size } => 1.1 + 0.2 * size as f32,
             Look::Woodcutter => 1.22,
             Look::Sawmill => 1.25,
             Look::Stonecutter => 1.25,
@@ -133,6 +138,7 @@ pub fn build(m: &mut Model, look: Look, country: Color, moment: Moment) {
         Look::Cavalry { figures } => m.scaled(Vec3::ZERO, UNIT, |m| cavalry(m, figures, country, moment.time)),
         Look::Person => m.scaled(Vec3::ZERO, UNIT, |m| a_person(m, country, moment.time)),
         Look::Ship { large } => ship(m, large, country, moment.time),
+        Look::Transport { size } => transport(m, size, country, moment.time),
         Look::Woodcutter => woodcutter(m, country),
         Look::Sawmill => sawmill(m, country, moment),
         Look::Stonecutter => stonecutter(m, country),
@@ -209,6 +215,18 @@ pub fn build_simple(m: &mut Model, look: Look, country: Color) {
                 m.rod(v(0.05, 0.15, 0.0), v(0.05, 1.4, 0.0), 0.03, WOOD_DARK);
                 m.cuboid(v(0.09, 0.8, 0.0), v(0.05, 1.0, 0.8), country, Finish::Matte);
             }
+        }
+        Look::Transport { size } => {
+            let ring = look.reach();
+            m.ring(Vec3::ZERO, ring * 0.85, ring, 0.03, 24, GOLD, Finish::Metal);
+            m.set_floor(-1.0);
+            m.ball(v(0.0, 0.08, 0.0), v(ring * 0.85, 0.2, ring * 0.32), 8, HULL_WOOD, Finish::Matte);
+            let top = look.height() - 0.08;
+            for &x in transport_masts(size) {
+                m.rod(v(x, 0.2, 0.0), v(x, top, 0.0), 0.035, WOOD_DARK);
+                m.cuboid(v(x + 0.04, top * 0.62, 0.0), v(0.05, top * 0.55, 0.62), CLOTH, Finish::Matte);
+            }
+            m.cuboid(v(-ring * 0.45, 0.34, 0.0), v(0.26, 0.16, 0.3), country, Finish::Matte);
         }
         Look::Woodcutter => {
             let f = plot(m, Look::Woodcutter.reach(), GRASS, country);
@@ -838,6 +856,45 @@ fn ship(m: &mut Model, large: bool, country: Color, time: f32) {
     }
 }
 
+/// Where the masts of a transport of `size` stand along it.
+fn transport_masts(size: usize) -> &'static [f32] {
+    match size {
+        1 => &[0.05],
+        2 => &[-0.38, 0.42],
+        _ => &[-0.62, 0.02, 0.64],
+    }
+}
+
+/// A transport of `size` (1 to 3): a broad hull heaped with crates and barrels, with a plain square sail to each mast.
+fn transport(m: &mut Model, size: usize, country: Color, time: f32) {
+    let look = Look::Transport { size };
+    let ring = look.reach();
+    m.ring(Vec3::ZERO, ring * 0.93, ring, 0.035, 48, GOLD, Finish::Metal);
+    m.ring(Vec3::ZERO, ring * 0.85, ring * 0.93, 0.028, 48, country, Finish::Gloss);
+    m.set_floor(-1.0);
+    let more = (size - 1) as f32;
+    let h = Hull { length: 1.55 + 0.37 * more, beam: 0.62 + 0.12 * more, height: 0.22 + 0.04 * more, draft: 0.14 + 0.03 * more, wale: 0.07, lift: 0.0, along: 0.0 };
+    hull(m, &h, country, HULL_WOOD, HULL_LOW, 1.0, true);
+    let (_, _, mid, _) = h.at(0.5);
+    let deck = mid - 0.025;
+    // The cargo, between and beside the masts: crates, with a barrel by each.
+    for k in 0..size + 1 {
+        let x = -h.length * 0.28 + h.length * 0.52 * k as f32 / size as f32;
+        let z = if k % 2 == 0 { 0.13 } else { -0.13 };
+        m.block(v(x, deck, z), v(0.17, 0.13, 0.15), PLANK);
+        m.column(v(x + 0.02, deck, -z), 0.065, 0.065, 0.14, 8, WOOD, Finish::Matte);
+    }
+    // The pennant ends where the transport is said to.
+    let top = look.height() - 0.03;
+    let masts = transport_masts(size);
+    for (k, &x) in masts.iter().enumerate() {
+        let height = top - deck;
+        m.frustum(v(x, deck, 0.0), v(x, top, 0.0), 0.028, 0.017, 6, 0.0, WOOD_DARK, Finish::Matte);
+        square_sail(m, x, deck + height * 0.86, 0.6 + 0.06 * more, height * 0.5, time + 0.5 * k as f32, |_, _| CLOTH);
+    }
+    pennant(m, v(masts[masts.len() / 2], top, 0.0), 0.4, country, time);
+}
+
 /// A three-cornered sail from `head`, at the mast, to `tack`, at the end of the bowsprit, and down to `clew`.
 fn jib(m: &mut Model, head: Vec3, tack: Vec3, clew: Vec3) {
     let belly = Vec3::Z * 0.04;
@@ -1459,7 +1516,7 @@ mod tests {
     use super::*;
 
     const COUNTRY: Color = Color::new(0.2, 0.4, 0.9, 1.0);
-    const ALL: [Look; 26] = [
+    const ALL: [Look; 29] = [
         Look::Militia { figures: 1, trained: false },
         Look::Militia { figures: 5, trained: false },
         Look::Militia { figures: 3, trained: true },
@@ -1470,6 +1527,9 @@ mod tests {
         Look::Person,
         Look::Ship { large: false },
         Look::Ship { large: true },
+        Look::Transport { size: 1 },
+        Look::Transport { size: 2 },
+        Look::Transport { size: 3 },
         Look::Woodcutter,
         Look::Sawmill,
         Look::Stonecutter,

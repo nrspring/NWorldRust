@@ -171,7 +171,7 @@ impl MilitiaPopup {
         let text_x = badge.right() + 14.0;
         style.text(unit.title(), text_x, card.y + PADDING + 17.0, 20, Weight::Semibold, style::TEXT);
         let origin = day.city(unit.city).map_or("a city", |c| c.name.as_str());
-        let inside = if unit.in_fort.is_some() { ", in a fort" } else { "" };
+        let inside = if unit.in_fort.is_some() { ", in a fort" } else if unit.aboard.is_some() { ", aboard a ship" } else { "" };
         style.text(&format!("{} raised in {origin}{inside}", unit.kind_label()), text_x, card.y + PADDING + 36.0, 12, Weight::Regular, style::TEXT_MUTED);
 
         // What there is to know, a row each. The country's can be clicked, to change it.
@@ -249,7 +249,7 @@ impl MilitiaPopup {
         // (In a fort, it is the fort's siege that counts, which is set in the fort's popup.)
         let mut under_siege = day.is_besieged(unit);
         let was = under_siege;
-        options::toggle(style, Rect::new(siege_row.x - 12.0, siege_row.y, siege_row.w + 24.0, siege_row.h), "Under siege", None, &mut under_siege, !listing && unit.in_fort.is_none());
+        options::toggle(style, Rect::new(siege_row.x - 12.0, siege_row.y, siege_row.w + 24.0, siege_row.h), "Under siege", None, &mut under_siege, !listing && !unit.is_inside());
         if under_siege != was {
             change = Some(Change::Siege(unit.id, under_siege));
         }
@@ -319,7 +319,9 @@ impl MilitiaPopup {
         style.text_centered(&label, split_button, 14, Weight::Semibold, if splitting { WHITE } else { style::TEXT_MUTED });
         if clicked && over_split {
             let taken: Vec<Vec2> = day.militias.iter().map(|m| vec2(m.x, m.z)).collect();
-            match militia::split_spot(world, vec2(unit.x, unit.z), &taken, &|at| world.region_at(at.x, at.y).map(|r| r.raw())) {
+            // A group split off aboard a ship stays aboard, and needs no ground to stand on.
+            let spot = if unit.aboard.is_some() { Some(vec2(unit.x, unit.z)) } else { militia::split_spot(world, vec2(unit.x, unit.z), &taken, &|at| world.region_at(at.x, at.y).map(|r| r.raw())) };
+            match spot {
                 Some(at) => {
                     self.error = None;
                     self.split = None;

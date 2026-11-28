@@ -70,7 +70,7 @@ fn over(token: &Token) -> Vec3 {
 /// and sail.
 pub fn bubbles(world: &World, day: &DaySave, walks: &Walks, eye: Vec3) -> Vec<Bubble> {
     let country = |id| day.country(id).map_or(NO_COUNTRY, |c| c.color.color());
-    let militias = day.militias.iter().filter(|m| m.in_fort.is_none()).filter_map(|militia| {
+    let militias = day.militias.iter().filter(|m| !m.is_inside()).filter_map(|militia| {
         let at = walks.position(militia);
         pieces::within_view(eye, at.x, at.y).then(|| Bubble {
             over: over(&Token::at(world, militia_view::look(militia), at.x, at.y, eye)),
@@ -200,7 +200,7 @@ mod tests {
         let at = test_support::inland_spot(&world, 50.0);
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
         let country = CountryId::new();
-        day.militias.push(Militia { id: MilitiaId::new(), name: "Test Militia".to_owned(), country, city: CityId::new(), raised: Date::FIRST, members: 300, x: at.x, z: at.y, points: 0, under_siege: true, trained: false, archers: false, cavalry: false, pay_first: false, garrison: false, in_fort: None });
+        day.militias.push(Militia { id: MilitiaId::new(), name: "Test Militia".to_owned(), country, city: CityId::new(), raised: Date::FIRST, members: 300, x: at.x, z: at.y, points: 0, under_siege: true, trained: false, archers: false, cavalry: false, pay_first: false, garrison: false, in_fort: None, aboard: None });
         let eye = vec3(at.x + 200.0, world.surface_height(at.x, at.y) + 150.0, at.y);
         let bubbles = bubbles(&world, &day, &Walks::default(), eye);
         assert_eq!(bubbles.len(), 1);

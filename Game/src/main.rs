@@ -61,6 +61,7 @@ mod militia_view;
 mod newsreel;
 mod resource_hover;
 mod transfer;
+mod transport;
 mod treasury;
 mod options;
 mod path;
@@ -627,8 +628,8 @@ async fn main() {
         walks.update(dt);
         militia_view::draw(&world, &day, &walks, time, eye.position);
         // Where the militia that was clicked can go, tinted over everything else on the map, once it has got where it is going.
-        // (One that has gone into a fort is not selected any more.)
-        if selected_militia.is_some_and(|id| day.militia(id).is_none_or(|m| m.in_fort.is_some())) {
+        // (One that has gone into a fort or aboard a ship is not selected any more.)
+        if selected_militia.is_some_and(|id| day.militia(id).is_none_or(|m| m.is_inside())) {
             selected_militia = None;
         }
         ship_view::draw(&world, &day, &walks, time, eye.position);
@@ -1582,13 +1583,15 @@ async fn main() {
             }
         }
 
-        if let Some(change) = ship_popup.show(&style, &day) {
+        if let Some(change) = ship_popup.show(&style, &day, &world) {
             // Only keep the change if it is saved too. A ship that is still sailing to where it was moved can't be scrapped until it
             // has got there.
             let mut updated = day.clone();
             let sailing = walks.is_walking(change.ship()) && !matches!(change, ship_popup::Change::Country(..) | ship_popup::Change::EndMoves(..) | ship_popup::Change::Garrison(..));
             let result = if sailing {
                 Err(format!("{} is still sailing.", day.ship(change.ship()).map_or("A ship", |s| s.title())))
+            } else if let Some(id) = change.boarding().filter(|id| walks.is_walking(*id)) {
+                Err(format!("{} is still marching.", day.militia(id).map_or("A militia", |m| m.title())))
             } else {
                 change.apply(&mut updated).and_then(|()| autosave.save_now(&saves, &updated))
             };
@@ -1612,6 +1615,10 @@ async fn main() {
             }
         }
 
+        // A militia picked in a transport's list has its own popup.
+        if let Some(id) = ship_popup.take_details() {
+            militia_popup.open(id);
+        }
         if let Some(id) = ship_popup.take_rename() {
             if let Some(ship) = day.ship(id) {
                 naming_ship = Some((id, Popup::ship(ship.title())));

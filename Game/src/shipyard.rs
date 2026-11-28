@@ -3,9 +3,9 @@
 //! coins, stone, wood and iron. It can't be given to another country: only the region changes hands, and the shipyard goes with
 //! it. It has to stand on a coast: dry land with the sea within a short way of it. Only a small one can be built; a small one can then be upgraded to a large one, for a price.
 //!
-//! A shipyard builds warships (see [`crate::ship`]). A small shipyard can only build small ones, and has to rest for 5 days after
-//! each; a large shipyard can build a small one, and rest for 3 days, or a large one, and rest for 10. While it rests it can build
-//! nothing.
+//! A shipyard builds warships and transports (see [`crate::ship`]). A small shipyard can only build small ones, and has to rest
+//! for 5 days after each; a large shipyard can build any: it rests for 3 days after a small one, 6 after a medium transport and
+//! 10 after a large one. While it rests it can build nothing.
 
 use macroquad::prelude::*;
 use nworld_map::world::{Resource, WaterClass, World};
@@ -48,19 +48,20 @@ impl ShipyardKind {
     /// The kinds that can be built, which is all in the Buildings menu: only a small shipyard, which can then be upgraded.
     pub const BUILDABLE: [ShipyardKind; 1] = [ShipyardKind::Small];
 
-    /// Whether a shipyard of this size can build a ship of this size: a small shipyard only small ones, a large one either.
+    /// Whether a shipyard of this size can build a ship of this size: a small shipyard only small ones, a large one any.
     pub fn can_build(self, ship: ShipKind) -> bool {
         self.break_days(ship).is_some()
     }
 
     /// How many days a shipyard of this size has to rest after building a ship of this size, or `None` if it can't build one: 5 days
-    /// for a small one building a small ship, 3 for a large one building a small ship, and 10 for a large one building a large ship.
+    /// for a small one building a small ship, 3 for a large one building a small ship, 6 for a medium transport, and 10 for a large ship.
     pub fn break_days(self, ship: ShipKind) -> Option<u32> {
         match (self, ship) {
-            (Self::Small, ShipKind::Small) => Some(5),
-            (Self::Large, ShipKind::Small) => Some(3),
-            (Self::Large, ShipKind::Large) => Some(10),
-            (Self::Small, ShipKind::Large) => None,
+            (Self::Small, ShipKind::Small | ShipKind::SmallTransport) => Some(5),
+            (Self::Large, ShipKind::Small | ShipKind::SmallTransport) => Some(3),
+            (Self::Large, ShipKind::MediumTransport) => Some(6),
+            (Self::Large, ShipKind::Large | ShipKind::LargeTransport) => Some(10),
+            (Self::Small, ShipKind::Large | ShipKind::MediumTransport | ShipKind::LargeTransport) => None,
         }
     }
 

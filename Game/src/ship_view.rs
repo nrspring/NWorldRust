@@ -1,6 +1,7 @@
 //! Drawing the ships, as hulls with sails (see [`crate::miniatures`]) in a ring of gold and of the color of the country they
 //! belong to, which floats on the water round them, so that a ship is known at a glance for a unit that moves. A small warship
-//! has one mast with a striped sail, and a large one is longer, with three masts and a row of gun ports. A ship faces the way
+//! has one mast with a striped sail, and a large one is longer, with three masts and a row of gun ports. A transport is a broad
+//! hull with crates and barrels on deck and plain sails, with a mast more for each size. A ship faces the way
 //! it last sailed, and rocks on the water, more while it is under way. The pieces are sized by how far the camera is from them
 //! (see [`crate::pieces`]), so that they can be seen on the map from far off. This is the game's own drawing, and not part of
 //! drawing the map.
@@ -31,15 +32,22 @@ const NO_COUNTRY: Color = Color::new(0.6, 0.6, 0.6, 1.0);
 
 /// What a ship of `kind` looks like.
 pub fn look(kind: ShipKind) -> Look {
-    Look::Ship { large: kind == ShipKind::Large }
+    match kind {
+        ShipKind::Small => Look::Ship { large: false },
+        ShipKind::Large => Look::Ship { large: true },
+        ShipKind::SmallTransport => Look::Transport { size: 1 },
+        ShipKind::MediumTransport => Look::Transport { size: 2 },
+        ShipKind::LargeTransport => Look::Transport { size: 3 },
+    }
 }
 
 /// How many masts a ship has.
 #[cfg(test)]
 pub fn masts_of(kind: ShipKind) -> usize {
     match kind {
-        ShipKind::Small => 1,
-        ShipKind::Large => 3,
+        ShipKind::Small | ShipKind::SmallTransport => 1,
+        ShipKind::MediumTransport => 2,
+        ShipKind::Large | ShipKind::LargeTransport => 3,
     }
 }
 
@@ -91,13 +99,16 @@ pub fn under_ray(ray: (Vec3, Vec3), world: &World, ships: &[Ship], walks: &Walks
 
 /// Draws the tooltip for `ship`, beside the mouse.
 pub fn tooltip(style: &Style, day: &DaySave, ship: &Ship) {
-    let rows = [
+    let mut rows = vec![
         ("Country", day.country_name(ship.country).to_owned()),
         ("Sails", ship.kind.waters_text().to_owned()),
         ("Built", ship.built.to_string()),
         ("Upkeep", format!("{} coins a day", money(ship.kind.upkeep()))),
         ("Movement", format!("{} of {} points", ship.points, DAILY_POINTS)),
     ];
+    if ship.kind.is_transport() {
+        rows.push(("Carrying", format!("{} of {}", crate::format::thousands(day.carried_members(ship.id)), crate::format::thousands(ship.kind.capacity()))));
+    }
     let label_w = rows.iter().map(|(label, _)| style.measure(label, 13, Weight::Regular).width).fold(0.0, f32::max);
     let value_w = rows.iter().map(|(_, value)| style.measure(value, 14, Weight::Semibold).width).fold(0.0, f32::max);
     let title = ship.title();

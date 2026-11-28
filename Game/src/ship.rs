@@ -1,10 +1,11 @@
-//! Ships, the second kind of unit: warships, built at a shipyard. A ship behaves like a militia (it belongs to a country, which can
+//! Ships, the second kind of unit: warships and transports, built at a shipyard. A ship behaves like a militia (it belongs to a country, which can
 //! change, and pays to keep it; it has movement points that come back each day; it can be moved, renamed and disbanded) except that it
 //! sails instead of walking, and only on the water its size can use.
 //!
-//! There are two sizes. A **small** warship sails rivers, lakes and shallow water, and a **large** one sails shallow and deep water
+//! There are two sizes of warship and three of transport, which carries militia (see [`crate::transport`]). A **small** warship sails rivers, lakes and shallow water, and a **large** one sails shallow and deep water
 //! (so a small one can go where a large one can't, up a river, and a large one can cross the open sea). Neither can go on land, nor
-//! on the other's water. A ship is one vessel, so unlike a militia it has no members, and can't be combined or split.
+//! on the other's water. A small transport sails what a small warship does, and a medium or large one what a large warship does.
+//! A ship is one vessel, so unlike a militia it has no members, and can't be combined or split.
 //!
 //! A ship is built by the country that owns a shipyard, which has to rest for some days after (see [`crate::shipyard`]). It starts
 //! in the water a little way off the shipyard, and is moved from there (see [`crate::movement::reach_by_water`]).
@@ -39,17 +40,23 @@ const GOLDEN_ANGLE: f32 = 2.399_963;
 pub enum ShipKind {
     Small,
     Large,
+    SmallTransport,
+    MediumTransport,
+    LargeTransport,
 }
 
 impl ShipKind {
-    /// Every kind, the small one first.
-    pub const ALL: [ShipKind; 2] = [ShipKind::Small, ShipKind::Large];
+    /// Every kind: the warships and then the transports, the smaller first.
+    pub const ALL: [ShipKind; 5] = [ShipKind::Small, ShipKind::Large, ShipKind::SmallTransport, ShipKind::MediumTransport, ShipKind::LargeTransport];
 
-    /// What to call one, in lower case: "small warship" or "large warship".
+    /// What to call one, in lower case: "small warship" or "large transport".
     pub fn noun(self) -> &'static str {
         match self {
             Self::Small => "small warship",
             Self::Large => "large warship",
+            Self::SmallTransport => "small transport",
+            Self::MediumTransport => "medium transport",
+            Self::LargeTransport => "large transport",
         }
     }
 
@@ -58,11 +65,29 @@ impl ShipKind {
         format!("a {}", self.noun())
     }
 
-    /// What to call it where a name starts something: "Small warship" or "Large warship".
+    /// What to call it where a name starts something: "Small warship" or "Large transport".
     pub fn label(self) -> &'static str {
         match self {
             Self::Small => "Small warship",
             Self::Large => "Large warship",
+            Self::SmallTransport => "Small transport",
+            Self::MediumTransport => "Medium transport",
+            Self::LargeTransport => "Large transport",
+        }
+    }
+
+    /// Whether it is a transport, which carries militia.
+    pub fn is_transport(self) -> bool {
+        self.capacity() > 0
+    }
+
+    /// The most militia members it carries, all its militia together: none for a warship.
+    pub fn capacity(self) -> u32 {
+        match self {
+            Self::Small | Self::Large => 0,
+            Self::SmallTransport => 100,
+            Self::MediumTransport => 500,
+            Self::LargeTransport => 1_000,
         }
     }
 
@@ -71,15 +96,21 @@ impl ShipKind {
         match self {
             Self::Small => 2_000,
             Self::Large => 10_000,
+            Self::SmallTransport => 1_000,
+            Self::MediumTransport => 3_000,
+            Self::LargeTransport => 6_000,
         }
     }
 
-    /// What one takes to build besides coins. A small one is a wooden hull, some iron fittings and powder for its guns; a large one is
-    /// much more of each, and has copper sheathing on the hull as well.
+    /// What one takes to build besides coins. A small warship is a wooden hull, some iron fittings and powder for its guns; a large
+    /// one is much more of each, and has copper sheathing on the hull as well. A transport carries no guns, and so needs no powder.
     pub fn materials(self) -> &'static [(Resource, u64)] {
         match self {
             Self::Small => &[(Resource::Forest, 400), (Resource::Iron, 100), (Resource::Sulphur, 50)],
             Self::Large => &[(Resource::Forest, 1_500), (Resource::Iron, 600), (Resource::Copper, 200), (Resource::Sulphur, 200)],
+            Self::SmallTransport => &[(Resource::Forest, 300), (Resource::Iron, 50)],
+            Self::MediumTransport => &[(Resource::Forest, 800), (Resource::Iron, 150)],
+            Self::LargeTransport => &[(Resource::Forest, 1_500), (Resource::Iron, 300), (Resource::Copper, 100)],
         }
     }
 
@@ -95,6 +126,9 @@ impl ShipKind {
         match self {
             Self::Small => 50,
             Self::Large => 250,
+            Self::SmallTransport => 25,
+            Self::MediumTransport => 75,
+            Self::LargeTransport => 150,
         }
     }
 
@@ -102,27 +136,29 @@ impl ShipKind {
     /// one goes farther than a small one.
     pub fn water_cost(self) -> f32 {
         match self {
-            Self::Small => 0.5,
             Self::Large => 0.4,
+            Self::Small | Self::SmallTransport | Self::MediumTransport | Self::LargeTransport => 0.5,
         }
+    }
+
+    /// Whether it can sail water that is open to it as to a small warship, and not as to a large one.
+    fn is_shallow_draught(self) -> bool {
+        matches!(self, Self::Small | Self::SmallTransport)
     }
 
     /// Whether it can sail on water of this class: a small one on rivers, lakes and shallow water, and a large one on shallow and deep
     /// water.
     pub fn can_sail(self, water: WaterClass) -> bool {
-        match (self, water) {
-            (_, WaterClass::Dry) => false,
-            (Self::Small, water) => matches!(water, WaterClass::Inland | WaterClass::Shallow),
-            (Self::Large, water) => matches!(water, WaterClass::Shallow | WaterClass::Deep),
+        if self.is_shallow_draught() {
+            matches!(water, WaterClass::Inland | WaterClass::Shallow)
+        } else {
+            matches!(water, WaterClass::Shallow | WaterClass::Deep)
         }
     }
 
     /// The water it sails, as it is said: "rivers, lakes and shallow water".
     pub fn waters_text(self) -> &'static str {
-        match self {
-            Self::Small => "rivers, lakes and shallow water",
-            Self::Large => "shallow and deep water",
-        }
+        if self.is_shallow_draught() { "rivers, lakes and shallow water" } else { "shallow and deep water" }
     }
 }
 

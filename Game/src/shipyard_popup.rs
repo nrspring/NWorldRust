@@ -20,8 +20,10 @@ const BUTTON_HEIGHT: f32 = 40.0;
 const ROWS_TOP: f32 = 84.0;
 /// The room for upgrading: the reason it can't be done or what it costs, and the button.
 const UPGRADE_HEIGHT: f32 = 12.0 + 34.0 + 6.0 + BUTTON_HEIGHT;
-/// The room for building a ship: the reason it can't be done or what it costs, and the button.
-const SHIP_HEIGHT: f32 = 12.0 + 34.0 + 6.0 + BUTTON_HEIGHT;
+/// The room for each kind of ship: its name, what it costs or why it can't be built, and its button at the side.
+const SHIP_HEIGHT: f32 = 56.0;
+/// How wide the button of a kind of ship is.
+const SHIP_BUTTON_WIDTH: f32 = 70.0;
 /// How many rows of information there are.
 const ROW_COUNT: usize = 4;
 /// How long the popup takes to appear, in seconds.
@@ -93,7 +95,7 @@ impl ShipyardPopup {
         draw_rectangle(0.0, 0.0, screen_w, screen_h, Color::new(0.02, 0.03, 0.05, 0.6 * ease));
 
         let error_height = if self.error.is_some() { 24.0 } else { 0.0 };
-        let height = ROWS_TOP + ROW_HEIGHT * ROW_COUNT as f32 + UPGRADE_HEIGHT + SHIP_HEIGHT * ShipKind::ALL.len() as f32 + 16.0 + error_height + BUTTON_HEIGHT + PADDING;
+        let height = ROWS_TOP + ROW_HEIGHT * ROW_COUNT as f32 + UPGRADE_HEIGHT + 12.0 + SHIP_HEIGHT * ShipKind::ALL.len() as f32 + 16.0 + error_height + BUTTON_HEIGHT + PADDING;
         let card = Rect::new((screen_w - CARD_WIDTH) * 0.5, (screen_h - height) * 0.5 + (1.0 - ease) * 18.0, CARD_WIDTH, height);
         style::card(card, 18.0, style::PANEL);
 
@@ -154,24 +156,27 @@ impl ShipyardPopup {
             change = Some(Change::Upgrade(yard.id));
         }
 
-        // Building a ship of each size: what it costs and how long the shipyard rests after, or why it can't be done, and the button.
-        let mut bottom = button.bottom();
+        // Building each kind of ship: what it costs and how long the shipyard rests after, or why it can't be done, and the button.
+        let mut bottom = button.bottom() + 12.0;
         for kind in ShipKind::ALL {
-            let note_rect = Rect::new(inner_x, bottom + 12.0, inner_w, 34.0);
-            let button = Rect::new(inner_x, note_rect.bottom() + 6.0, inner_w, BUTTON_HEIGHT);
-            bottom = button.bottom();
+            let row = Rect::new(inner_x, bottom, inner_w, SHIP_HEIGHT);
+            let button = Rect::new(row.right() - SHIP_BUTTON_WIDTH, row.y + 12.0, SHIP_BUTTON_WIDTH, row.h - 20.0);
+            bottom = row.bottom();
+            draw_line(inner_x, row.y, inner_x + inner_w, row.y, 1.0, style::BORDER);
             let problem = day.ship_problem(yard.id, kind);
             let note = match &problem {
                 Some(problem) => problem.clone(),
                 None => format!("Costs {}. Rests {} after.", cost_text(&kind.full_cost()), days_text(yard.kind.break_days(kind).unwrap_or(0))),
             };
-            for (n, line) in crate::hud::wrap(style, &note, 12, inner_w).iter().take(2).enumerate() {
-                style.text_mid(line, note_rect.x, note_rect.y + 9.0 + n as f32 * 15.0, 12, Weight::Regular, style::TEXT_MUTED);
+            let title = if kind.is_transport() { format!("{} (carries {})", kind.label(), crate::format::thousands(kind.capacity())) } else { kind.label().to_owned() };
+            style.text_mid(&title, row.x, row.y + 13.0, 13, Weight::Semibold, style::TEXT);
+            for (n, line) in crate::hud::wrap(style, &note, 11, row.w - SHIP_BUTTON_WIDTH - 10.0).iter().take(2).enumerate() {
+                style.text_mid(line, row.x, row.y + 30.0 + n as f32 * 14.0, 11, Weight::Regular, style::TEXT_MUTED);
             }
             let buildable = problem.is_none();
             let over = button.contains(mouse) && buildable;
             style::rounded_rect(button, 8.0, if !buildable { style::HOVER } else if over { style::ACCENT_HOVER } else { style::ACCENT });
-            style.text_centered(&format!("Build {}", kind.a_noun()), button, 14, Weight::Semibold, if buildable { WHITE } else { style::TEXT_MUTED });
+            style.text_centered("Build", button, 13, Weight::Semibold, if buildable { WHITE } else { style::TEXT_MUTED });
             if clicked && over {
                 let taken = day.berths_taken();
                 match ship::berth_near(world, kind, vec2(yard.x, yard.z), &taken) {

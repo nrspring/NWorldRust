@@ -76,7 +76,7 @@ fn region_of(world: &World, militia: &Militia) -> Option<u16> {
 
 /// The militia listed for `fort`: those in its garrison, and then those of its country in its region that are in no fort.
 fn listed<'a>(day: &'a DaySave, fort: &Fort, region_of: &dyn Fn(&Militia) -> Option<u16>) -> Vec<&'a Militia> {
-    let outside = day.militias.iter().filter(|m| m.country == fort.country && m.in_fort.is_none() && fort.region.is_some() && region_of(m) == fort.region);
+    let outside = day.militias.iter().filter(|m| m.country == fort.country && !m.is_inside() && fort.region.is_some() && region_of(m) == fort.region);
     day.garrison_of(fort.id).into_iter().chain(outside).collect()
 }
 

@@ -29,7 +29,7 @@ impl DaySave {
             return Some(format!("This shipyard belongs to {}, and only {} can build ships there.", self.country_name(found.country), self.country_name(found.country)));
         }
         if !found.kind.can_build(kind) {
-            return Some(format!("{} can only build small warships: upgrade it to a large shipyard for large ones.", found.kind.a_noun_capital()));
+            return Some(format!("{} can only build small ships: upgrade it to a large shipyard for bigger ones.", found.kind.a_noun_capital()));
         }
         let left = found.rest_left(self.date);
         if left > 0 {
@@ -93,6 +93,10 @@ impl DaySave {
         ship.points -= cost;
         (ship.x, ship.z) = (to.x, to.y);
         let name = ship.title().to_owned();
+        // Those aboard go with it.
+        for militia in self.militias.iter_mut().filter(|m| m.aboard == Some(id)) {
+            (militia.x, militia.z) = (to.x, to.y);
+        }
         self.newsreel.push(News::about(id, Event::ShipMoved { name, points: cost, region }));
         Ok(())
     }
@@ -101,6 +105,9 @@ impl DaySave {
     /// error says why it can't be done.
     pub fn scrap_ship(&mut self, id: ShipId) -> Result<(), String> {
         let index = self.ships.iter().position(|s| s.id == id).ok_or("There is no such ship.")?;
+        if !self.cargo_of(id).is_empty() {
+            return Err(format!("{} has militia aboard: land them before scrapping it.", self.ships[index].title()));
+        }
         let ship = self.ships.remove(index);
         self.newsreel.push(News::about(id, Event::ShipScrapped { name: ship.title().to_owned() }));
         Ok(())
@@ -135,6 +142,9 @@ impl DaySave {
     /// belonged to it already. An error says why it can't be done.
     pub fn set_ship_country(&mut self, id: ShipId, country: CountryId) -> Result<(), String> {
         self.country(country).ok_or("There is no such country.")?;
+        if let Some(ship) = self.ship(id).filter(|s| s.country != country && !self.cargo_of(id).is_empty()) {
+            return Err(format!("{} has militia aboard: land them before giving it to another country.", ship.title()));
+        }
         let ship = self.ships.iter_mut().find(|s| s.id == id).ok_or("There is no such ship.")?;
         let from = std::mem::replace(&mut ship.country, country);
         if from != country {
@@ -150,8 +160,8 @@ impl DaySave {
         Ok(())
     }
 
-    /// Each country pays to keep its ships, the ones picked to be paid and then the oldest first: 50 coins a day for a small one and
-    /// 250 for a large one. A ship it can't pay for is abandoned by its crew, and is gone, so a country with no money keeps no ships, and
+    /// Each country pays to keep its ships, the ones picked to be paid and then the oldest first: each its kind's upkeep a day (see
+    /// [`ShipKind::upkeep`]). Any militia aboard a ship that is lost are lost with it. A ship it can't pay for is abandoned by its crew, and is gone, so a country with no money keeps no ships, and
     /// one with money for some keeps those. The payment, and each ship that was lost, is in the newsreel.
     #[cfg(test)]
     pub fn pay_ships(&mut self) {
@@ -167,6 +177,7 @@ impl DaySave {
             let country = self.countries[index].id;
             let mut affordable = self.countries[index].money.max(0);
             let (mut paid, mut abandoned) = (0i64, Vec::new());
+            let mut gone: Vec<(ShipId, String)> = Vec::new();
             for &round in rounds {
                 self.ships.retain(|ship| {
                     if ship.country != country || !round.includes(ship.pay_first) {
@@ -179,6 +190,7 @@ impl DaySave {
                         true
                     } else {
                         abandoned.push(News::about(ship.id, Event::ShipDeserted { name: ship.title().to_owned(), country }));
+                        gone.push((ship.id, ship.title().to_owned()));
                         false
                     }
                 });
@@ -188,6 +200,13 @@ impl DaySave {
                 self.newsreel.push(News::about(country, Event::ShipPaid { amount: paid as u64 }));
             }
             self.newsreel.extend(abandoned);
+            // Those aboard a ship that is abandoned are lost with it.
+            for (ship, ship_name) in gone {
+                for militia in self.militias.iter().filter(|m| m.aboard == Some(ship)) {
+                    self.newsreel.push(News::about(militia.id, Event::MilitiaLostAtSea { name: militia.title().to_owned(), members: militia.members, ship: ship_name.clone() }));
+                }
+                self.militias.retain(|m| m.aboard != Some(ship));
+            }
         }
     }
 }
@@ -247,7 +266,7 @@ mod tests {
         let (aldoria, yard) = (day.countries[0].id, day.shipyards[0].id);
         let before = day.clone();
         let err = day.build_ship(yard, ShipKind::Large, BERTH).unwrap_err();
-        assert!(err.contains("A small shipyard can only build small warships") && err.contains("upgrade"), "{err}");
+        assert!(err.contains("A small shipyard can only build small ships") && err.contains("upgrade"), "{err}");
         assert_eq!(day, before, "a refused ship changes nothing");
 
         large_yard(&mut day);

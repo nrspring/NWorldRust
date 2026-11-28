@@ -90,7 +90,7 @@ impl DaySave {
         }
         let id = MilitiaId::new();
         let name = militia::default_name(&name, id);
-        self.militias.push(Militia { id, name: name.clone(), country, city, raised: self.date, members, x: camp.x, z: camp.y, points: DAILY_POINTS, under_siege: false, trained: false, archers: false, cavalry: false, pay_first: false, garrison: false, in_fort: None });
+        self.militias.push(Militia { id, name: name.clone(), country, city, raised: self.date, members, x: camp.x, z: camp.y, points: DAILY_POINTS, under_siege: false, trained: false, archers: false, cavalry: false, pay_first: false, garrison: false, in_fort: None, aboard: None });
         self.newsreel.push(News::about(id, Event::MilitiaRaised { name, country, city, members, cost: vec![Cost::coins(cost)] }));
         Ok(())
     }
@@ -118,6 +118,9 @@ impl DaySave {
         if militia.in_fort.is_some() {
             return Err(format!("{} is in a fort, and has to march out before it can move.", militia.title()));
         }
+        if militia.aboard.is_some() {
+            return Err(format!("{} is aboard a ship, and has to be landed before it can move.", militia.title()));
+        }
         if cost > militia.points {
             return Err(format!("{} has only {} movement points left, and that takes {cost}.", militia.title(), militia.points));
         }
@@ -134,8 +137,12 @@ impl DaySave {
     /// the map has no region where it stands. Soldiers can only be combined with soldiers, archers with archers, cavalry with cavalry, and militia with militia.
     pub fn merge_partners(&self, id: MilitiaId, region: &dyn Fn(&Militia) -> Option<u16>) -> Vec<&Militia> {
         let Some(unit) = self.militia(id) else { return Vec::new() };
-        let Some(here) = region(unit) else { return Vec::new() };
-        self.militias.iter().filter(|m| m.id != id && m.country == unit.country && m.class() == unit.class() && fort_of(m) == fort_of(unit) && region(m) == Some(here)).collect()
+        // Those aboard the same ship are together whatever region the ship is in, if it is in one.
+        let here = region(unit);
+        if here.is_none() && unit.aboard.is_none() {
+            return Vec::new();
+        }
+        self.militias.iter().filter(|m| m.id != id && m.country == unit.country && m.class() == unit.class() && fort_of(m) == fort_of(unit) && m.aboard == unit.aboard && (unit.aboard.is_some() || region(m) == here)).collect()
     }
 
     /// Combines the militia `absorb` into the militia `keep`: they must belong to the same country and stand in the same
@@ -160,7 +167,10 @@ impl DaySave {
                 second.kind_label().to_lowercase()
             ));
         }
-        if regions.0.is_none() || regions.0 != regions.1 {
+        if first.aboard != second.aboard {
+            return Err(format!("{} and {} can only be combined if both are aboard the same ship, or neither is aboard one.", first.title(), second.title()));
+        }
+        if first.aboard.is_none() && (regions.0.is_none() || regions.0 != regions.1) {
             return Err(format!("{} and {} are not in the same region.", first.title(), second.title()));
         }
         // So that a fort never ends up with more than it holds, or a militia half in it.
@@ -208,8 +218,8 @@ impl DaySave {
         let new_id = MilitiaId::new();
         let new_name = militia::default_name(self.city(city).map_or("Militia", |c| c.name.as_str()), new_id);
         let unit = self.militias.iter().find(|m| m.id == id).ok_or("There is no such militia.")?;
-        // A group split off in a fort is in the fort too, and comes out to `at` when it marches out.
-        let (x, z) = if unit.in_fort.is_some() { (unit.x, unit.z) } else { (at.x, at.y) };
+        // A group split off in a fort or aboard a ship is there too. One in a fort comes out to `at` when it marches out.
+        let (x, z) = if unit.is_inside() { (unit.x, unit.z) } else { (at.x, at.y) };
         let in_fort = unit.in_fort.map(|inside| InFort { from_x: at.x, from_z: at.y, ..inside });
         let new = Militia { id: new_id, name: new_name.clone(), x, z, members, in_fort, ..unit.clone() };
         self.militias.push(new);
@@ -234,6 +244,9 @@ impl DaySave {
         if unit.in_fort.is_some() {
             return Err(format!("{} is in a fort, and is besieged only if the fort is.", unit.title()));
         }
+        if unit.aboard.is_some() {
+            return Err(format!("{} is aboard a ship, and can't be besieged there.", unit.title()));
+        }
         let changed = std::mem::replace(&mut unit.under_siege, under_siege) != under_siege;
         let (name, members) = (unit.title().to_owned(), unit.members);
         if changed {
@@ -255,10 +268,10 @@ impl DaySave {
         }
     }
 
-    /// Gives every militia all its movement points again, for a new day, except a garrison, and one in a fort, which get none.
+    /// Gives every militia all its movement points again, for a new day, except a garrison, and one in a fort or aboard a ship, which get none.
     pub fn rest_militia(&mut self) {
         for militia in &mut self.militias {
-            militia.points = if militia.garrison || militia.in_fort.is_some() { 0 } else { militia.daily_points() };
+            militia.points = if militia.garrison || militia.is_inside() { 0 } else { militia.daily_points() };
         }
     }
 
@@ -285,6 +298,9 @@ impl DaySave {
     pub fn set_militia_country(&mut self, id: MilitiaId, country: CountryId) -> Result<(), String> {
         self.country(country).ok_or("There is no such country.")?;
         let militia = self.militias.iter_mut().find(|m| m.id == id).ok_or("There is no such militia.")?;
+        if militia.aboard.is_some() && militia.country != country {
+            return Err(format!("{} is aboard a ship: land it before giving it to another country.", militia.title()));
+        }
         let (from, members) = (std::mem::replace(&mut militia.country, country), militia.members);
         if from != country {
             self.newsreel.push(News::about(id, Event::MilitiaTransferred { from, to: country, members }));

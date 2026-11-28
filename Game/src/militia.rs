@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::calendar::Date;
 use crate::city::{self, City};
 use crate::city_layout;
-use crate::ids::{CityId, CountryId, FortId, MilitiaId};
+use crate::ids::{CityId, CountryId, FortId, MilitiaId, ShipId};
 use crate::movement::DAILY_POINTS;
 use crate::text;
 
@@ -156,6 +156,9 @@ pub struct Militia {
     /// move until it has marched out.
     #[serde(default)]
     pub in_fort: Option<InFort>,
+    /// The ship it is aboard, if it is aboard one (see [`crate::transport`]). It is then where the ship is, and as one in a fort is.
+    #[serde(default)]
+    pub aboard: Option<ShipId>,
 }
 
 fn full_points() -> u32 {
@@ -191,6 +194,11 @@ pub fn split_spot(world: &World, from: Vec2, taken: &[Vec2], region: &dyn Fn(Vec
 }
 
 impl Militia {
+    /// Whether it is in a fort or aboard a ship, and so isn't on the map for itself and can't move.
+    pub fn is_inside(&self) -> bool {
+        self.in_fort.is_some() || self.aboard.is_some()
+    }
+
     /// The name to show for it: its own, or just "Militia" for one saved without.
     pub fn title(&self) -> &str {
         if self.name.trim().is_empty() { self.kind_label() } else { &self.name }

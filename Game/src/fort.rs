@@ -347,7 +347,8 @@ impl DaySave {
     pub fn is_besieged(&self, militia: &Militia) -> bool {
         match militia.in_fort {
             Some(inside) => self.fort(inside.fort).is_some_and(Fort::starved),
-            None => militia.under_siege,
+            // Nobody aboard a ship is under siege.
+            None => militia.under_siege && militia.aboard.is_none(),
         }
     }
 
@@ -407,6 +408,9 @@ impl DaySave {
         }
         if unit.in_fort.is_some() {
             return Some(format!("{} is in a fort already.", unit.title()));
+        }
+        if unit.aboard.is_some() {
+            return Some(format!("{} is aboard a ship.", unit.title()));
         }
         if found.region.is_none() || region != found.region {
             return Some(format!("{} is not in the same region as this fort.", unit.title()));

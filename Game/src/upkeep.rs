@@ -6,7 +6,6 @@
 
 use crate::day::DaySave;
 use crate::ids::{CountryId, MilitiaId, ShipId};
-use crate::ship::ShipKind;
 
 /// What a country has to pay for upkeep, and what it will have to pay it with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +63,7 @@ pub fn short_countries(day: &DaySave) -> Vec<CountryId> {
 /// the same size are in the order they were built or raised.
 pub fn payables(day: &DaySave, country: CountryId) -> Vec<Payable> {
     let mut ships: Vec<_> = day.ships.iter().filter(|s| s.country == country).collect();
-    ships.sort_by_key(|s| std::cmp::Reverse(s.kind == ShipKind::Large));
+    ships.sort_by_key(|s| std::cmp::Reverse(s.kind.upkeep()));
     let mut militia: Vec<_> = day.militias.iter().filter(|m| m.country == country).collect();
     militia.sort_by_key(|m| std::cmp::Reverse(m.members));
     let ships = ships.into_iter().map(|s| Payable { unit: Unit::Ship(s.id), name: s.title().to_owned(), size: s.kind.label().to_owned(), upkeep: s.kind.upkeep(), picked: s.pay_first });
@@ -92,6 +91,7 @@ impl DaySave {
 mod tests {
     use super::*;
     use crate::calendar::Date;
+    use crate::ship::ShipKind;
     use crate::shipyard::ShipyardKind;
     use macroquad::math::vec2;
     use nworld_map::world::Resource;

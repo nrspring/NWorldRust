@@ -63,7 +63,7 @@ pub const DAY_RULES: &[Rule] = &[
         apply: militia_upkeep_first,
     },
     Rule {
-        description: "Each country then pays a day's upkeep for each of its ships picked to be paid, the oldest first: 50 coins for a small warship and 250 for a large one. A ship it can't pay for is abandoned by its crew and is gone.",
+        description: "Each country then pays a day's upkeep for each of its ships picked to be paid, the oldest first: 50 coins for a small warship, 250 for a large one, and 25, 75 or 150 for a small, medium or large transport. A ship it can't pay for is abandoned by its crew and is gone, with any militia aboard it.",
         apply: ships_upkeep_first,
     },
     Rule {

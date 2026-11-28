@@ -1,12 +1,18 @@
 //! The ship popup, opened by clicking a ship that is already selected: what there is to know of it, a way to rename it and to change
 //! which country it belongs to, and to scrap it. A ship is one vessel, so there is no combining or splitting as there is for a militia.
+//! A transport also lists the militia aboard it and those near enough to board, each with a button to land or board, and clicking
+//! one's name opens its own popup.
 
 use macroquad::prelude::*;
+use nworld_map::world::World;
 use nworld_view::style::{self, Style, Weight};
 
 use crate::day::DaySave;
-use crate::format::money;
-use crate::ids::{CountryId, ShipId};
+use crate::format::{money, thousands};
+use crate::ids::{CountryId, MilitiaId, ShipId};
+use crate::militia::Militia;
+use crate::ship::Ship;
+use crate::transport::{landing_spot, LOAD_REACH};
 use crate::movement::DAILY_POINTS;
 use crate::options;
 
@@ -24,6 +30,14 @@ const MAX_LIST_ROWS: usize = 6;
 const FADE_IN: f64 = 0.22;
 /// How many rows the information has.
 const ROW_COUNT: usize = 8;
+/// The height of a militia in a transport's list, the most that show before it scrolls, and the room for the list's heading and
+/// for the line under it.
+const CARGO_ROW: f32 = 34.0;
+const MAX_CARGO_ROWS: usize = 4;
+const CARGO_HEADING: f32 = 30.0;
+const CARGO_NOTE: f32 = 22.0;
+/// How wide the button of a militia in the list is.
+const ACTION_WIDTH: f32 = 70.0;
 
 /// What the player changed about the ship in the popup.
 #[derive(Debug, PartialEq)]
@@ -36,6 +50,10 @@ pub enum Change {
     Garrison(ShipId, bool),
     /// The ship is scrapped.
     Scrap(ShipId),
+    /// The militia boards the ship.
+    Board { ship: ShipId, militia: MilitiaId },
+    /// The militia aboard the ship is landed at this place, in the map region numbered `region`.
+    Land { ship: ShipId, militia: MilitiaId, at: Vec2, region: Option<u16> },
 }
 
 impl Change {
@@ -46,15 +64,36 @@ impl Change {
             Self::EndMoves(id) => day.end_ship_moves(*id),
             Self::Garrison(id, garrison) => day.set_ship_garrison(*id, *garrison),
             Self::Scrap(id) => day.scrap_ship(*id),
+            Self::Board { ship, militia } => day.board_ship(*ship, *militia),
+            Self::Land { militia, at, region, .. } => day.land_militia(*militia, *at, *region),
         }
     }
 
-    /// The ship it is about, which can't be scrapped while it is sailing.
+    /// The militia that is to board, which it can't while it is walking.
+    pub fn boarding(&self) -> Option<MilitiaId> {
+        match self {
+            Self::Board { militia, .. } => Some(*militia),
+            _ => None,
+        }
+    }
+
+    /// The ship it is about, which can't be scrapped, boarded or left while it is sailing.
     pub fn ship(&self) -> ShipId {
         match self {
             Self::Country(id, _) | Self::EndMoves(id) | Self::Garrison(id, _) | Self::Scrap(id) => *id,
+            Self::Board { ship, .. } | Self::Land { ship, .. } => *ship,
         }
     }
+}
+
+/// The militia listed for `ship`, if it is a transport: those aboard, and then those of its country that are near enough to board.
+fn listed<'a>(day: &'a DaySave, ship: &Ship) -> Vec<&'a Militia> {
+    if !ship.kind.is_transport() {
+        return Vec::new();
+    }
+    let at = vec2(ship.x, ship.z);
+    let near = day.militias.iter().filter(|m| m.country == ship.country && !m.is_inside() && vec2(m.x, m.z).distance(at) <= LOAD_REACH);
+    day.cargo_of(ship.id).into_iter().chain(near).collect()
 }
 
 #[derive(Default)]
@@ -73,6 +112,10 @@ pub struct ShipPopup {
     rename: Option<ShipId>,
     /// Why the last change couldn't be made.
     error: Option<String>,
+    /// How far down a transport's list of militia is scrolled.
+    cargo_scroll: usize,
+    /// The militia whose name was clicked, until `take_details` takes it.
+    details: Option<MilitiaId>,
 }
 
 impl ShipPopup {
@@ -100,6 +143,12 @@ impl ShipPopup {
         self.rename.take()
     }
 
+    /// The militia whose name was clicked since this was last called, if one was. The popup closes when it is, for the militia's
+    /// own popup to take its place.
+    pub fn take_details(&mut self) -> Option<MilitiaId> {
+        self.details.take()
+    }
+
     /// Shows why the change that `show` gave couldn't be made.
     pub fn fail(&mut self, message: String) {
         self.choosing = false;
@@ -108,8 +157,8 @@ impl ShipPopup {
     }
 
     /// Takes the mouse and Enter for this frame and draws the popup over everything. A ship that is not in `day` is not shown.
-    /// Returns what the player changed about the ship, if they did.
-    pub fn show(&mut self, style: &Style, day: &DaySave) -> Option<Change> {
+    /// `world` is the ground militia can be landed on. Returns what the player changed about the ship, if they did.
+    pub fn show(&mut self, style: &Style, day: &DaySave, world: &World) -> Option<Change> {
         let Some(unit) = self.ship.and_then(|id| day.ship(id)) else {
             self.ship = None;
             return None;
@@ -125,7 +174,10 @@ impl ShipPopup {
 
         let country = day.country(unit.country);
         let error_height = if self.error.is_some() { 24.0 } else { 0.0 };
-        let height = ROWS_TOP + ROW_HEIGHT * ROW_COUNT as f32 + 16.0 + error_height + BUTTON_HEIGHT + PADDING;
+        let militia = listed(day, unit);
+        let shown = militia.len().min(MAX_CARGO_ROWS);
+        let cargo_height = if unit.kind.is_transport() { CARGO_HEADING + CARGO_ROW * shown as f32 + CARGO_NOTE } else { 0.0 };
+        let height = ROWS_TOP + ROW_HEIGHT * ROW_COUNT as f32 + cargo_height + 16.0 + error_height + BUTTON_HEIGHT + PADDING;
         let card = Rect::new((screen_w - CARD_WIDTH) * 0.5, (screen_h - height) * 0.5 + (1.0 - ease) * 18.0, CARD_WIDTH, height);
         style::card(card, 18.0, style::PANEL);
 
@@ -215,8 +267,87 @@ impl ShipPopup {
             change = Some(Change::Garrison(unit.id, garrison));
         }
 
+        // A transport's militia: those aboard and those that could board, each with a button.
+        let mut used_click = false;
+        if unit.kind.is_transport() {
+            let heading = anchor_row.bottom() + CARGO_HEADING * 0.6;
+            style.text_mid("Militia", inner_x, heading, 13, Weight::Semibold, style::TEXT);
+            let carrying = format!("Carrying {} of {}", thousands(day.carried_members(unit.id)), thousands(unit.kind.capacity()));
+            style.text_mid(&carrying, inner_x + inner_w - style.measure(&carrying, 13, Weight::Semibold).width, heading, 13, Weight::Semibold, style::TEXT);
+            let list = Rect::new(inner_x, anchor_row.bottom() + CARGO_HEADING, inner_w, CARGO_ROW * shown as f32);
+            if list.contains(mouse) && mouse_wheel().1 != 0.0 && !self.choosing {
+                self.cargo_scroll = if mouse_wheel().1 > 0.0 { self.cargo_scroll.saturating_sub(1) } else { self.cargo_scroll + 1 };
+            }
+            self.cargo_scroll = self.cargo_scroll.min(militia.len() - shown);
+            // Why the one the mouse is on can't board.
+            let mut why = None;
+            for (n, carried) in militia.iter().skip(self.cargo_scroll).take(shown).enumerate() {
+                let row = Rect::new(list.x, list.y + CARGO_ROW * n as f32, list.w, CARGO_ROW);
+                let aboard = carried.aboard.is_some();
+                let action = Rect::new(row.right() - ACTION_WIDTH, row.y + 4.0, ACTION_WIDTH, row.h - 8.0);
+                let problem = if aboard { None } else { day.board_problem(unit.id, carried.id) };
+                let name_area = Rect::new(row.x, row.y, row.w - ACTION_WIDTH - 8.0, row.h);
+                let over_name = name_area.contains(mouse) && !self.choosing;
+                if over_name {
+                    style::rounded_rect(name_area, 6.0, style::HOVER);
+                }
+                let members = thousands(carried.members);
+                let members_x = name_area.right() - 8.0 - style.measure(&members, 13, Weight::Semibold).width;
+                style.text_mid(&members, members_x, row.center().y, 13, Weight::Semibold, style::TEXT_MUTED);
+                let mut name = carried.title().to_owned();
+                while name.chars().count() > 4 && style.measure(&name, 13, Weight::Regular).width > members_x - row.x - 22.0 {
+                    name.pop();
+                    name.pop();
+                    name.push('…');
+                }
+                // A filled dot for one that is aboard.
+                if aboard {
+                    draw_circle(row.x + 7.0, row.center().y, 3.5, style::ACCENT);
+                } else {
+                    draw_circle_lines(row.x + 7.0, row.center().y, 3.5, 1.2, style::BORDER_STRONG);
+                }
+                style.text_mid(&name, row.x + 16.0, row.center().y, 13, Weight::Regular, style::TEXT);
+                let usable = problem.is_none();
+                let over_action = action.contains(mouse) && !self.choosing;
+                let fill = if !usable { style::HOVER } else if over_action { style::ACCENT_HOVER } else if aboard { style::BORDER_STRONG } else { style::ACCENT };
+                style::rounded_rect(action, 6.0, fill);
+                style.text_centered(if aboard { "Land" } else { "Board" }, action, 12, Weight::Semibold, if usable { WHITE } else { style::TEXT_MUTED });
+                if over_action || over_name {
+                    why = problem;
+                }
+                if clicked && over_action && usable {
+                    used_click = true;
+                    if aboard {
+                        let taken: Vec<Vec2> = day.militias.iter().filter(|m| !m.is_inside()).map(|m| vec2(m.x, m.z)).collect();
+                        match landing_spot(world, vec2(unit.x, unit.z), &taken) {
+                            Some(at) => {
+                                self.error = None;
+                                change = Some(Change::Land { ship: unit.id, militia: carried.id, at, region: world.region_at(at.x, at.y).map(|r| r.raw()) });
+                            }
+                            None => self.error = Some("There is no ground near enough to land on.".to_owned()),
+                        }
+                    } else {
+                        self.error = None;
+                        change = Some(Change::Board { ship: unit.id, militia: carried.id });
+                    }
+                } else if clicked && over_name {
+                    used_click = true;
+                    self.details = Some(carried.id);
+                }
+            }
+            let note = match why {
+                Some(why) => why,
+                None if militia.is_empty() => format!("No militia is aboard, or within {LOAD_REACH:.0} m to board."),
+                None if militia.len() > shown => format!("Scroll for more: {} in all.", militia.len()),
+                None => "Click a name for more about it.".to_owned(),
+            };
+            if let Some(line) = crate::hud::wrap(style, &note, 11, inner_w).first() {
+                style.text_mid(line, inner_x, list.bottom() + CARGO_NOTE * 0.5, 11, Weight::Regular, style::TEXT_MUTED);
+            }
+        }
+
         if let Some(error) = &self.error {
-            style.text(error, inner_x, anchor_row.bottom() + 24.0, 12, Weight::Regular, style::ERROR);
+            style.text(error, inner_x, anchor_row.bottom() + cargo_height + 24.0, 12, Weight::Regular, style::ERROR);
         }
 
         // The buttons at the bottom: one that scraps it, which has to be clicked twice to be sure, and one that closes it.
@@ -236,7 +367,6 @@ impl ShipPopup {
         style.text_centered("Close", close, 14, Weight::Semibold, style::TEXT);
 
         // The list of countries, over everything else while it is showing.
-        let mut used_click = false;
         if self.choosing {
             let count = day.countries.len();
             let rows = count.min(MAX_LIST_ROWS);
@@ -306,7 +436,7 @@ impl ShipPopup {
 
         // A click on Close, or on the dimmed window outside the card, or Enter, closes the popup.
         let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
-        if change.is_none() && !used_click && ((enter && !self.choosing) || (clicked && (over_close || !card.contains(mouse)))) {
+        if self.details.is_some() || (change.is_none() && !used_click && ((enter && !self.choosing) || (clicked && (over_close || !card.contains(mouse))))) {
             self.ship = None;
         }
         change
@@ -362,6 +492,26 @@ mod tests {
         let mut popup = ShipPopup { ship: Some(ShipId::new()), choosing: true, scrapping: true, ..ShipPopup::default() };
         popup.fail("no".to_owned());
         assert!(!popup.choosing && !popup.scrapping && popup.error.as_deref() == Some("no"));
+    }
+
+    #[test]
+    fn a_transport_lists_those_aboard_and_near_and_changes_board_and_land_them() {
+        let mut day = day();
+        assert!(listed(&day, &day.ships[0]).is_empty(), "a warship carries nobody");
+        day.ships[0].kind = ShipKind::SmallTransport;
+        day.found_city("Port Aldor", 500.0, 0.0, None).unwrap();
+        day.cities[0].population = 1_000;
+        day.raise_militia(day.cities[0].id, 50, vec2(60.0, 0.0)).unwrap();
+        let (ship, militia) = (day.ships[0].id, day.militias[0].id);
+        assert_eq!(listed(&day, &day.ships[0]).len(), 1);
+        let board = Change::Board { ship, militia };
+        assert_eq!((board.ship(), board.boarding()), (ship, Some(militia)));
+        board.apply(&mut day).unwrap();
+        assert_eq!(listed(&day, &day.ships[0]).len(), 1, "it is listed as aboard");
+        let land = Change::Land { ship, militia, at: vec2(60.0, 0.0), region: None };
+        assert_eq!((land.ship(), land.boarding()), (ship, None));
+        land.apply(&mut day).unwrap();
+        assert!(day.militias[0].aboard.is_none());
     }
 
     #[test]

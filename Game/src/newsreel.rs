@@ -449,6 +449,18 @@ pub enum Event {
         #[serde(default)]
         region: Option<u16>,
     },
+    /// The subject is a militia called `name` of `members` people, which boarded the ship called `ship`.
+    MilitiaBoarded { name: String, members: u32, ship: String },
+    /// The subject is a militia called `name`, which was landed from the ship called `ship` in the region numbered `region` if the
+    /// map has regions.
+    MilitiaLanded {
+        name: String,
+        ship: String,
+        #[serde(default)]
+        region: Option<u16>,
+    },
+    /// The subject is a militia called `name` of `members` people, which was lost with the ship called `ship` when it was abandoned.
+    MilitiaLostAtSea { name: String, members: u32, ship: String },
     /// The subject is a militia called `name` of `members` people, which went into the garrison of a fort of `size`, in the region
     /// numbered `region` if the map has regions.
     MilitiaEnteredFort {
@@ -850,6 +862,12 @@ impl News {
                 let fort = if name.is_empty() { size.a_noun_capital() } else { name.clone() };
                 format!("{fort}{place} runs out of supplies")
             }
+            Event::MilitiaBoarded { ref name, members, ref ship } => format!("{name}, a militia of {}, boards {ship}", thousands(members)),
+            Event::MilitiaLanded { ref name, ref ship, region } => {
+                let place = region.map_or_else(String::new, |region| format!(" in {}", day.region_label(region)));
+                format!("{name} lands from {ship}{place}")
+            }
+            Event::MilitiaLostAtSea { ref name, members, ref ship } => format!("{name}, {} members, is lost with {ship}", thousands(members)),
             Event::MilitiaEnteredFort { ref name, members, ref fort, size, region } => {
                 let place = region.map_or_else(String::new, |region| format!(" in {}", day.region_label(region)));
                 let fort = if fort.is_empty() { size.a_noun() } else { fort.clone() };
