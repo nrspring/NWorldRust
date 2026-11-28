@@ -97,6 +97,9 @@ impl DaySave {
         for militia in self.militias.iter_mut().filter(|m| m.aboard == Some(id)) {
             (militia.x, militia.z) = (to.x, to.y);
         }
+        for person in self.people.iter_mut().filter(|p| p.aboard == Some(id)) {
+            person.at = Some((to.x, to.y));
+        }
         self.newsreel.push(News::about(id, Event::ShipMoved { name, points: cost, region }));
         Ok(())
     }
@@ -106,7 +109,7 @@ impl DaySave {
     pub fn scrap_ship(&mut self, id: ShipId) -> Result<(), String> {
         let index = self.ships.iter().position(|s| s.id == id).ok_or("There is no such ship.")?;
         if !self.cargo_of(id).is_empty() {
-            return Err(format!("{} has militia aboard: land them before scrapping it.", self.ships[index].title()));
+            return Err(format!("{} has people or militia aboard: land them before scrapping it.", self.ships[index].title()));
         }
         let ship = self.ships.remove(index);
         self.newsreel.push(News::about(id, Event::ShipScrapped { name: ship.title().to_owned() }));
@@ -143,7 +146,7 @@ impl DaySave {
     pub fn set_ship_country(&mut self, id: ShipId, country: CountryId) -> Result<(), String> {
         self.country(country).ok_or("There is no such country.")?;
         if let Some(ship) = self.ship(id).filter(|s| s.country != country && !self.cargo_of(id).is_empty()) {
-            return Err(format!("{} has militia aboard: land them before giving it to another country.", ship.title()));
+            return Err(format!("{} has people or militia aboard: land them before giving it to another country.", ship.title()));
         }
         let ship = self.ships.iter_mut().find(|s| s.id == id).ok_or("There is no such ship.")?;
         let from = std::mem::replace(&mut ship.country, country);
@@ -205,7 +208,11 @@ impl DaySave {
                 for militia in self.militias.iter().filter(|m| m.aboard == Some(ship)) {
                     self.newsreel.push(News::about(militia.id, Event::MilitiaLostAtSea { name: militia.title().to_owned(), members: militia.members, ship: ship_name.clone() }));
                 }
+                for person in self.people.iter().filter(|p| p.aboard == Some(ship)) {
+                    self.newsreel.push(News::about(person.id, Event::PersonLostAtSea { name: person.name.clone(), ship: ship_name.clone() }));
+                }
                 self.militias.retain(|m| m.aboard != Some(ship));
+                self.people.retain(|p| p.aboard != Some(ship));
             }
         }
     }

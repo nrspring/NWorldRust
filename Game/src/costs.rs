@@ -117,7 +117,7 @@ impl Buildable {
                 crate::barracks::MEMBERS_PER_REST_DAY
             ),
             Self::Fort => format!(
-                "Holds a garrison of militia from its region: {} members when small, {} medium, {} large.",
+                "Holds a garrison of militia and people from its region: {} members when small, {} medium, {} large.",
                 format::thousands(FortSize::Small.capacity()),
                 format::thousands(FortSize::Medium.capacity()),
                 format::thousands(FortSize::Large.capacity())

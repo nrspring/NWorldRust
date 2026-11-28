@@ -461,6 +461,33 @@ pub enum Event {
     },
     /// The subject is a militia called `name` of `members` people, which was lost with the ship called `ship` when it was abandoned.
     MilitiaLostAtSea { name: String, members: u32, ship: String },
+    /// The subject is a person called `name`, who went into the garrison of a fort of `size`, called `fort` if it has a name.
+    PersonEnteredFort {
+        name: String,
+        fort: String,
+        size: FortSize,
+        #[serde(default)]
+        region: Option<u16>,
+    },
+    /// The subject is a person called `name`, who came out of a fort of `size`.
+    PersonLeftFort {
+        name: String,
+        fort: String,
+        size: FortSize,
+        #[serde(default)]
+        region: Option<u16>,
+    },
+    /// The subject is a person called `name`, who boarded the ship called `ship`.
+    PersonBoarded { name: String, ship: String },
+    /// The subject is a person called `name`, who was landed from the ship called `ship`.
+    PersonLanded {
+        name: String,
+        ship: String,
+        #[serde(default)]
+        region: Option<u16>,
+    },
+    /// The subject is a person called `name`, who was lost with the ship called `ship` when it was abandoned.
+    PersonLostAtSea { name: String, ship: String },
     /// The subject is a militia called `name` of `members` people, which went into the garrison of a fort of `size`, in the region
     /// numbered `region` if the map has regions.
     MilitiaEnteredFort {
@@ -868,6 +895,22 @@ impl News {
                 format!("{name} lands from {ship}{place}")
             }
             Event::MilitiaLostAtSea { ref name, members, ref ship } => format!("{name}, {} members, is lost with {ship}", thousands(members)),
+            Event::PersonEnteredFort { ref name, ref fort, size, region } => {
+                let place = region.map_or_else(String::new, |region| format!(" in {}", day.region_label(region)));
+                let fort = if fort.is_empty() { size.a_noun() } else { fort.clone() };
+                format!("{name} garrisons {fort}{place}")
+            }
+            Event::PersonLeftFort { ref name, ref fort, size, region } => {
+                let place = region.map_or_else(String::new, |region| format!(" in {}", day.region_label(region)));
+                let fort = if fort.is_empty() { size.a_noun() } else { fort.clone() };
+                format!("{name} comes out of {fort}{place}")
+            }
+            Event::PersonBoarded { ref name, ref ship } => format!("{name} boards {ship}"),
+            Event::PersonLanded { ref name, ref ship, region } => {
+                let place = region.map_or_else(String::new, |region| format!(" in {}", day.region_label(region)));
+                format!("{name} lands from {ship}{place}")
+            }
+            Event::PersonLostAtSea { ref name, ref ship } => format!("{name} is lost with {ship}"),
             Event::MilitiaEnteredFort { ref name, members, ref fort, size, region } => {
                 let place = region.map_or_else(String::new, |region| format!(" in {}", day.region_label(region)));
                 let fort = if fort.is_empty() { size.a_noun() } else { fort.clone() };

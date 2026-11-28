@@ -59,6 +59,7 @@ mod movement_mesh;
 mod movement_view;
 mod militia_view;
 mod newsreel;
+mod occupant;
 mod resource_hover;
 mod transfer;
 mod transport;
@@ -637,7 +638,8 @@ async fn main() {
             selected_ship = None;
         }
         person_view::draw(&world, &day, &walks, time, eye.position);
-        if selected_person.is_some_and(|id| day.person(id).is_none()) {
+        // (Nor is one who has gone into a fort or aboard a ship.)
+        if selected_person.is_some_and(|id| day.person(id).is_none_or(|p| p.is_inside())) {
             selected_person = None;
         }
         // The overlay is for the militia, the ship or the person that is selected, whichever it is, once it has got where it is going.
@@ -1227,6 +1229,10 @@ async fn main() {
                             placing_person = None;
                             selected_person = Some(id);
                             camera.fly_to(at, REGION_VIEW_DISTANCE);
+                            // One in a fort or aboard a ship can't be picked on the map, so their popup is shown instead.
+                            if day.person(id).is_some_and(|p| p.is_inside()) {
+                                person_popup.open(id);
+                            }
                         }
                         None => start_placing = Some(id),
                     }
@@ -1537,8 +1543,8 @@ async fn main() {
         if let Some(change) = fort_popup.show(&style, &day, &world) {
             // Only keep the change if it is saved too. A militia that is still marching can't go into the fort until it has got there.
             let mut updated = day.clone();
-            let result = match change.entering().filter(|id| walks.is_walking(*id)) {
-                Some(id) => Err(format!("{} is still marching.", day.militia(id).map_or("A militia", |m| m.title()))),
+            let result = match change.entering().filter(|who| walks.is_walking(*who)) {
+                Some(who) => Err(format!("{} is still marching.", day.standing(who).map_or_else(|| "They".to_owned(), |s| s.name))),
                 None => change.apply(&mut updated).and_then(|()| autosave.save_now(&saves, &updated)),
             };
             match result {
@@ -1546,9 +1552,11 @@ async fn main() {
                 Err(message) => fort_popup.fail(message),
             }
         }
-        // A militia picked in a fort's garrison has its own popup.
-        if let Some(id) = fort_popup.take_details() {
-            militia_popup.open(id);
+        // A militia or person picked in a fort's garrison has their own popup.
+        match fort_popup.take_details() {
+            Some(occupant::Occupant::Militia(id)) => militia_popup.open(id),
+            Some(occupant::Occupant::Person(id)) => person_popup.open(id),
+            None => {}
         }
 
         gatherer_popup.show(&style, &day);
@@ -1590,8 +1598,8 @@ async fn main() {
             let sailing = walks.is_walking(change.ship()) && !matches!(change, ship_popup::Change::Country(..) | ship_popup::Change::EndMoves(..) | ship_popup::Change::Garrison(..));
             let result = if sailing {
                 Err(format!("{} is still sailing.", day.ship(change.ship()).map_or("A ship", |s| s.title())))
-            } else if let Some(id) = change.boarding().filter(|id| walks.is_walking(*id)) {
-                Err(format!("{} is still marching.", day.militia(id).map_or("A militia", |m| m.title())))
+            } else if let Some(who) = change.boarding().filter(|who| walks.is_walking(*who)) {
+                Err(format!("{} is still marching.", day.standing(who).map_or_else(|| "They".to_owned(), |s| s.name)))
             } else {
                 change.apply(&mut updated).and_then(|()| autosave.save_now(&saves, &updated))
             };
@@ -1615,9 +1623,11 @@ async fn main() {
             }
         }
 
-        // A militia picked in a transport's list has its own popup.
-        if let Some(id) = ship_popup.take_details() {
-            militia_popup.open(id);
+        // A militia or person picked in a transport's list has their own popup.
+        match ship_popup.take_details() {
+            Some(occupant::Occupant::Militia(id)) => militia_popup.open(id),
+            Some(occupant::Occupant::Person(id)) => person_popup.open(id),
+            None => {}
         }
         if let Some(id) = ship_popup.take_rename() {
             if let Some(ship) = day.ship(id) {

@@ -175,7 +175,15 @@ impl PeopleDropdown {
                 draw_circle_lines(mark.x, mark.y, 5.5, 1.5, style::BORDER_STRONG);
             }
             // The movement they have left, at the right, or that they are still to be put on the map.
-            let moves = if person.at.is_none() { "Click to place".to_owned() } else { format!("{} moves", person.points) };
+            let moves = if person.at.is_none() {
+                "Click to place".to_owned()
+            } else if person.in_fort.is_some() {
+                "In a fort".to_owned()
+            } else if person.aboard.is_some() {
+                "Aboard".to_owned()
+            } else {
+                format!("{} moves", person.points)
+            };
             let moves_width = style.measure(&moves, 12, Weight::Regular).width;
             style.text_mid(&moves, rect.right() - 10.0 - moves_width, rect.center().y, 12, Weight::Regular, style::TEXT_MUTED);
             // The name, and after it the title in what room is left.

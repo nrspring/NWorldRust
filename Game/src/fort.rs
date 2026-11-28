@@ -6,8 +6,8 @@
 //!
 //! A fort can be given a name, and is called by its size until it has one.
 //!
-//! A fort holds a **garrison**: militia (of any kind) of its country that stand in the same map region as it can go into it, as
-//! many members as there is room for, and a bigger fort has room for more (see [`FortSize::capacity`]). A militia in a fort is
+//! A fort holds a **garrison**: militia (of any kind) and people of its country that stand in the same map region as it can go
+//! into it, as many members as there is room for, a person counting as one, and a bigger fort has room for more (see [`FortSize::capacity`]). A militia in a fort is
 //! where the fort is and isn't shown for itself, and it gets no movement points and can't move. It comes out to where it went in
 //! from when it is marched out, and is turned out if the fort is destroyed or stops being its country's.
 //!
@@ -24,8 +24,9 @@ use serde::{Deserialize, Serialize};
 use crate::city;
 use crate::day::DaySave;
 use crate::format;
-use crate::ids::{CountryId, FortId, MilitiaId};
+use crate::ids::{CountryId, FortId};
 use crate::militia::{InFort, Militia};
+use crate::occupant::{Occupant, Standing};
 use crate::newsreel::{Cost, Event, News};
 use crate::text;
 use crate::transfer::Asset;
@@ -378,91 +379,106 @@ impl DaySave {
         let Fort { size, country, region, ref name, .. } = *self.fort(id).ok_or("There is no such fort to destroy.")?;
         let name = name.clone();
         // Its garrison comes out first, while the fort is still there to be spoken of.
-        let inside: Vec<MilitiaId> = self.garrison_of(id).iter().map(|m| m.id).collect();
-        for militia in inside {
-            self.leave_fort(militia)?;
+        let inside: Vec<Occupant> = self.garrison_of(id).iter().map(|s| s.who).collect();
+        for who in inside {
+            self.leave_fort(who)?;
         }
         self.forts.retain(|f| f.id != id);
         self.newsreel.push(News::about(id, Event::FortDestroyed { name, size, country, region }));
         Ok(())
     }
 
-    /// The militia in the garrison of the fort with this id.
-    pub fn garrison_of(&self, id: FortId) -> Vec<&Militia> {
-        self.militias.iter().filter(|m| m.in_fort.is_some_and(|inside| inside.fort == id)).collect()
+    /// The militia and people in the garrison of the fort with this id.
+    pub fn garrison_of(&self, id: FortId) -> Vec<Standing> {
+        self.everyone().into_iter().filter(|s| s.in_fort.is_some_and(|inside| inside.fort == id)).collect()
     }
 
-    /// How many members the garrison of the fort with this id has, all its militia together.
+    /// How many members the garrison of the fort with this id has, all of it together, a person counting as one.
     pub fn garrisoned_members(&self, id: FortId) -> u32 {
-        self.garrison_of(id).iter().fold(0, |total, m| total.saturating_add(m.members))
+        self.garrison_of(id).iter().fold(0, |total, s| total.saturating_add(s.members))
     }
 
-    /// Why the militia with this id can't go into the fort with this id, or `None` if it can. `region` is the number of the map
-    /// region the militia stands in. It has to be of the fort's country, in no fort already, in the same region as the fort, and
-    /// the fort has to have room for all of its members.
-    pub fn enter_fort_problem(&self, fort: FortId, militia: MilitiaId, region: Option<u16>) -> Option<String> {
+    /// Why `who`, a militia or a person standing in the map region numbered `region`, can't go into the fort with this id, or
+    /// `None` if they can. They have to be of the fort's country, in no fort or ship already, in the same region as the fort, and
+    /// the fort has to have room for all of them.
+    pub fn enter_fort_problem(&self, fort: FortId, who: impl Into<Occupant>, region: Option<u16>) -> Option<String> {
+        let who = who.into();
         let Some(found) = self.fort(fort) else { return Some("There is no such fort.".to_owned()) };
-        let Some(unit) = self.militia(militia) else { return Some("There is no such militia.".to_owned()) };
-        if unit.country != found.country {
-            return Some(format!("{} belongs to {}, and this fort to {}.", unit.title(), self.country_name(unit.country), self.country_name(found.country)));
+        let Some(unit) = self.standing(who) else { return Some("There is no such militia or person.".to_owned()) };
+        let name = &unit.name;
+        if unit.country != Some(found.country) {
+            let theirs = unit.country.map_or_else(|| "is a nomad".to_owned(), |c| format!("belongs to {}", self.country_name(c)));
+            return Some(format!("{name} {theirs}, and this fort belongs to {}.", self.country_name(found.country)));
         }
         if unit.in_fort.is_some() {
-            return Some(format!("{} is in a fort already.", unit.title()));
+            return Some(format!("{name} is in a fort already."));
         }
         if unit.aboard.is_some() {
-            return Some(format!("{} is aboard a ship.", unit.title()));
+            return Some(format!("{name} is aboard a ship."));
+        }
+        if unit.at.is_none() {
+            return Some(format!("{name} is not on the map yet."));
         }
         if found.region.is_none() || region != found.region {
-            return Some(format!("{} is not in the same region as this fort.", unit.title()));
+            return Some(format!("{name} is not in the same region as this fort."));
         }
         let room = found.size.capacity().saturating_sub(self.garrisoned_members(fort));
-        (unit.members > room).then(|| {
-            format!("No room: {} has {} members, and this {} has room for {} more.", unit.title(), format::thousands(unit.members), found.size.noun(), format::thousands(room))
+        (unit.members > room).then(|| match who {
+            Occupant::Militia(_) => format!("No room: {name} has {} members, and this {} has room for {} more.", format::thousands(unit.members), found.size.noun(), format::thousands(room)),
+            Occupant::Person(_) => format!("No room: this {} is full.", found.size.noun()),
         })
     }
 
-    /// Puts the militia with this id, which stands in the map region numbered `region`, into the garrison of the fort with this
-    /// id. It has no movement points left. This is reported in the newsreel. An error says why it can't be done, and nothing
-    /// changes.
-    pub fn enter_fort(&mut self, fort: FortId, militia: MilitiaId, region: Option<u16>) -> Result<(), String> {
-        if let Some(problem) = self.enter_fort_problem(fort, militia, region) {
+    /// Puts `who`, who stands in the map region numbered `region`, into the garrison of the fort with this id. They have no
+    /// movement points left. This is reported in the newsreel. An error says why it can't be done, and nothing changes.
+    pub fn enter_fort(&mut self, fort: FortId, who: impl Into<Occupant>, region: Option<u16>) -> Result<(), String> {
+        let who = who.into();
+        if let Some(problem) = self.enter_fort_problem(fort, who, region) {
             return Err(problem);
         }
         let Fort { size, x, z, region, name: ref fort_name, .. } = *self.fort(fort).ok_or("There is no such fort.")?;
         let fort_name = fort_name.clone();
-        let unit = self.militias.iter_mut().find(|m| m.id == militia).ok_or("There is no such militia.")?;
-        unit.in_fort = Some(InFort { fort, from_x: unit.x, from_z: unit.z });
-        (unit.x, unit.z, unit.points) = (x, z, 0);
-        let (name, members) = (unit.title().to_owned(), unit.members);
-        self.newsreel.push(News::about(militia, Event::MilitiaEnteredFort { name, members, fort: fort_name, size, region }));
+        let unit = self.standing(who).ok_or("There is no such militia or person.")?;
+        let from = unit.at.ok_or("They are not on the map.")?;
+        self.put_occupant(who, vec2(x, z), Some(InFort { fort, from_x: from.x, from_z: from.y }), None, true);
+        let (name, members) = (unit.name, unit.members);
+        let event = match who {
+            Occupant::Militia(_) => Event::MilitiaEnteredFort { name, members, fort: fort_name, size, region },
+            Occupant::Person(_) => Event::PersonEnteredFort { name, fort: fort_name, size, region },
+        };
+        self.newsreel.push(News::about(who, event));
         Ok(())
     }
 
-    /// Brings the militia with this id out of the fort it is in, to where it went in from. It has no movement points until the
-    /// next day. This is reported in the newsreel. An error says why it can't be done.
-    pub fn leave_fort(&mut self, militia: MilitiaId) -> Result<(), String> {
-        let unit = self.militia(militia).ok_or("There is no such militia.")?;
-        let inside = unit.in_fort.ok_or_else(|| format!("{} is not in a fort.", unit.title()))?;
+    /// Brings `who` out of the fort they are in, to where they went in from. They have no movement points until the next day.
+    /// This is reported in the newsreel. An error says why it can't be done.
+    pub fn leave_fort(&mut self, who: impl Into<Occupant>) -> Result<(), String> {
+        let who = who.into();
+        let unit = self.standing(who).ok_or("There is no such militia or person.")?;
+        let inside = unit.in_fort.ok_or_else(|| format!("{} is not in a fort.", unit.name))?;
         let Fort { size, region, name: ref fort_name, .. } = *self.fort(inside.fort).ok_or("There is no such fort.")?;
         let fort_name = fort_name.clone();
-        let unit = self.militias.iter_mut().find(|m| m.id == militia).ok_or("There is no such militia.")?;
-        (unit.x, unit.z, unit.in_fort) = (inside.from_x, inside.from_z, None);
-        let name = unit.title().to_owned();
-        self.newsreel.push(News::about(militia, Event::MilitiaLeftFort { name, fort: fort_name, size, region }));
+        self.put_occupant(who, vec2(inside.from_x, inside.from_z), None, None, false);
+        let name = unit.name;
+        let event = match who {
+            Occupant::Militia(_) => Event::MilitiaLeftFort { name, fort: fort_name, size, region },
+            Occupant::Person(_) => Event::PersonLeftFort { name, fort: fort_name, size, region },
+        };
+        self.newsreel.push(News::about(who, event));
         Ok(())
     }
 
-    /// Turns out of every fort the militia that are not of the country it belongs to, as after one changes hands.
+    /// Turns out of every fort those who are not of the country it belongs to, as after one changes hands.
     pub(crate) fn turn_out_strangers(&mut self) {
-        let strangers: Vec<MilitiaId> = self
-            .militias
-            .iter()
-            .filter(|m| m.in_fort.and_then(|inside| self.fort(inside.fort)).is_some_and(|f| f.country != m.country))
-            .map(|m| m.id)
+        let strangers: Vec<Occupant> = self
+            .everyone()
+            .into_iter()
+            .filter(|s| s.in_fort.and_then(|inside| self.fort(inside.fort)).is_some_and(|f| s.country != Some(f.country)))
+            .map(|s| s.who)
             .collect();
-        for militia in strangers {
-            // It is in a fort that is there, so it can't fail.
-            let _ = self.leave_fort(militia);
+        for who in strangers {
+            // They are in a fort that is there, so it can't fail.
+            let _ = self.leave_fort(who);
         }
     }
 }
@@ -471,6 +487,7 @@ impl DaySave {
 mod tests {
     use super::*;
     use crate::calendar::Date;
+    use crate::ids::{MilitiaId, PersonId};
 
     /// A day with Aldoria, which has 50,000 coins and 5,000 of every resource, and has claimed region 5, and Brevon.
     fn day() -> DaySave {
@@ -796,6 +813,61 @@ mod tests {
         let old: DaySave = serde_json::from_value(old).unwrap();
         assert!(!old.forts[0].under_siege && old.forts[0].supplies_percent() == 100);
         assert!(day.set_fort_under_siege(FortId::new(), true).is_err());
+    }
+
+    /// A [`day`] with a small fort at the origin, and a person of Aldoria's standing 100 m off.
+    fn visited() -> (DaySave, FortId, PersonId) {
+        let (mut day, fort, _) = manned(FortSize::Small, &[]);
+        day.found_person("Mara Voss", "President", "Head of State").unwrap();
+        day.people[0].at = Some((100.0, 0.0));
+        let person = day.people[0].id;
+        (day, fort, person)
+    }
+
+    #[test]
+    fn a_person_can_garrison_a_fort_stays_put_eats_and_comes_out_again() {
+        let (mut day, fort, person) = visited();
+        day.enter_fort(fort, person, Some(0x4005)).unwrap();
+        assert_eq!((day.people[0].at, day.people[0].points, day.garrisoned_members(fort)), (Some((0.0, 0.0)), 0, 1));
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Mara Voss garrisons a small fort in region 5");
+        day.rest_people();
+        assert_eq!(day.people[0].points, 0);
+        assert!(day.move_person(person, vec2(5.0, 0.0), 0, None).unwrap_err().contains("come out"));
+        day.set_fort_under_siege(fort, true).unwrap();
+        day.eat_fort_supplies();
+        assert_eq!(day.forts[0].supplies_left(), 499);
+        // Those born inside are inside.
+        day.people[0].age_days = 30 * crate::calendar::DAYS_PER_YEAR;
+        day.have_children(|| 0.0);
+        assert_eq!((day.people[1].in_fort.map(|inside| inside.fort), day.people[1].points), (Some(fort), 0));
+
+        day.leave_fort(person).unwrap();
+        assert_eq!((day.people[0].at, day.people[0].in_fort), (Some((100.0, 0.0)), None));
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Mara Voss comes out of a small fort in region 5");
+        day.rest_people();
+        assert!(day.people[0].points > 0);
+    }
+
+    #[test]
+    fn a_nomad_a_person_not_on_the_map_or_one_too_many_cannot_go_in_and_changing_country_turns_one_out() {
+        let (mut day, fort, person) = visited();
+        day.people[0].at = None;
+        assert!(day.enter_fort(fort, person, Some(0x4005)).unwrap_err().contains("not on the map"));
+        day.people[0].at = Some((100.0, 0.0));
+        day.people[0].country = None;
+        assert!(day.enter_fort(fort, person, Some(0x4005)).unwrap_err().contains("is a nomad"));
+        day.people[0].country = Some(day.countries[0].id);
+        day.enter_fort(fort, person, Some(0x4005)).unwrap();
+        day.set_person_country(person, None).unwrap();
+        assert!(day.people[0].in_fort.is_none(), "turned out");
+
+        let (mut day, fort, ids) = manned(FortSize::Small, &[100]);
+        day.found_person("Mara Voss", "President", "Head of State").unwrap();
+        day.people[0].at = Some((100.0, 0.0));
+        let person = day.people[0].id;
+        let militia: MilitiaId = ids[0];
+        day.enter_fort(fort, militia, Some(0x4005)).unwrap();
+        assert_eq!(day.enter_fort(fort, person, Some(0x4005)).unwrap_err(), "No room: this small fort is full.");
     }
 
     #[test]

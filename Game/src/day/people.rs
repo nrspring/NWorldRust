@@ -29,7 +29,7 @@ impl DaySave {
         let type_name = title_type::clean_name(title_type)?;
         let title_type = self.title_type_id(type_name);
         let id = PersonId::new();
-        self.people.push(Person { id, name: name.clone(), title: title.clone(), title_type, country: Some(country), at: None, points: DAILY_POINTS, age_days: 0, parent: None, unnamed_child_of: None });
+        self.people.push(Person { id, name: name.clone(), title: title.clone(), title_type, country: Some(country), at: None, points: DAILY_POINTS, age_days: 0, parent: None, unnamed_child_of: None, in_fort: None, aboard: None });
         self.newsreel.push(News::about(id, Event::PersonJoined { title, name, country: Some(country) }));
         Ok(())
     }
@@ -69,7 +69,7 @@ impl DaySave {
             let title_type = self.title_type_id(person::CHILD_TITLE.to_owned());
             let id = PersonId::new();
             let name = person::child_name(&parent.name);
-            self.people.push(Person { id, name: name.clone(), title: person::CHILD_TITLE.to_owned(), title_type, country: parent.country, at: parent.at, points: DAILY_POINTS, age_days: 0, parent: Some(parent.id), unnamed_child_of: Some(parent.name.clone()) });
+            self.people.push(Person { id, name: name.clone(), title: person::CHILD_TITLE.to_owned(), title_type, country: parent.country, at: parent.at, points: if parent.is_inside() { 0 } else { DAILY_POINTS }, age_days: 0, parent: Some(parent.id), unnamed_child_of: Some(parent.name.clone()), in_fort: parent.in_fort, aboard: parent.aboard });
             self.newsreel.push(News::about(id, Event::PersonBorn { name, parent: parent.name, country: parent.country }));
         }
     }
@@ -101,10 +101,15 @@ impl DaySave {
             self.country(to).ok_or("There is no such country.")?;
         }
         let person = self.people.iter_mut().find(|p| p.id == id).ok_or("There is no such person.")?;
+        if person.aboard.is_some() && person.country != to {
+            return Err(format!("{} is aboard a ship: land them before they change country.", person.name));
+        }
         let from = std::mem::replace(&mut person.country, to);
         if from != to {
             let name = person.name.clone();
             self.newsreel.push(News::about(id, Event::PersonChangedCountry { name, from, to }));
+            // They can't stay in the fort of the country they have left.
+            self.turn_out_strangers();
         }
         Ok(())
     }
@@ -148,6 +153,9 @@ impl DaySave {
         if person.at.is_none() {
             return Err(format!("{} is not on the map yet.", person.name));
         }
+        if person.is_inside() {
+            return Err(format!("{} is in a fort or aboard a ship, and has to come out before they can move.", person.name));
+        }
         if cost > person.points {
             return Err(format!("{} has only {} movement points left, and that takes {cost}.", person.name, person.points));
         }
@@ -183,10 +191,10 @@ impl DaySave {
         }
     }
 
-    /// Gives every person all their movement points again, for a new day.
+    /// Gives every person all their movement points again, for a new day, except those in a fort or aboard a ship, who get none.
     pub fn rest_people(&mut self) {
         for person in &mut self.people {
-            person.points = DAILY_POINTS;
+            person.points = if person.is_inside() { 0 } else { DAILY_POINTS };
         }
     }
 }

@@ -1,6 +1,6 @@
 //! The ship popup, opened by clicking a ship that is already selected: what there is to know of it, a way to rename it and to change
 //! which country it belongs to, and to scrap it. A ship is one vessel, so there is no combining or splitting as there is for a militia.
-//! A transport also lists the militia aboard it and those near enough to board, each with a button to land or board, and clicking
+//! A transport also lists the militia and people aboard it and those near enough to board, each with a button to land or board, and clicking
 //! one's name opens its own popup.
 
 use macroquad::prelude::*;
@@ -9,8 +9,8 @@ use nworld_view::style::{self, Style, Weight};
 
 use crate::day::DaySave;
 use crate::format::{money, thousands};
-use crate::ids::{CountryId, MilitiaId, ShipId};
-use crate::militia::Militia;
+use crate::ids::{CountryId, ShipId};
+use crate::occupant::{Occupant, Standing};
 use crate::ship::Ship;
 use crate::transport::{landing_spot, LOAD_REACH};
 use crate::movement::DAILY_POINTS;
@@ -50,10 +50,10 @@ pub enum Change {
     Garrison(ShipId, bool),
     /// The ship is scrapped.
     Scrap(ShipId),
-    /// The militia boards the ship.
-    Board { ship: ShipId, militia: MilitiaId },
-    /// The militia aboard the ship is landed at this place, in the map region numbered `region`.
-    Land { ship: ShipId, militia: MilitiaId, at: Vec2, region: Option<u16> },
+    /// The militia or person boards the ship.
+    Board { ship: ShipId, who: Occupant },
+    /// The militia or person aboard the ship is landed at this place, in the map region numbered `region`.
+    Land { ship: ShipId, who: Occupant, at: Vec2, region: Option<u16> },
 }
 
 impl Change {
@@ -64,15 +64,15 @@ impl Change {
             Self::EndMoves(id) => day.end_ship_moves(*id),
             Self::Garrison(id, garrison) => day.set_ship_garrison(*id, *garrison),
             Self::Scrap(id) => day.scrap_ship(*id),
-            Self::Board { ship, militia } => day.board_ship(*ship, *militia),
-            Self::Land { militia, at, region, .. } => day.land_militia(*militia, *at, *region),
+            Self::Board { ship, who } => day.board_ship(*ship, *who),
+            Self::Land { who, at, region, .. } => day.land(*who, *at, *region),
         }
     }
 
-    /// The militia that is to board, which it can't while it is walking.
-    pub fn boarding(&self) -> Option<MilitiaId> {
+    /// Who is to board, which they can't while they are walking.
+    pub fn boarding(&self) -> Option<Occupant> {
         match self {
-            Self::Board { militia, .. } => Some(*militia),
+            Self::Board { who, .. } => Some(*who),
             _ => None,
         }
     }
@@ -86,13 +86,14 @@ impl Change {
     }
 }
 
-/// The militia listed for `ship`, if it is a transport: those aboard, and then those of its country that are near enough to board.
-fn listed<'a>(day: &'a DaySave, ship: &Ship) -> Vec<&'a Militia> {
+/// Those listed for `ship`, if it is a transport: who is aboard, and then the militia and people of its country that are near
+/// enough to board.
+fn listed(day: &DaySave, ship: &Ship) -> Vec<Standing> {
     if !ship.kind.is_transport() {
         return Vec::new();
     }
     let at = vec2(ship.x, ship.z);
-    let near = day.militias.iter().filter(|m| m.country == ship.country && !m.is_inside() && vec2(m.x, m.z).distance(at) <= LOAD_REACH);
+    let near = day.everyone().into_iter().filter(|s| s.country == Some(ship.country) && !s.is_inside() && s.at.is_some_and(|there| there.distance(at) <= LOAD_REACH));
     day.cargo_of(ship.id).into_iter().chain(near).collect()
 }
 
@@ -114,8 +115,8 @@ pub struct ShipPopup {
     error: Option<String>,
     /// How far down a transport's list of militia is scrolled.
     cargo_scroll: usize,
-    /// The militia whose name was clicked, until `take_details` takes it.
-    details: Option<MilitiaId>,
+    /// The militia or person whose name was clicked, until `take_details` takes it.
+    details: Option<Occupant>,
 }
 
 impl ShipPopup {
@@ -145,7 +146,7 @@ impl ShipPopup {
 
     /// The militia whose name was clicked since this was last called, if one was. The popup closes when it is, for the militia's
     /// own popup to take its place.
-    pub fn take_details(&mut self) -> Option<MilitiaId> {
+    pub fn take_details(&mut self) -> Option<Occupant> {
         self.details.take()
     }
 
@@ -271,7 +272,7 @@ impl ShipPopup {
         let mut used_click = false;
         if unit.kind.is_transport() {
             let heading = anchor_row.bottom() + CARGO_HEADING * 0.6;
-            style.text_mid("Militia", inner_x, heading, 13, Weight::Semibold, style::TEXT);
+            style.text_mid("Aboard and near", inner_x, heading, 13, Weight::Semibold, style::TEXT);
             let carrying = format!("Carrying {} of {}", thousands(day.carried_members(unit.id)), thousands(unit.kind.capacity()));
             style.text_mid(&carrying, inner_x + inner_w - style.measure(&carrying, 13, Weight::Semibold).width, heading, 13, Weight::Semibold, style::TEXT);
             let list = Rect::new(inner_x, anchor_row.bottom() + CARGO_HEADING, inner_w, CARGO_ROW * shown as f32);
@@ -285,16 +286,19 @@ impl ShipPopup {
                 let row = Rect::new(list.x, list.y + CARGO_ROW * n as f32, list.w, CARGO_ROW);
                 let aboard = carried.aboard.is_some();
                 let action = Rect::new(row.right() - ACTION_WIDTH, row.y + 4.0, ACTION_WIDTH, row.h - 8.0);
-                let problem = if aboard { None } else { day.board_problem(unit.id, carried.id) };
+                let problem = if aboard { None } else { day.board_problem(unit.id, carried.who) };
                 let name_area = Rect::new(row.x, row.y, row.w - ACTION_WIDTH - 8.0, row.h);
                 let over_name = name_area.contains(mouse) && !self.choosing;
                 if over_name {
                     style::rounded_rect(name_area, 6.0, style::HOVER);
                 }
-                let members = thousands(carried.members);
+                let members = match carried.who {
+                    Occupant::Militia(_) => thousands(carried.members),
+                    Occupant::Person(_) => "Person".to_owned(),
+                };
                 let members_x = name_area.right() - 8.0 - style.measure(&members, 13, Weight::Semibold).width;
                 style.text_mid(&members, members_x, row.center().y, 13, Weight::Semibold, style::TEXT_MUTED);
-                let mut name = carried.title().to_owned();
+                let mut name = carried.name.clone();
                 while name.chars().count() > 4 && style.measure(&name, 13, Weight::Regular).width > members_x - row.x - 22.0 {
                     name.pop();
                     name.pop();
@@ -318,26 +322,26 @@ impl ShipPopup {
                 if clicked && over_action && usable {
                     used_click = true;
                     if aboard {
-                        let taken: Vec<Vec2> = day.militias.iter().filter(|m| !m.is_inside()).map(|m| vec2(m.x, m.z)).collect();
+                        let taken: Vec<Vec2> = day.everyone().iter().filter(|s| !s.is_inside()).filter_map(|s| s.at).collect();
                         match landing_spot(world, vec2(unit.x, unit.z), &taken) {
                             Some(at) => {
                                 self.error = None;
-                                change = Some(Change::Land { ship: unit.id, militia: carried.id, at, region: world.region_at(at.x, at.y).map(|r| r.raw()) });
+                                change = Some(Change::Land { ship: unit.id, who: carried.who, at, region: world.region_at(at.x, at.y).map(|r| r.raw()) });
                             }
                             None => self.error = Some("There is no ground near enough to land on.".to_owned()),
                         }
                     } else {
                         self.error = None;
-                        change = Some(Change::Board { ship: unit.id, militia: carried.id });
+                        change = Some(Change::Board { ship: unit.id, who: carried.who });
                     }
                 } else if clicked && over_name {
                     used_click = true;
-                    self.details = Some(carried.id);
+                    self.details = Some(carried.who);
                 }
             }
             let note = match why {
                 Some(why) => why,
-                None if militia.is_empty() => format!("No militia is aboard, or within {LOAD_REACH:.0} m to board."),
+                None if militia.is_empty() => format!("Nobody is aboard, or within {LOAD_REACH:.0} m to board."),
                 None if militia.len() > shown => format!("Scroll for more: {} in all.", militia.len()),
                 None => "Click a name for more about it.".to_owned(),
             };
@@ -504,11 +508,11 @@ mod tests {
         day.raise_militia(day.cities[0].id, 50, vec2(60.0, 0.0)).unwrap();
         let (ship, militia) = (day.ships[0].id, day.militias[0].id);
         assert_eq!(listed(&day, &day.ships[0]).len(), 1);
-        let board = Change::Board { ship, militia };
-        assert_eq!((board.ship(), board.boarding()), (ship, Some(militia)));
+        let board = Change::Board { ship, who: militia.into() };
+        assert_eq!((board.ship(), board.boarding()), (ship, Some(militia.into())));
         board.apply(&mut day).unwrap();
         assert_eq!(listed(&day, &day.ships[0]).len(), 1, "it is listed as aboard");
-        let land = Change::Land { ship, militia, at: vec2(60.0, 0.0), region: None };
+        let land = Change::Land { ship, who: militia.into(), at: vec2(60.0, 0.0), region: None };
         assert_eq!((land.ship(), land.boarding()), (ship, None));
         land.apply(&mut day).unwrap();
         assert!(day.militias[0].aboard.is_none());

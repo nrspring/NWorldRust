@@ -7,7 +7,8 @@ use nworld_map::world::{WaterClass, World};
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::DAYS_PER_YEAR;
-use crate::ids::{CountryId, PersonId, TitleTypeId};
+use crate::ids::{CountryId, PersonId, ShipId, TitleTypeId};
+use crate::militia::InFort;
 use crate::movement::DAILY_POINTS;
 use crate::text;
 
@@ -67,6 +68,13 @@ pub struct Person {
     /// for the name, which it does before anything else is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unnamed_child_of: Option<String>,
+    /// The fort they are in the garrison of, if they are in one (see [`crate::fort`]). They are then where the fort is, aren't shown
+    /// on the map for themselves, and can't move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_fort: Option<InFort>,
+    /// The ship they are aboard, if they are aboard one (see [`crate::transport`]), where they are as one in a fort is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aboard: Option<ShipId>,
 }
 
 fn full_points() -> u32 {
@@ -104,6 +112,11 @@ pub fn child_name(parent: &str) -> String {
 }
 
 impl Person {
+    /// Whether they are in a fort or aboard a ship.
+    pub fn is_inside(&self) -> bool {
+        self.in_fort.is_some() || self.aboard.is_some()
+    }
+
     /// How old they are, as it is said: "1 year", "30 years".
     pub fn age_words(&self) -> String {
         let age = self.age();

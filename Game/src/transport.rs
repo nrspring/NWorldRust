@@ -1,5 +1,6 @@
-//! Carrying militia in transport ships. A transport (see [`ShipKind`](crate::ship::ShipKind)) takes militia of its country, of
-//! any kind, that stand within [`LOAD_REACH`] of it, as many members as it has room for. A militia aboard goes where the ship
+//! Carrying militia and people in transport ships. A transport (see [`ShipKind`](crate::ship::ShipKind)) takes militia of its
+//! country, of any kind, and its people, who stand within [`LOAD_REACH`] of it, as many members as it has room for, a person
+//! counting as one. Whoever is aboard goes where the ship
 //! goes, isn't shown on the map for itself, and has no movement points and can't move. It is landed on dry ground within the
 //! same reach of the ship, and can move again the next day. A transport with anyone aboard can't be scrapped or given to
 //! another country, and if its crew abandons it for want of pay, those aboard are lost with it.
@@ -10,8 +11,8 @@ use nworld_map::world::World;
 use crate::city;
 use crate::day::DaySave;
 use crate::format;
-use crate::ids::{MilitiaId, ShipId};
-use crate::militia::Militia;
+use crate::ids::ShipId;
+use crate::occupant::{Occupant, Standing};
 use crate::newsreel::{Event, News};
 
 /// How far from a transport a militia can stand to board it, and how far from it one can be landed, in meters.
@@ -35,73 +36,87 @@ pub fn landing_spot(world: &World, ship: Vec2, taken: &[Vec2]) -> Option<Vec2> {
 }
 
 impl DaySave {
-    /// The militia aboard the ship with this id.
-    pub fn cargo_of(&self, ship: ShipId) -> Vec<&Militia> {
-        self.militias.iter().filter(|m| m.aboard == Some(ship)).collect()
+    /// The militia and people aboard the ship with this id.
+    pub fn cargo_of(&self, ship: ShipId) -> Vec<Standing> {
+        self.everyone().into_iter().filter(|s| s.aboard == Some(ship)).collect()
     }
 
-    /// How many members are aboard the ship with this id, all its militia together.
+    /// How many members are aboard the ship with this id, all of them together, a person counting as one.
     pub fn carried_members(&self, ship: ShipId) -> u32 {
-        self.cargo_of(ship).iter().fold(0, |total, m| total.saturating_add(m.members))
+        self.cargo_of(ship).iter().fold(0, |total, s| total.saturating_add(s.members))
     }
 
-    /// Why the militia with this id can't board the ship with this id, or `None` if it can. The ship has to be a transport of the
-    /// militia's country with room for all of its members, and the militia has to be near it and not aboard a ship or in a fort.
-    pub fn board_problem(&self, ship: ShipId, militia: MilitiaId) -> Option<String> {
+    /// Why `who`, a militia or a person, can't board the ship with this id, or `None` if they can. The ship has to be a transport
+    /// of their country with room for all of them, and they have to be near it and not aboard a ship or in a fort.
+    pub fn board_problem(&self, ship: ShipId, who: impl Into<Occupant>) -> Option<String> {
+        let who = who.into();
         let Some(found) = self.ship(ship) else { return Some("There is no such ship.".to_owned()) };
-        let Some(unit) = self.militia(militia) else { return Some("There is no such militia.".to_owned()) };
+        let Some(unit) = self.standing(who) else { return Some("There is no such militia or person.".to_owned()) };
+        let name = &unit.name;
         if !found.kind.is_transport() {
             return Some(format!("{} is a warship, and carries nobody.", found.title()));
         }
-        if unit.country != found.country {
-            return Some(format!("{} belongs to {}, and this ship to {}.", unit.title(), self.country_name(unit.country), self.country_name(found.country)));
+        if unit.country != Some(found.country) {
+            let theirs = unit.country.map_or_else(|| "is a nomad".to_owned(), |c| format!("belongs to {}", self.country_name(c)));
+            return Some(format!("{name} {theirs}, and this ship belongs to {}.", self.country_name(found.country)));
         }
         if unit.aboard.is_some() {
-            return Some(format!("{} is aboard a ship already.", unit.title()));
+            return Some(format!("{name} is aboard a ship already."));
         }
         if unit.in_fort.is_some() {
-            return Some(format!("{} is in a fort, and has to march out before it can board.", unit.title()));
+            return Some(format!("{name} is in a fort, and has to come out before boarding."));
         }
-        if vec2(unit.x, unit.z).distance(vec2(found.x, found.z)) > LOAD_REACH {
-            return Some(format!("{} is too far from the ship.", unit.title()));
+        let Some(at) = unit.at else { return Some(format!("{name} is not on the map yet.")) };
+        if at.distance(vec2(found.x, found.z)) > LOAD_REACH {
+            return Some(format!("{name} is too far from the ship."));
         }
         let room = found.kind.capacity().saturating_sub(self.carried_members(ship));
-        (unit.members > room).then(|| {
-            format!("No room: {} has {} members, and this {} has room for {} more.", unit.title(), format::thousands(unit.members), found.kind.noun(), format::thousands(room))
+        (unit.members > room).then(|| match who {
+            Occupant::Militia(_) => format!("No room: {name} has {} members, and this {} has room for {} more.", format::thousands(unit.members), found.kind.noun(), format::thousands(room)),
+            Occupant::Person(_) => format!("No room: this {} is full.", found.kind.noun()),
         })
     }
 
-    /// Takes the militia with this id aboard the ship with this id. It has no movement points left. This is reported in the
-    /// newsreel. An error says why it can't be done, and nothing changes.
-    pub fn board_ship(&mut self, ship: ShipId, militia: MilitiaId) -> Result<(), String> {
-        if let Some(problem) = self.board_problem(ship, militia) {
+    /// Takes `who` aboard the ship with this id. They have no movement points left. This is reported in the newsreel. An error says
+    /// why it can't be done, and nothing changes.
+    pub fn board_ship(&mut self, ship: ShipId, who: impl Into<Occupant>) -> Result<(), String> {
+        let who = who.into();
+        if let Some(problem) = self.board_problem(ship, who) {
             return Err(problem);
         }
         let found = self.ship(ship).ok_or("There is no such ship.")?;
-        let (x, z, ship_name) = (found.x, found.z, found.title().to_owned());
-        let unit = self.militias.iter_mut().find(|m| m.id == militia).ok_or("There is no such militia.")?;
-        (unit.aboard, unit.x, unit.z, unit.points) = (Some(ship), x, z, 0);
-        let (name, members) = (unit.title().to_owned(), unit.members);
-        self.newsreel.push(News::about(militia, Event::MilitiaBoarded { name, members, ship: ship_name }));
+        let (at, ship_name) = (vec2(found.x, found.z), found.title().to_owned());
+        let unit = self.standing(who).ok_or("There is no such militia or person.")?;
+        self.put_occupant(who, at, None, Some(ship), true);
+        let (name, members) = (unit.name, unit.members);
+        let event = match who {
+            Occupant::Militia(_) => Event::MilitiaBoarded { name, members, ship: ship_name },
+            Occupant::Person(_) => Event::PersonBoarded { name, ship: ship_name },
+        };
+        self.newsreel.push(News::about(who, event));
         Ok(())
     }
 
-    /// Lands the militia with this id from the ship it is aboard at `at`, which has to be near the ship; whether the ground there is
-    /// fit to stand on is for the caller to say (see [`landing_spot`]). `region` is the number of the map region it is landed in, if
-    /// the map has them. It has no movement points until the next day. This is reported in the newsreel. An error says why it can't
-    /// be done.
-    pub fn land_militia(&mut self, militia: MilitiaId, at: Vec2, region: Option<u16>) -> Result<(), String> {
-        let unit = self.militia(militia).ok_or("There is no such militia.")?;
-        let ship = unit.aboard.ok_or_else(|| format!("{} is not aboard a ship.", unit.title()))?;
+    /// Lands `who` from the ship they are aboard at `at`, which has to be near the ship; whether the ground there is fit to stand
+    /// on is for the caller to say (see [`landing_spot`]). `region` is the number of the map region they are landed in, if the map
+    /// has them. They have no movement points until the next day. This is reported in the newsreel. An error says why it can't be
+    /// done.
+    pub fn land(&mut self, who: impl Into<Occupant>, at: Vec2, region: Option<u16>) -> Result<(), String> {
+        let who = who.into();
+        let unit = self.standing(who).ok_or("There is no such militia or person.")?;
+        let ship = unit.aboard.ok_or_else(|| format!("{} is not aboard a ship.", unit.name))?;
         let found = self.ship(ship).ok_or("There is no such ship.")?;
         if !at.x.is_finite() || !at.y.is_finite() || at.distance(vec2(found.x, found.z)) > LOAD_REACH {
             return Err("That is too far from the ship to land.".to_owned());
         }
         let ship_name = found.title().to_owned();
-        let unit = self.militias.iter_mut().find(|m| m.id == militia).ok_or("There is no such militia.")?;
-        (unit.aboard, unit.x, unit.z) = (None, at.x, at.y);
-        let name = unit.title().to_owned();
-        self.newsreel.push(News::about(militia, Event::MilitiaLanded { name, ship: ship_name, region }));
+        self.put_occupant(who, at, None, None, false);
+        let name = unit.name;
+        let event = match who {
+            Occupant::Militia(_) => Event::MilitiaLanded { name, ship: ship_name, region },
+            Occupant::Person(_) => Event::PersonLanded { name, ship: ship_name, region },
+        };
+        self.newsreel.push(News::about(who, event));
         Ok(())
     }
 }
@@ -110,7 +125,7 @@ impl DaySave {
 mod tests {
     use super::*;
     use crate::calendar::Date;
-    use crate::ids::CountryId;
+    use crate::ids::{CountryId, MilitiaId};
     use crate::ship::{Ship, ShipKind};
     use crate::test_support;
     use nworld_map::world::WaterClass;
@@ -164,11 +179,11 @@ mod tests {
 
         day.move_ship(ship, vec2(300.0, 100.0), 100, None).unwrap();
         assert_eq!(day.militia(id).map(|m| (m.x, m.z)), Some((300.0, 100.0)), "it goes with the ship");
-        assert!(day.land_militia(id, vec2(30.0, 0.0), None).unwrap_err().contains("too far"));
-        day.land_militia(id, vec2(340.0, 100.0), None).unwrap();
+        assert!(day.land(id, vec2(30.0, 0.0), None).unwrap_err().contains("too far"));
+        day.land(id, vec2(340.0, 100.0), None).unwrap();
         assert_eq!(day.militia(id).map(|m| (m.x, m.points, m.aboard)), Some((340.0, 0, None)));
         assert!(day.newsreel.last().unwrap().headline(&day).ends_with("lands from Mule"));
-        assert!(day.land_militia(id, vec2(340.0, 100.0), None).is_err());
+        assert!(day.land(id, vec2(340.0, 100.0), None).is_err());
         day.rest_militia();
         assert!(day.militia(id).unwrap().points > 0);
     }
@@ -223,6 +238,35 @@ mod tests {
         assert_eq!(day.merge_partners(ids[0], &|_| None).len(), 1);
         day.merge_militia(ids[0], new.id, (None, None)).unwrap();
         assert_eq!(day.carried_members(ship), 50);
+    }
+
+    #[test]
+    fn a_person_can_board_sails_with_the_ship_lands_and_is_lost_with_an_abandoned_one() {
+        let (mut day, ship, _) = day(ShipKind::SmallTransport, &[]);
+        day.found_person("Mara Voss", "President", "Head of State").unwrap();
+        let person = day.people[0].id;
+        assert!(day.board_ship(ship, person).unwrap_err().contains("not on the map"));
+        day.people[0].at = Some((30.0, 0.0));
+        day.board_ship(ship, person).unwrap();
+        assert_eq!((day.people[0].at, day.people[0].points, day.carried_members(ship)), (Some((0.0, 0.0)), 0, 1));
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Mara Voss boards Mule");
+        day.rest_people();
+        assert_eq!(day.people[0].points, 0);
+        assert!(day.move_person(person, vec2(5.0, 0.0), 0, None).is_err());
+        assert!(day.set_person_country(person, None).unwrap_err().contains("aboard"));
+        assert!(day.scrap_ship(ship).unwrap_err().contains("aboard"));
+        day.move_ship(ship, vec2(300.0, 0.0), 100, None).unwrap();
+        assert_eq!(day.people[0].at, Some((300.0, 0.0)));
+        day.land(person, vec2(330.0, 0.0), None).unwrap();
+        assert_eq!((day.people[0].at, day.people[0].aboard), (Some((330.0, 0.0)), None));
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Mara Voss lands from Mule");
+
+        day.board_ship(ship, person).unwrap();
+        let aldoria = day.countries[0].id;
+        day.add_money(aldoria, -day.countries[0].money).unwrap();
+        day.pay_ships();
+        assert!(day.people.is_empty() && day.ships.is_empty());
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Mara Voss is lost with Mule");
     }
 
     #[test]

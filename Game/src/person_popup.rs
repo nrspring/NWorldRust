@@ -111,7 +111,8 @@ impl PersonPopup {
         style::rounded_rect(badge, 10.0, country.map_or(style::ACCENT_SOFT, |c| c.color.color()));
         let text_x = badge.right() + 14.0;
         style.text(&person.name, text_x, card.y + PADDING + 17.0, 20, Weight::Semibold, style::TEXT);
-        style.text(&person.title, text_x, card.y + PADDING + 36.0, 12, Weight::Regular, style::TEXT_MUTED);
+        let inside = if person.in_fort.is_some() { ", in a fort" } else if person.aboard.is_some() { ", aboard a ship" } else { "" };
+        style.text(&format!("{}{inside}", person.title), text_x, card.y + PADDING + 36.0, 12, Weight::Regular, style::TEXT_MUTED);
 
         // What there is to know, a row each.
         let inner_x = card.x + PADDING;
