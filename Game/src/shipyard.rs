@@ -322,8 +322,8 @@ mod tests {
     /// A day with Aldoria, which has 20,000 coins and 2,000 of every resource.
     fn day() -> DaySave {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let aldoria = day.countries[0].id;
         day.add_money(aldoria, 20_000).unwrap();
         for resource in Resource::ALL {

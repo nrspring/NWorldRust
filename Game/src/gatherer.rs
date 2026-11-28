@@ -413,7 +413,7 @@ mod tests {
 
     fn day_with_money(money: i64) -> DaySave {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let id = day.countries[0].id;
         let have = day.countries[0].money;
         day.add_money(id, money - have).unwrap();
@@ -473,14 +473,14 @@ mod tests {
     #[test]
     fn a_gatherer_costs_1000_coins_from_the_country_being_played_and_belongs_to_it() {
         let mut day = day_with_money(2_500);
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         day.build_gatherer_claiming(GathererKind::Woodcutter, -100.0, 20.0, 7).unwrap();
         assert_eq!(day.gatherers.len(), 1);
         let aldoria = day.countries[0].id;
         let cutter = day.gatherers[0];
         assert_eq!((cutter.country, cutter.x, cutter.z, cutter.region), (aldoria, -100.0, 20.0, 7));
         assert_eq!(day.countries[0].money, 1_500);
-        assert_eq!(day.countries[1].money, crate::country::STARTING_MONEY, "only the country being played pays");
+        assert_eq!(day.countries[1].money, 0, "only the country being played pays");
         assert_eq!(day.gatherer(cutter.id), Some(&cutter));
         assert_eq!(day.gatherer_in(7, Resource::Forest), Some(&cutter));
         assert_eq!(day.gatherer_in(7, Resource::Stone), None, "it is not stone that it gathers");
@@ -519,7 +519,7 @@ mod tests {
     #[test]
     fn a_gatherer_belongs_to_whoever_owns_its_region_and_goes_with_it() {
         let mut day = day_with_money(5_000);
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let (aldoria, brevon) = (day.countries[0].id, day.countries[1].id);
         day.found_city("Port Aldor", 0.0, 0.0, Some(0xC001)).unwrap();
         day.build_gatherer(GathererKind::Woodcutter, 10.0, 0.0, 0xC001).unwrap();
@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn destroying_a_gatherer_is_in_the_newsreel_and_old_news_of_a_transfer_still_reads() {
         let mut day = day_with_money(5_000);
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let (aldoria, brevon) = (day.countries[0].id, day.countries[1].id);
         day.build_gatherer_claiming(GathererKind::Woodcutter, 0.0, 0.0, 0xC001).unwrap();
         let id = day.gatherers[0].id;
@@ -765,7 +765,7 @@ mod tests {
     #[test]
     fn a_country_can_only_build_a_gatherer_in_a_region_it_owns() {
         let mut day = day_with_money(5_000);
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let (aldoria, brevon) = (day.countries[0].id, day.countries[1].id);
         // Nobody's region: it has to be claimed first, and nothing is taken for asking.
         let before = day.clone();
@@ -852,7 +852,7 @@ mod tests {
     #[test]
     fn a_region_that_belongs_to_another_country_is_refused() {
         let mut day = day_with_money(5_000);
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let brevon = day.countries[1].id;
         day.set_region_owner(5, Some(brevon)).unwrap();
         let before = day.clone();
@@ -866,7 +866,7 @@ mod tests {
     #[test]
     fn gatherers_are_saved_with_the_day_carry_forward_and_go_with_a_deleted_country() {
         let mut day = day_with_money(5_000);
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         day.build_gatherer_claiming(GathererKind::Woodcutter, -100.0, 20.0, 7).unwrap();
         let json = serde_json::to_value(&day).unwrap();
         assert_eq!(json["gatherers"][0]["region"], 7);

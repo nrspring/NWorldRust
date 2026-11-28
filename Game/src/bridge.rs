@@ -284,7 +284,7 @@ mod tests {
 
     fn day_with_money(money: i64) -> DaySave {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let id = day.countries[0].id;
         day.add_money(id, money).unwrap();
         day.add_resource(id, Resource::Forest, 1_000).unwrap();
@@ -298,12 +298,12 @@ mod tests {
     #[test]
     fn a_bridge_costs_1000_coins_from_the_country_being_played() {
         let mut day = day_with_money(2_500);
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         day.build_bridge(A, B).unwrap();
         assert_eq!(day.bridges.len(), 1);
         assert_eq!((day.bridges[0].first, day.bridges[0].second), (A, B));
         assert_eq!(day.countries[0].money, 1_500);
-        assert_eq!(day.countries[1].money, crate::country::STARTING_MONEY, "only the country being played pays");
+        assert_eq!(day.countries[1].money, 0, "only the country being played pays");
         let stock = day.countries[0].stock;
         assert_eq!((stock.wood, stock.stone), (900, 500), "and it takes 100 wood and 500 stone as well");
         assert_eq!(day.countries[1].stock, crate::country::Stock::default());

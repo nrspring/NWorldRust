@@ -174,7 +174,7 @@ mod tests {
         let root = TempRoot::new();
         let saves = saves(&root);
         let mut day = saves.open(MAP).unwrap().day;
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
 
         let next = saves.advance(&day).unwrap();
         assert_eq!(next.date.to_string(), "1-1-2");
@@ -196,7 +196,7 @@ mod tests {
         let root = TempRoot::new();
         let saves = saves(&root);
         let mut day = saves.open(MAP).unwrap().day;
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         day.cities[0].population = 250;
 
@@ -256,7 +256,7 @@ mod tests {
         let root = TempRoot::new();
         let saves = saves(&root);
         let mut day = saves.open(MAP).unwrap().day;
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         saves.save_day(&day).unwrap();
 
         let reopened = saves.open(MAP).unwrap();

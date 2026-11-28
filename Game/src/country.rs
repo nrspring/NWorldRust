@@ -9,8 +9,11 @@ use crate::text;
 
 /// The longest a country's name can be, in characters.
 pub const MAX_NAME_CHARS: usize = 32;
-/// The money a country has when it is founded.
-pub const STARTING_MONEY: i64 = 0;
+/// The money and the stock a country has when it is founded: enough to get it started building, which is a woodcutter, a
+/// stonecutter and the paths to them with some to spare, or a first fort, bridge or barracks. No building takes copper,
+/// sulphur or oil, so it has none of those.
+pub const STARTING_MONEY: i64 = 5_000;
+pub const STARTING_STOCK: Stock = Stock { wood: 500, stone: 500, iron: 200, copper: 0, sulphur: 0, oil: 0 };
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Country {

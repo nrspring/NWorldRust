@@ -130,8 +130,8 @@ mod tests {
 
     fn day() -> (DaySave, CountryId, CountryId) {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let (aldoria, brevon) = (day.countries[0].id, day.countries[1].id);
         day.add_money(aldoria, 1_000).unwrap();
         day.add_resource(aldoria, Resource::Forest, 50).unwrap();

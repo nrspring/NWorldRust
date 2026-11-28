@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn countries_people_and_cities_carry_forward_but_the_newsreel_does_not() {
         let mut today = day();
-        today.found_country("Aldoria").unwrap();
+        today.found_bare_country("Aldoria").unwrap();
         today.found_person("Mara Voss", "President", "Head of State").unwrap();
         today.found_city("Port Aldor", 10.0, 20.0, None).unwrap();
 
@@ -239,8 +239,8 @@ mod tests {
     #[test]
     fn a_deleted_country_is_known_on_the_day_it_was_deleted_and_not_carried_forward() {
         let mut today = day();
-        today.found_country("Aldoria").unwrap();
-        today.found_country("Brevon").unwrap();
+        today.found_bare_country("Aldoria").unwrap();
+        today.found_bare_country("Brevon").unwrap();
         let brevon = today.countries[1].id;
         today.delete_country(brevon, None).unwrap();
         assert_eq!(today.country_name(brevon), "Brevon", "today's news can still name it");
@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn the_saved_form_has_ids_that_refer_to_each_other() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         day.found_person("Mara Voss", "President", "Head of State").unwrap();
         let json: serde_json::Value = serde_json::to_value(&day).unwrap();
         let country_id = json["countries"][0]["id"].as_str().unwrap();

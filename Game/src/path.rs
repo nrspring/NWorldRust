@@ -207,7 +207,7 @@ mod tests {
 
     fn day_with_money(money: i64) -> DaySave {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let id = day.countries[0].id;
         day.add_money(id, money).unwrap();
         day
@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn a_segment_costs_10_coins_from_the_country_being_played() {
         let mut day = day_with_money(100);
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         day.build_path(A).unwrap();
         assert_eq!(day.paths, [A]);
         assert_eq!(day.countries[0].money, 90);

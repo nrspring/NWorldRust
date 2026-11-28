@@ -239,7 +239,7 @@ mod tests {
         use crate::calendar::Date;
         let mut day = DaySave::new(Date::FIRST, "x");
         assert_eq!(Buildable::Bridge.has_text(&day), "No country");
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let id = day.countries[0].id;
         let coins = day.countries[0].money;
         day.add_resource(id, Resource::Forest, 80).unwrap();

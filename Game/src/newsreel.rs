@@ -938,7 +938,7 @@ mod tests {
 
     fn day() -> DaySave {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         day.found_person("Mara Voss", "President", "Head of State").unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         day
@@ -1027,8 +1027,8 @@ mod tests {
 
     fn two_countries() -> DaySave {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         day
     }
 
@@ -1243,8 +1243,8 @@ mod tests {
         assert_eq!(day.newsreel[from + 1].headline(&day), format!("New Aldoria changes its color from {} to #010203", before.to_hex()));
         assert_eq!(day.newsreel[0].headline(&day), "The nation of New Aldoria is founded");
         let mut one = DaySave::new(Date::FIRST, "x");
-        one.found_country("Solo").unwrap();
-        one.found_country("Duo").unwrap();
+        one.found_bare_country("Solo").unwrap();
+        one.found_bare_country("Duo").unwrap();
         let solo = one.countries[0].id;
         assert_eq!(News::about(solo, Event::PlayerChanged { from: None, to: solo }).headline(&one), "The player now plays Solo");
     }
@@ -1313,7 +1313,7 @@ mod tests {
     #[test]
     fn militia_news_reads_naturally() {
         let mut day = day();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let (aldoria, brevon, port) = (day.countries[0].id, day.countries[1].id, day.cities[0].id);
         let id = crate::ids::MilitiaId::new();
         let headline = |event| News::about(id, event).headline(&day);

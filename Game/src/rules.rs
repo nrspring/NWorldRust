@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn each_city_has_its_own_random_number_and_its_own_siege() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         for (k, name) in ["Port Aldor", "Highmark", "Lowmoor"].into_iter().enumerate() {
             day.found_city(name, k as f32 * 100.0, 0.0, None).unwrap();
             day.cities[k].population = 1_000;
@@ -331,7 +331,7 @@ mod tests {
     /// A day with a path, a road and a bridge, and a country with the money for them.
     fn day_with_one_of_each() -> DaySave {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let id = day.countries[0].id;
         day.add_money(id, 5_000).unwrap();
         day.build_segment(Kind::Path, PathSegment::to_edge(1, 2)).unwrap();
@@ -438,7 +438,7 @@ mod tests {
     fn the_real_rule_changes_populations_within_the_ranges() {
         for _ in 0..50 {
             let mut day = day();
-            day.found_country("Aldoria").unwrap();
+            day.found_bare_country("Aldoria").unwrap();
             day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
             day.found_city("Highmark", 100.0, 0.0, None).unwrap();
             day.cities[0].population = 10_000;
@@ -454,7 +454,7 @@ mod tests {
     fn income_comes_from_the_populations_before_they_change() {
         // Income is the first rule and population the second, so a country earns on the people it had.
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let id = day.countries[0].id;
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         day.cities[0].population = 1_000;
@@ -470,9 +470,9 @@ mod tests {
     #[test]
     fn a_country_earns_a_coin_for_each_person_in_its_cities() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
-        day.found_country("Cardell").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
+        day.found_bare_country("Cardell").unwrap();
         let (aldoria, brevon, cardell) = (day.countries[0].id, day.countries[1].id, day.countries[2].id);
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         day.found_city("Highmark", 100.0, 0.0, None).unwrap();
@@ -492,7 +492,7 @@ mod tests {
     #[test]
     fn income_is_added_to_the_money_a_country_has() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let id = day.countries[0].id;
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         day.add_money(id, 500).unwrap();
@@ -505,8 +505,8 @@ mod tests {
     #[test]
     fn a_country_that_earns_is_in_the_newsreel_and_one_that_does_not_is_not() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         day.cities[0].population = 1_200;
         let (aldoria, brevon) = (day.countries[0].id, day.countries[1].id);
@@ -520,7 +520,7 @@ mod tests {
     #[test]
     fn a_city_whose_population_changed_is_in_the_newsreel_with_how() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         for (k, name) in ["Port Aldor", "Highmark", "Lowmoor"].into_iter().enumerate() {
             day.found_city(name, k as f32 * 100.0, 0.0, None).unwrap();
         }
@@ -546,7 +546,7 @@ mod tests {
     #[test]
     fn income_cannot_overflow_the_money() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let id = day.countries[0].id;
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         day.add_money(id, i64::MAX - 10).unwrap();
@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn running_the_rules_changes_only_money_populations_peoples_ages_and_the_newsreel() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         day.found_person("Mara Voss", "President", "Head of State").unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, Some(0x4005)).unwrap();
         let mut ran = day.clone();
@@ -575,8 +575,8 @@ mod tests {
     #[test]
     fn each_gatherer_with_a_route_to_a_city_provides_100_wood_to_its_country_and_one_without_provides_none() {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let (aldoria, brevon) = (day.countries[0].id, day.countries[1].id);
         for id in [aldoria, brevon] {
             day.add_money(id, 5_000).unwrap();
@@ -611,7 +611,7 @@ mod tests {
     #[test]
     fn a_stonecutter_provides_100_stone_and_each_kind_is_counted_and_reported_apart() {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let aldoria = day.countries[0].id;
         day.add_money(aldoria, 9_000).unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, Some(0xC001)).unwrap();
@@ -638,7 +638,7 @@ mod tests {
     #[test]
     fn a_sawmill_provides_1000_wood_and_a_quarry_1000_stone_and_the_news_says_what_gathered_it() {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let aldoria = day.countries[0].id;
         day.add_money(aldoria, 100_000).unwrap();
         day.add_resource(aldoria, nworld_map::world::Resource::Forest, 3_000).unwrap();
@@ -672,7 +672,7 @@ mod tests {
         assert!(rest_at < ships_at);
 
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let aldoria = day.countries[0].id;
         day.add_money(aldoria, 20_000).unwrap();
         for resource in nworld_map::world::Resource::ALL {
@@ -704,7 +704,7 @@ mod tests {
     #[test]
     fn a_ship_marked_to_be_paid_first_is_kept_before_militia_that_are_not_when_there_is_too_little_money() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let aldoria = day.countries[0].id;
         day.add_money(aldoria, 30_000).unwrap();
         for resource in nworld_map::world::Resource::ALL {
@@ -745,7 +745,7 @@ mod tests {
         let failures_at = DAY_RULES.iter().position(|r| r.description.contains("chance of failing")).unwrap();
         assert!(wood_at > failures_at);
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let before = day.clone();
         gather(&mut day);
         assert_eq!(day, before);
@@ -759,7 +759,7 @@ mod tests {
         assert!(paid_at < ships_at);
 
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let aldoria = day.countries[0].id;
         day.add_money(aldoria, 3_000).unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
@@ -778,14 +778,14 @@ mod tests {
     #[test]
     fn a_country_that_earns_nothing_and_has_nothing_loses_its_militia_on_the_day_switch() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let aldoria = day.countries[0].id;
         day.add_money(aldoria, 500).unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         day.cities[0].population = 500;
         day.raise_militia(day.cities[0].id, 50, macroquad::math::vec2(40.0, 0.0)).unwrap();
         // The city goes to another country, so Aldoria earns nothing and has no money left for the militia.
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         day.set_city_country(day.cities[0].id, day.countries[1].id).unwrap();
         day.add_money(aldoria, -day.country(aldoria).unwrap().money).unwrap();
 

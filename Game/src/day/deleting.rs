@@ -103,7 +103,7 @@ mod tests {
         use nworld_map::world::Resource;
         let mut day = day();
         for name in ["Aldoria", "Brevon", "Cardell"] {
-            day.found_country(name).unwrap();
+            day.found_bare_country(name).unwrap();
         }
         let (aldoria, brevon, cardell) = (day.countries[0].id, day.countries[1].id, day.countries[2].id);
         day.add_money(aldoria, 5).unwrap();
@@ -137,8 +137,8 @@ mod tests {
     #[test]
     fn a_country_that_owns_nothing_can_be_deleted_and_its_people_become_nomads() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let (aldoria, brevon) = (day.countries[0].id, day.countries[1].id);
         day.found_person("Mara Voss", "President", "Head of State").unwrap();
         day.select_country(brevon).unwrap();
@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn a_country_with_cities_cannot_be_deleted() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         let before = day.clone();
         let err = day.delete_country(day.countries[0].id, None).unwrap_err();
@@ -182,8 +182,8 @@ mod tests {
     #[test]
     fn a_country_cannot_be_deleted_while_it_owns_anything_and_the_reason_lists_it() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let (aldoria, brevon) = (day.countries[0].id, day.countries[1].id);
         // A region it owns with no city in it.
         day.set_region_owner(0x4005, Some(brevon)).unwrap();
@@ -207,18 +207,18 @@ mod tests {
     #[test]
     fn the_last_country_can_be_deleted_and_a_new_one_founded() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         day.delete_country(day.countries[0].id, None).unwrap();
         assert!(day.countries.is_empty() && day.player.is_none() && day.player_country().is_none());
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         assert_eq!(day.player_country().unwrap().name, "Brevon");
     }
 
     #[test]
     fn a_country_with_a_militia_cannot_be_deleted() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let (aldoria, brevon) = (day.countries[0].id, day.countries[1].id);
         day.add_money(aldoria, 1_000).unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();

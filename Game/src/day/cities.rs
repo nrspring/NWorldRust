@@ -186,8 +186,8 @@ mod tests {
     fn day_that_can_settle() -> DaySave {
         use nworld_map::world::Resource;
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let aldoria = day.countries[0].id;
         day.add_money(aldoria, 20_000).unwrap();
         for resource in Resource::ALL {
@@ -318,8 +318,8 @@ mod tests {
     #[test]
     fn a_city_starts_with_100_people_in_the_first_country_by_its_id_and_is_reported() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         day.found_city("Port Aldor", 120.0, -45.5, None).unwrap();
 
         let city = &day.cities[0];
@@ -332,7 +332,7 @@ mod tests {
     fn a_city_needs_a_country_and_a_place() {
         let mut day = day();
         assert!(day.found_city("Port Aldor", 0.0, 0.0, None).unwrap_err().contains("no country"));
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let before = day.clone();
         assert!(day.found_city("Port Aldor", f32::NAN, 0.0, None).is_err());
         assert!(day.found_city("  ", 0.0, 0.0, None).is_err());
@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn each_city_gets_its_own_id() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         day.found_city("Highmark", 100.0, 0.0, None).unwrap();
         assert_ne!(day.cities[0].id, day.cities[1].id);
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn two_cities_cannot_share_a_name() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         let before = day.clone();
         assert!(day.found_city("port aldor", 100.0, 0.0, None).unwrap_err().contains("already"));
@@ -361,8 +361,8 @@ mod tests {
     #[test]
     fn a_city_can_change_country_and_takes_its_region_with_it() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let (aldoria, brevon) = (day.countries[0].id, day.countries[1].id);
         day.found_city("Port Aldor", 0.0, 0.0, Some(0x4005)).unwrap();
         day.found_city("Highmark", 500.0, 0.0, Some(0x4006)).unwrap();
@@ -382,8 +382,8 @@ mod tests {
     #[test]
     fn a_city_cannot_change_country_from_another_city_in_its_region() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let brevon = day.countries[1].id;
         day.found_city("Port Aldor", 0.0, 0.0, Some(0x4005)).unwrap();
         // (A region holds only one city now, but a game saved before may have two in one.)
@@ -400,8 +400,8 @@ mod tests {
     #[test]
     fn a_city_on_a_map_without_regions_can_change_country() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         day.found_city("Highmark", 10.0, 0.0, None).unwrap();
         let brevon = day.countries[1].id;
@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn a_city_starts_free_and_can_be_put_under_siege_and_freed() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         day.found_city("Highmark", 100.0, 0.0, None).unwrap();
         let (port, highmark) = (day.cities[0].id, day.cities[1].id);
@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn a_city_saved_without_a_siege_is_not_under_one() {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         let mut json = serde_json::to_value(&day).unwrap();
         json["cities"][0].as_object_mut().unwrap().remove("under_siege");

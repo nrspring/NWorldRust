@@ -69,13 +69,13 @@ Both rules report in the newsreel of the day they start: **"Aldoria earns 18,642
 
 ## Money
 
-Every country has money, in whole coins, which it has none of when it is founded (`STARTING_MONEY` in `country.rs` is 0). It can go below zero (debt, shown in red). It is part of the country in each day's file (`money`), so it carries forward from day to day and every day's file keeps what the country had then, for looking back on.
+Every country has money, in whole coins. It is founded with **5,000 coins** (`STARTING_MONEY` in `country.rs`), and with a little stock to build with (see [Resources](#resources)). It can go below zero (debt, shown in red). It is part of the country in each day's file (`money`), so it carries forward from day to day and every day's file keeps what the country had then, for looking back on.
 
-The **header** shows the money of the country you play, after the day, and the [countries menu](#countries-menu) shows each country's money beside its name. `DaySave::add_money` adds to or takes from a country's money; nothing earns or spends money yet, so it stays as it started.
+The **header** shows the money of the country you play, after the day, and the [countries menu](#countries-menu) shows each country's money beside its name. `DaySave::add_money` adds to or takes from a country's money: cities earn it each day, and building and upkeep spend it.
 
 ## Resources
 
-Every country also keeps a **stock** of each of the map's resources, in whole units: **wood** (the map's forest), **stone**, **iron**, **copper**, **sulphur** and **oil**. A country has none of any of them when it is founded. Unlike money, a stock can't go below zero: `DaySave::add_resource` refuses to take more than a country has (and says so, naming the country and the resource). The stock is part of the country in each day's file (`stock`, with `wood`, `stone`, `iron`, `copper`, `sulphur` and `oil`), so it carries forward from day to day, and a country saved before this has none.
+Every country also keeps a **stock** of each of the map's resources, in whole units: **wood** (the map's forest), **stone**, **iron**, **copper**, **sulphur** and **oil**. A country is founded with **500 wood, 500 stone and 200 iron** (`STARTING_STOCK`), and none of the rest, which no building takes. Unlike money, a stock can't go below zero: `DaySave::add_resource` refuses to take more than a country has (and says so, naming the country and the resource). The stock is part of the country in each day's file (`stock`, with `wood`, `stone`, `iron`, `copper`, `sulphur` and `oil`), so it carries forward from day to day, and a country saved before this has none.
 
 The **header** shows the stock of the country you play after its money, each as a dot in the resource's color, its name and the amount (dim while it is 0). If the window is too narrow for all six, the last ones are left out. Gatherers add to the stock each day while they have a route to a city, and building and training take from it:
 

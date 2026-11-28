@@ -3,7 +3,9 @@
 use nworld_map::world::Resource;
 
 use super::{CountryTotals, DaySave};
-use crate::country::{self, resource_name, Country, Stock, STARTING_MONEY};
+use crate::country::{self, resource_name, Country, STARTING_MONEY, STARTING_STOCK};
+#[cfg(test)]
+use crate::country::Stock;
 use crate::ids::CountryId;
 use crate::newsreel::{Event, News};
 use crate::rgb::Rgb;
@@ -15,9 +17,19 @@ impl DaySave {
         let name = self.free_country_name(typed, None)?;
         let id = CountryId::new();
         let color = Rgb::random_distinct_from(&self.countries.iter().map(|c| c.color).collect::<Vec<_>>());
-        self.countries.push(Country { id, name, color, money: STARTING_MONEY, stock: Stock::default() });
+        self.countries.push(Country { id, name, color, money: STARTING_MONEY, stock: STARTING_STOCK });
         self.player.get_or_insert(id);
         self.newsreel.push(News::about(id, Event::CountryFounded));
+        Ok(())
+    }
+
+    /// For tests: founds a country with no money and no stock, so that a test can give it just what it is about.
+    #[cfg(test)]
+    pub fn found_bare_country(&mut self, typed: &str) -> Result<(), String> {
+        self.found_country(typed)?;
+        if let Some(country) = self.countries.last_mut() {
+            (country.money, country.stock) = (0, Default::default());
+        }
         Ok(())
     }
 
@@ -243,10 +255,32 @@ mod tests {
     }
 
     #[test]
-    fn every_country_starts_with_no_resources_and_keeps_its_own_stock() {
-        let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
+    fn a_new_country_starts_with_enough_to_get_building() {
+        use crate::gatherer::GathererKind;
+        let mut day = day();
         day.found_country("Aldoria").unwrap();
+        let country = &day.countries[0];
+        assert_eq!((country.money, country.stock), (5_000, Stock { wood: 500, stone: 500, iron: 200, ..Stock::default() }));
+
+        // A woodcutter, a stonecutter and a good many segments of path, with coin to spare.
+        let cutters = GathererKind::Woodcutter.cost() + GathererKind::Stonecutter.cost();
+        assert!(country.money - cutters >= 20 * crate::path::PATH_COST);
+        // Or a first fort, bridge or barracks, with the materials in hand.
+        let enough = |coins: i64, materials: &[(Resource, u64)]| coins <= country.money && materials.iter().all(|(r, n)| country.stock.get(*r) >= *n);
+        assert!(enough(crate::fort::COST, &crate::fort::MATERIALS));
+        assert!(enough(crate::bridge::BRIDGE_COST, &crate::bridge::BRIDGE_MATERIALS));
+        assert!(enough(crate::barracks::COST, &crate::barracks::MATERIALS));
+        assert!(enough(crate::barracks::ARCHERY_COST, &crate::barracks::ARCHERY_MATERIALS));
+        // Every country gets the same, not only the first.
         day.found_country("Brevon").unwrap();
+        assert_eq!((day.countries[1].money, day.countries[1].stock), (day.countries[0].money, day.countries[0].stock));
+    }
+
+    #[test]
+    fn each_country_keeps_its_own_stock() {
+        let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         let (aldoria, brevon) = (day.countries[0].id, day.countries[1].id);
         assert!(day.countries.iter().all(|c| c.stock == Stock::default()));
         day.add_resource(aldoria, Resource::Forest, 120).unwrap();
@@ -260,7 +294,7 @@ mod tests {
     #[test]
     fn a_stock_cannot_go_below_zero_or_past_the_most_there_can_be() {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let id = day.countries[0].id;
         day.add_resource(id, Resource::Iron, 10).unwrap();
         let before = day.clone();
@@ -280,7 +314,7 @@ mod tests {
     #[test]
     fn a_stock_is_saved_with_its_country_and_a_country_saved_without_one_has_none() {
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
-        day.found_country("Aldoria").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
         let id = day.countries[0].id;
         day.add_resource(id, Resource::Forest, 7).unwrap();
         let json = serde_json::to_value(&day).unwrap();

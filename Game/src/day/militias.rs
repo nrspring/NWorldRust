@@ -505,8 +505,8 @@ mod tests {
     /// A day with a country that has 5,000 coins and a city of 2,000 people.
     fn day_with_a_city() -> DaySave {
         let mut day = day();
-        day.found_country("Aldoria").unwrap();
-        day.found_country("Brevon").unwrap();
+        day.found_bare_country("Aldoria").unwrap();
+        day.found_bare_country("Brevon").unwrap();
         day.add_money(day.countries[0].id, 5_000).unwrap();
         day.found_city("Port Aldor", 0.0, 0.0, None).unwrap();
         day.cities[0].population = 2_000;
