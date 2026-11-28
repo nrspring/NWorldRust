@@ -256,6 +256,9 @@ impl DaySave {
     /// to be the one being played, which can pay for it.
     pub fn fort_upgrade_problem(&self, id: FortId) -> Option<String> {
         let Some(fort) = self.fort(id) else { return Some("There is no such fort.".to_owned()) };
+        if self.is_broken(id) {
+            return Some("This fort has broken down, and has to be mended before it can be upgraded.".to_owned());
+        }
         let Some(to) = fort.size.upgrade() else { return Some("A large fort can't be upgraded any more.".to_owned()) };
         if fort.under_siege {
             return Some("A fort can't be upgraded while it is under siege.".to_owned());
@@ -384,6 +387,7 @@ impl DaySave {
             self.leave_fort(who)?;
         }
         self.forts.retain(|f| f.id != id);
+        self.forget_breakdown(id);
         self.newsreel.push(News::about(id, Event::FortDestroyed { name, size, country, region }));
         Ok(())
     }
@@ -404,6 +408,9 @@ impl DaySave {
     pub fn enter_fort_problem(&self, fort: FortId, who: impl Into<Occupant>, region: Option<u16>) -> Option<String> {
         let who = who.into();
         let Some(found) = self.fort(fort) else { return Some("There is no such fort.".to_owned()) };
+        if self.is_broken(fort) {
+            return Some("This fort has broken down, and nobody can go in until it is mended.".to_owned());
+        }
         let Some(unit) = self.standing(who) else { return Some("There is no such militia or person.".to_owned()) };
         let name = &unit.name;
         if unit.country != Some(found.country) {

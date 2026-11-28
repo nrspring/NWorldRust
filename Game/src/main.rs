@@ -52,6 +52,7 @@ mod format;
 mod ground;
 mod hud;
 mod ids;
+mod mend_ui;
 mod militia;
 mod militia_popup;
 mod movement;
@@ -1178,6 +1179,16 @@ async fn main() {
                             camera.fly_to(vec2(militia.x, militia.z), REGION_VIEW_DISTANCE);
                         }
                     }
+                    AlertTarget::Shipyard(id) => {
+                        if let Some(yard) = day.shipyard(id) {
+                            camera.fly_to(vec2(yard.x, yard.z), REGION_VIEW_DISTANCE);
+                        }
+                    }
+                    AlertTarget::Barracks(id) => {
+                        if let Some(barracks) = day.find_barracks(id) {
+                            camera.fly_to(vec2(barracks.x, barracks.z), REGION_VIEW_DISTANCE);
+                        }
+                    }
                     AlertTarget::Fort(id) => {
                         if let Some(fort) = day.fort(id) {
                             camera.fly_to(vec2(fort.x, fort.z), REGION_VIEW_DISTANCE);
@@ -1559,7 +1570,14 @@ async fn main() {
             None => {}
         }
 
-        gatherer_popup.show(&style, &day);
+        if let Some(thing) = gatherer_popup.show(&style, &day) {
+            // Only keep the mending if it is saved too.
+            let mut updated = day.clone();
+            match updated.mend(thing).and_then(|()| autosave.save_now(&saves, &updated)) {
+                Ok(()) => day = updated,
+                Err(message) => gatherer_popup.fail(message),
+            }
+        }
 
         if let Some(change) = person_popup.show(&style, &day) {
             // Only keep the change if it is saved too.

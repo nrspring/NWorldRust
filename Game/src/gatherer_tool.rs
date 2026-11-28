@@ -174,7 +174,13 @@ impl GathererTool {
 /// `operating`, which it is when it has a route to a city.
 pub fn tooltip(style: &Style, day: &DaySave, gatherer: &Gatherer, operating: bool) {
     let region = day.region_name(gatherer.region).map_or_else(|| format!("Region {}", gatherer.region & 0x3FFF), str::to_owned);
-    let status = if operating { ("Operating", style::TEXT) } else { ("No route to a city", style::ERROR) };
+    let status = if day.is_broken(gatherer.id) {
+        ("Broken down", style::ERROR)
+    } else if operating {
+        ("Operating", style::TEXT)
+    } else {
+        ("No route to a city", style::ERROR)
+    };
     let rows = [("Country", day.country_name(gatherer.country).to_owned(), style::TEXT), ("Region", region, style::TEXT), ("Status", status.0.to_owned(), status.1)];
     let label_w = rows.iter().map(|(label, _, _)| style.measure(label, 13, Weight::Regular).width).fold(0.0, f32::max);
     let value_w = rows.iter().map(|(_, value, _)| style.measure(value, 14, Weight::Semibold).width).fold(0.0, f32::max);

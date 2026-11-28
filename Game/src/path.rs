@@ -100,15 +100,38 @@ impl PathProblem {
     }
 }
 
+impl Kind {
+    /// What mending a failed segment of it costs, in coins.
+    pub fn mend_cost(self) -> i64 {
+        i64::try_from(crate::failure::mend_price(self.cost().unsigned_abs())).unwrap_or(i64::MAX)
+    }
+}
+
 impl DaySave {
-    /// Why a segment of `kind` can't be built, or `None` if one can: the country being played has to be able to pay
-    /// for it.
+    /// Why the tool for `kind` can't be used, or `None` if it can: the country being played has to be able to pay for a
+    /// segment, or, while one of the kind has failed, to mend one, which costs less.
     pub fn problem(&self, kind: Kind) -> Option<PathProblem> {
+        let any_failed = self.failed.iter().any(|t| matches!((kind, t), (Kind::Path, Thing::Path(_) | Thing::PathLink(_)) | (Kind::Road, Thing::Road(_) | Thing::RoadLink(_))));
+        let least = if any_failed { kind.mend_cost() } else { kind.cost() };
         match self.player_country() {
             None => Some(PathProblem::NoCountry(kind)),
-            Some(country) if country.money < kind.cost() => Some(PathProblem::NotEnoughCoin { country: country.name.clone(), money: country.money, kind }),
+            Some(country) if country.money < least => Some(PathProblem::NotEnoughCoin { country: country.name.clone(), money: country.money, kind }),
             Some(_) => None,
         }
+    }
+
+    /// Why the country being played can't pay to build a segment of `kind`, or with `mending`, to mend one.
+    pub(crate) fn segment_payment_problem(&self, kind: Kind, mending: bool) -> Option<String> {
+        let Some(country) = self.player_country() else { return Some(PathProblem::NoCountry(kind).long()) };
+        let price = if mending { kind.mend_cost() } else { kind.cost() };
+        if country.money >= price {
+            return None;
+        }
+        Some(if mending {
+            format!("Not enough coin: mending a {} segment costs {price} coins, and {} has {}.", kind.noun(), country.name, country.money)
+        } else {
+            PathProblem::NotEnoughCoin { country: country.name.clone(), money: country.money, kind }.long()
+        })
     }
 
     /// Why a path can't be built, or `None` if one can.
@@ -174,12 +197,13 @@ impl DaySave {
         if kind == Kind::Path && in_paths && !repairing {
             return Err("There is already a path there.".to_owned());
         }
-        if let Some(problem) = self.problem(kind) {
-            return Err(problem.long());
+        if let Some(problem) = self.segment_payment_problem(kind, repairing) {
+            return Err(problem);
         }
         let country = self.player_country().ok_or_else(|| format!("There is no country yet to pay for a {}.", kind.noun()))?.id;
-        self.add_money(country, -kind.cost())?;
-        let cost = vec![Cost::coins(kind.cost())];
+        let price = if repairing { kind.mend_cost() } else { kind.cost() };
+        self.add_money(country, -price)?;
+        let cost = vec![Cost::coins(price)];
         if repairing {
             self.repair(thing);
             self.newsreel.push(News::about(country, Event::Repaired { piece: thing.piece(), country, regions: vec![segment.region], cost }));

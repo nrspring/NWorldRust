@@ -294,6 +294,8 @@ fn lines_of(day: &DaySave, paths: &PathRenderer, roads: &PathRenderer, thing: Th
         Thing::Road(segment) => along(roads, PathPiece::Segment(segment)),
         Thing::RoadLink(link) => along(roads, PathPiece::Link(link)),
         Thing::Bridge(id) => day.bridge(id).map(|b| vec![(vec![b.first.into(), b.second.into()], BRIDGE_HOLD)]).unwrap_or_default(),
+        // A building is marked as itself (see [`Target`]), and lies along no line.
+        Thing::Gatherer(..) | Thing::Shipyard(..) | Thing::Barracks(..) | Thing::Fort(..) => Vec::new(),
     }
 }
 

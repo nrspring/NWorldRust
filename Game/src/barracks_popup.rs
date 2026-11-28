@@ -8,6 +8,8 @@ use nworld_view::style::{self, Style, Weight};
 
 use crate::barracks::{rest_days, Barracks, MEMBERS_PER_REST_DAY};
 use crate::day::DaySave;
+use crate::failure::Thing;
+use crate::mend_ui;
 use crate::country::resource_name;
 use crate::format::{money, thousands, thousands_u64};
 use crate::ids::{BarracksId, MilitiaId};
@@ -35,12 +37,15 @@ const FADE_IN: f64 = 0.22;
 pub enum Change {
     /// The barracks trains the militia; the number of the map region the militia stands in is given.
     Train { barracks: BarracksId, militia: MilitiaId, region: Option<u16> },
+    /// The building, which has broken down, is mended.
+    Mend(Thing),
 }
 
 impl Change {
     /// Does it to `day`. An error says why it can't be done.
     pub fn apply(&self, day: &mut DaySave) -> Result<(), String> {
         match self {
+            Self::Mend(thing) => day.mend(*thing),
             Self::Train { barracks, militia, region } => day.train_militia(*barracks, *militia, *region),
         }
     }
@@ -109,7 +114,10 @@ impl BarracksPopup {
         let list_rows = militia.len().clamp(1, MAX_LIST_ROWS);
         let list_height = list_rows as f32 * LIST_ROW + LIST_PADDING * 2.0;
         let error_height = if self.error.is_some() { 24.0 } else { 0.0 };
-        let height = ROWS_TOP + ROW_HEIGHT * 3.0 + 12.0 + HEADING_HEIGHT + list_height + NOTE_HEIGHT + error_height + 8.0 + BUTTON_HEIGHT + PADDING;
+        // For a broken one, what mending it costs, with the button that does it, just above Close.
+        let broken = day.broken_building(yard.id);
+        let mend_height = broken.map_or(0.0, |thing| mend_ui::height(style, day, thing, CARD_WIDTH - PADDING * 2.0));
+        let height = ROWS_TOP + ROW_HEIGHT * 3.0 + 12.0 + HEADING_HEIGHT + list_height + NOTE_HEIGHT + error_height + mend_height + 8.0 + BUTTON_HEIGHT + PADDING;
         let card = Rect::new((screen_w - CARD_WIDTH) * 0.5, (screen_h - height) * 0.5 + (1.0 - ease) * 18.0, CARD_WIDTH, height);
         style::card(card, 18.0, style::PANEL);
 
@@ -220,6 +228,12 @@ impl BarracksPopup {
         let over_close = close.contains(mouse);
         style::rounded_rect(close, 8.0, if over_close { style::BORDER_STRONG } else { style::HOVER });
         style.text_centered("Close", close, 14, Weight::Semibold, style::TEXT);
+        if let Some(thing) = broken {
+            if mend_ui::draw(style, day, thing, Rect::new(inner_x, close.y - mend_height, inner_w, mend_height), clicked) {
+                self.error = None;
+                change = Some(Change::Mend(thing));
+            }
+        }
 
         // A click on Close, or on the dimmed window outside the card, or Enter, closes the popup.
         let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);

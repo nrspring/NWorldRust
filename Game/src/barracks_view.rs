@@ -34,7 +34,7 @@ pub fn token(world: &World, kind: BarracksKind, x: f32, z: f32, eye: Vec3) -> To
 pub fn draw(world: &World, day: &DaySave, eye: Vec3, time: f32) {
     let models = day.barracks.iter().filter(|b| pieces::within_view(eye, b.x, b.z)).map(|barracks| {
         let country = day.country(barracks.country).map_or(NO_COUNTRY, |c| c.color.color());
-        token(world, barracks.kind, barracks.x, barracks.z, eye).model(Mat3::IDENTITY, country, Moment { time, busy: true })
+        token(world, barracks.kind, barracks.x, barracks.z, eye).model(Mat3::IDENTITY, country, Moment { time, busy: !day.is_broken(barracks.id) })
     });
     pieces::draw_models(eye, Vec4::ZERO, models);
 }

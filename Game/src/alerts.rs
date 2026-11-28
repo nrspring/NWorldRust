@@ -17,7 +17,7 @@ use crate::day::DaySave;
 use crate::failure::Thing;
 use crate::format;
 use crate::hud;
-use crate::ids::{FortId, BridgeId, CityId, CountryId, GathererId, MilitiaId, PersonId};
+use crate::ids::{BarracksId, FortId, ShipyardId, BridgeId, CityId, CountryId, GathererId, MilitiaId, PersonId};
 use crate::path::PathPiece;
 use crate::pieces;
 use crate::upkeep;
@@ -65,6 +65,8 @@ pub enum Alert {
     UpkeepShort(CountryId),
     /// A path, a road or a bridge that has failed.
     Failed(Thing),
+    /// A building that has broken down.
+    Broken(Thing),
     /// A gatherer that has no unbroken route to a city of its country, and so isn't operating.
     GathererCutOff(GathererId),
 }
@@ -80,6 +82,10 @@ pub enum AlertTarget {
     Upkeep(CountryId),
     /// A gatherer, which the camera goes to.
     Gatherer(GathererId),
+    /// A shipyard, which the camera goes to.
+    Shipyard(ShipyardId),
+    /// A barracks, archery range or stable, which the camera goes to.
+    Barracks(BarracksId),
     /// A city, which the camera goes to.
     City(CityId),
     /// A militia, which the camera goes to.
@@ -106,7 +112,9 @@ impl Alert {
         // Whether a gatherer has a route is kept up to date on it (see `RouteWatch`), which is far cheaper than working the
         // routes out again, which this is asked for every frame.
         alerts.extend(day.gatherers.iter().filter(|g| !g.operating).map(|g| Alert::GathererCutOff(g.id)));
-        alerts.extend(failures.iter().filter(|thing| day.is_failed(**thing)).map(|thing| Alert::Failed(*thing)));
+        // A broken building is said until it is mended, and not only on the day it broke down, since it does nothing till then.
+        alerts.extend(day.failed.iter().filter(|thing| thing.building_id().is_some()).map(|thing| Alert::Broken(*thing)));
+        alerts.extend(failures.iter().filter(|thing| thing.building_id().is_none() && day.is_failed(**thing)).map(|thing| Alert::Failed(*thing)));
         alerts
     }
 
@@ -122,6 +130,14 @@ impl Alert {
             Alert::PersonUnplaced(id) => AlertTarget::PlacePerson(*id),
             Alert::UpkeepShort(id) => AlertTarget::Upkeep(*id),
             Alert::GathererCutOff(id) => AlertTarget::Gatherer(*id),
+            Alert::Broken(Thing::Gatherer(id, _)) | Alert::Failed(Thing::Gatherer(id, _)) => AlertTarget::Gatherer(*id),
+            Alert::Broken(Thing::Shipyard(id, _)) | Alert::Failed(Thing::Shipyard(id, _)) => AlertTarget::Shipyard(*id),
+            Alert::Broken(Thing::Barracks(id, _)) | Alert::Failed(Thing::Barracks(id, _)) => AlertTarget::Barracks(*id),
+            Alert::Broken(Thing::Fort(id, _)) | Alert::Failed(Thing::Fort(id, _)) => AlertTarget::Fort(*id),
+            // Only a building is said to be broken.
+            Alert::Broken(Thing::Path(segment) | Thing::Road(segment)) => AlertTarget::Region(segment.region),
+            Alert::Broken(Thing::PathLink(link) | Thing::RoadLink(link)) => AlertTarget::Region(link.region),
+            Alert::Broken(Thing::Bridge(id)) => AlertTarget::Bridge(*id),
             Alert::CityUnderSiege(id) => AlertTarget::City(*id),
             Alert::MilitiaUnderSiege(id) => AlertTarget::Militia(*id),
             Alert::FortUnderSiege(id) => AlertTarget::Fort(*id),
@@ -158,6 +174,13 @@ impl Alert {
                 format!("{} can't pay to keep all its units: {} coins a day, and {} coins to pay it with. Click to pick which to pay for", day.country_name(*id), format::money(outlook.needed), format::money(outlook.available))
             }
             Alert::Failed(thing) => format!("A {} has failed", thing.name()),
+            Alert::Broken(thing) => match day.building_site(*thing) {
+                Some((_, region, _)) => {
+                    let place = region.map_or_else(String::new, |r| format!(" in {}", day.region_label(r)));
+                    format!("The {}{place} has broken down. Click the building to mend it", thing.name())
+                }
+                None => "A building has broken down".to_owned(),
+            },
             Alert::GathererCutOff(id) => match day.gatherer(*id) {
                 Some(w) => format!("The {} in {} has no path, road or bridge to a city of {}", w.kind.noun(), day.region_label(w.region), day.country_name(w.country)),
                 None => "A gatherer has no path to a city".to_owned(),
@@ -174,7 +197,8 @@ impl Alert {
             Alert::CityUnderSiege(id) => return day.city(*id).map(|c| (vec2(c.x, c.z), CITY_MARK_HOLD)),
             Alert::MilitiaUnderSiege(id) => return day.militia(*id).map(|m| (vec2(m.x, m.z), MILITIA_MARK_HOLD)),
             Alert::FortUnderSiege(id) => return day.fort(*id).map(|f| (vec2(f.x, f.z), FORT_MARK_HOLD)),
-            Alert::GathererCutOff(id) => return day.gatherer(*id).map(|w| (vec2(w.x, w.z), gatherer_mark_hold(w.kind))),
+            Alert::GathererCutOff(id) | Alert::Broken(Thing::Gatherer(id, _)) | Alert::Failed(Thing::Gatherer(id, _)) => return day.gatherer(*id).map(|w| (vec2(w.x, w.z), gatherer_mark_hold(w.kind))),
+            Alert::Broken(thing) | Alert::Failed(thing @ (Thing::Shipyard(..) | Thing::Barracks(..) | Thing::Fort(..))) => return day.building_site(*thing).map(|(_, _, at)| (at, FORT_MARK_HOLD)),
             Alert::Failed(Thing::Path(segment) | Thing::Road(segment)) => PathPiece::Segment(*segment),
             Alert::Failed(Thing::PathLink(link) | Thing::RoadLink(link)) => PathPiece::Link(*link),
             Alert::Failed(Thing::Bridge(id)) => {
@@ -715,5 +739,26 @@ mod tests {
         assert_eq!(Alert::Failed(Thing::RoadLink(link)).target(), AlertTarget::Region(11));
         // A bridge is found by its id, and its region found from where it stands.
         assert_eq!(Alert::Failed(Thing::Bridge(link.bridge)).target(), AlertTarget::Bridge(link.bridge));
+    }
+
+    #[test]
+    fn a_broken_building_is_said_until_it_is_mended_and_only_once() {
+        let mut day = DaySave::new(crate::calendar::Date::FIRST, "Assets/map.nworld");
+        day.found_country("Aldoria").unwrap();
+        day.claim_region(1).unwrap();
+        day.build_fort(10.0, 20.0, Some(1)).unwrap();
+        let thing = day.things()[0];
+        day.fail(thing);
+        // More stone, for the mending: building took most of what a new country has.
+        day.add_resource(day.countries[0].id, nworld_map::world::Resource::Stone, 1_000).unwrap();
+        let broken = |day: &DaySave, failures: &[Thing]| Alert::current(day, failures).into_iter().filter(|a| matches!(a, Alert::Broken(_) | Alert::Failed(_))).collect::<Vec<_>>();
+        // The day it breaks down, and any day after, when the list of what just failed no longer has it.
+        assert_eq!(broken(&day, &[thing]), [Alert::Broken(thing)]);
+        assert_eq!(broken(&day, &[]), [Alert::Broken(thing)]);
+        assert_eq!(Alert::Broken(thing).text(&day), format!("The small fort in {} has broken down. Click the building to mend it", day.region_label(1)));
+        assert_eq!(Alert::Broken(thing).target(), AlertTarget::Fort(day.forts[0].id));
+        assert_eq!(Alert::Broken(thing).place(&day, &RegionMap::default()), Some((vec2(10.0, 20.0), FORT_MARK_HOLD)));
+        day.mend(thing).unwrap();
+        assert!(broken(&day, &[thing]).is_empty());
     }
 }

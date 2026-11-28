@@ -41,7 +41,7 @@ pub const DAY_RULES: &[Rule] = &[
         apply: population,
     },
     Rule {
-        description: "A path has a 2% chance of failing, a road 0.1% and a bridge 0.05%. What fails is ruined and is listed in the alerts until it is built again.",
+        description: "A path has a 2% chance of failing, a road 0.1% and a bridge 0.05%. What fails is ruined and is listed in the alerts until it is built again. Buildings break down too: a woodcutter, stonecutter, small shipyard or small fort as often as a road fails, and every other building as often as a bridge. A broken one does nothing for its country until it is mended.",
         apply: failures,
     },
     Rule { description: "Each woodcutter, sawmill, stonecutter or quarry that has a path, road or bridge route to a city of its country provides its wood or stone to the country each day: 100 from a woodcutter or stonecutter, and 1,000 from a sawmill or quarry. Mines, pits and wells provide theirs the same way: 100 iron, and 50 copper, sulphur or oil.", apply: gather },
@@ -111,7 +111,7 @@ fn gather(day: &mut DaySave) {
     let cut_off = day.cut_off_gatherers();
     for country in day.countries.iter().map(|c| c.id).collect::<Vec<_>>() {
         for kind in GathererKind::ALL {
-            let operating = day.gatherers.iter().filter(|g| g.country == country && g.kind == kind && !cut_off.contains(&g.id)).count() as u64;
+            let operating = day.gatherers.iter().filter(|g| g.country == country && g.kind == kind && !cut_off.contains(&g.id) && !day.is_broken(g.id)).count() as u64;
             let amount = operating * kind.daily_yield();
             if amount > 0 && day.add_resource(country, kind.resource(), amount as i64).is_ok() {
                 day.newsreel.push(News::about(country, Event::Gathered { amount, kind }));
@@ -177,8 +177,8 @@ fn ships_upkeep(day: &mut DaySave) {
     day.pay_ships_round(Round::Rest);
 }
 
-/// Each path, road and bridge that hasn't failed already has a chance of failing: `PATH_FAILURE`, 0.1% and 0.05%. What fails is
-/// marked as failed, which the alerts report, and it stays so until it is built again.
+/// Each path, road, bridge and building that hasn't failed already has a chance of failing (see [`crate::failure::Thing::chance`]).
+/// What fails is marked as failed, which the alerts report, and it stays so until it is mended.
 fn failures(day: &mut DaySave) {
     fail_things(day, ids::random_unit);
 }
@@ -394,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_thing_is_mended_by_building_it_again_for_the_usual_cost() {
+    fn a_failed_thing_is_mended_by_building_it_again_for_three_quarters_of_the_cost() {
         let mut day = day_with_one_of_each();
         let (path, road) = (PathSegment::to_edge(1, 2), PathSegment::to_edge(3, 4));
         let bridge = day.bridges[0].id;
@@ -404,12 +404,12 @@ mod tests {
         let money = day.countries[0].money;
 
         day.build_segment(Kind::Path, path).unwrap();
-        assert_eq!(day.countries[0].money, money - 10);
+        assert_eq!(day.countries[0].money, money - 8, "7.5, rounded up");
         day.build_segment(Kind::Road, road).unwrap();
-        assert_eq!(day.countries[0].money, money - 10 - 100);
+        assert_eq!(day.countries[0].money, money - 8 - 75);
         day.stock_for_bridges();
         day.build_bridge(Spot { x: 31.0, z: 1.0 }, Spot { x: -29.0, z: 0.0 }).unwrap();
-        assert_eq!(day.countries[0].money, money - 10 - 100 - 1_000);
+        assert_eq!(day.countries[0].money, money - 8 - 75 - 750);
         assert!(day.failed.is_empty(), "all three are mended");
         assert_eq!((day.paths.len(), day.roads.len(), day.bridges.len()), (1, 1, 1), "mended, not built a second time");
         // One that hasn't failed can't be built again.
@@ -606,6 +606,25 @@ mod tests {
         day.fail(Thing::Path(PathSegment::to_edge(0xC002, 0xC001)));
         gather(&mut day);
         assert_eq!(day.country(aldoria).unwrap().stock.wood, 400);
+    }
+
+    #[test]
+    fn a_broken_down_gatherer_provides_nothing_until_it_is_mended() {
+        let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
+        day.found_bare_country("Aldoria").unwrap();
+        let aldoria = day.countries[0].id;
+        day.add_money(aldoria, 5_000).unwrap();
+        day.found_city("Port Aldor", 0.0, 0.0, Some(0xC001)).unwrap();
+        day.build_gatherer_claiming(GathererKind::Woodcutter, 10.0, 0.0, 0xC001).unwrap();
+        let thing = day.things()[0];
+        // A draw under the chance of a road breaks it down.
+        fail_things(&mut day, || 0.0009);
+        assert!(day.is_failed(thing));
+        gather(&mut day);
+        assert_eq!(day.country(aldoria).unwrap().stock.wood, 0);
+        day.mend(thing).unwrap();
+        gather(&mut day);
+        assert_eq!(day.country(aldoria).unwrap().stock.wood, 100);
     }
 
     #[test]

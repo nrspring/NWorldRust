@@ -232,6 +232,9 @@ impl DaySave {
     /// has to be the one being played, which pays for it, in coins first, and then in stone, wood and iron.
     pub fn upgrade_problem(&self, id: ShipyardId) -> Option<String> {
         let Some(yard) = self.shipyard(id) else { return Some("There is no such shipyard.".to_owned()) };
+        if self.is_broken(id) {
+            return Some("This shipyard has broken down, and has to be mended before it can be upgraded.".to_owned());
+        }
         let Some(to) = yard.kind.upgrade() else { return Some(format!("{} can't be upgraded any more.", yard.kind.a_noun_capital())) };
         let Some(player) = self.player_country() else { return Some("There is no country yet to pay for an upgrade.".to_owned()) };
         if yard.country != player.id {
@@ -308,6 +311,7 @@ impl DaySave {
     pub fn destroy_shipyard(&mut self, id: ShipyardId) -> Result<(), String> {
         let Shipyard { kind, country, region, .. } = *self.shipyard(id).ok_or("There is no such shipyard to destroy.")?;
         self.shipyards.retain(|s| s.id != id);
+        self.forget_breakdown(id);
         self.newsreel.push(News::about(id, Event::ShipyardDestroyed { kind, country, region }));
         Ok(())
     }

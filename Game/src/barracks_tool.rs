@@ -170,7 +170,10 @@ pub fn tooltip(style: &Style, day: &DaySave, barracks: &Barracks) {
     let region = barracks.region.map_or_else(|| "None".to_owned(), |region| day.region_name(region).map_or_else(|| format!("Region {}", region & 0x3FFF), str::to_owned));
     let rest = barracks.rest_left(day.date);
     let status = if rest == 0 { "Ready to train".to_owned() } else { format!("Resting for {}", crate::ship::days_text(rest)) };
-    let rows = [("Country", day.country_name(barracks.country).to_owned()), ("Region", region), ("Training", status)];
+    let mut rows = vec![("Country", day.country_name(barracks.country).to_owned()), ("Region", region), ("Training", status)];
+    if day.is_broken(barracks.id) {
+        rows.push(("Status", "Broken down".to_owned()));
+    }
     let label_w = rows.iter().map(|(label, _)| style.measure(label, 13, Weight::Regular).width).fold(0.0, f32::max);
     let value_w = rows.iter().map(|(_, value)| style.measure(value, 14, Weight::Semibold).width).fold(0.0, f32::max);
     let title = barracks.kind.label();

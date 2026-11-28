@@ -31,7 +31,7 @@ pub fn token(world: &World, kind: ShipyardKind, x: f32, z: f32, eye: Vec3) -> To
 pub fn draw(world: &World, day: &DaySave, eye: Vec3, time: f32) {
     let models = day.shipyards.iter().filter(|s| pieces::within_view(eye, s.x, s.z)).map(|shipyard| {
         let country = day.country(shipyard.country).map_or(NO_COUNTRY, |c| c.color.color());
-        token(world, shipyard.kind, shipyard.x, shipyard.z, eye).model(Mat3::IDENTITY, country, Moment { time, busy: true })
+        token(world, shipyard.kind, shipyard.x, shipyard.z, eye).model(Mat3::IDENTITY, country, Moment { time, busy: !day.is_broken(shipyard.id) })
     });
     pieces::draw_models(eye, Vec4::ZERO, models);
 }

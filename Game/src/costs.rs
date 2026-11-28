@@ -106,27 +106,35 @@ impl Buildable {
             Self::Way(Kind::Path) => format!("Joins regions into routes. Fails {} of days.", percent(PATH_FAILURE)),
             Self::Way(Kind::Road) => format!("Joins regions into routes. Fails {} of days.", percent(ROAD_FAILURE)),
             Self::Bridge => format!("Carries a route across a river. Fails {} of days.", percent(BRIDGE_FAILURE)),
-            Self::Gatherer(kind) => format!("Provides {} {} a day while it has a route to a city.", format::thousands_u64(kind.daily_yield()), kind.product()),
-            Self::Shipyard(kind) => format!("Where warships and transports are built: {}, resting between ships.", if kind == ShipyardKind::Small { "small ones only" } else { "of every size" }),
+            Self::Gatherer(kind) => format!("Provides {} {} a day while it has a route to a city. Breaks down {} of days.", format::thousands_u64(kind.daily_yield()), kind.product(), percent(kind.failure_chance())),
+            Self::Shipyard(kind) => format!(
+                "Where warships and transports are built: {}, resting between ships. Breaks down {} of days when small, {} when large.",
+                if kind == ShipyardKind::Small { "small ones only" } else { "of every size" },
+                percent(ROAD_FAILURE),
+                percent(BRIDGE_FAILURE)
+            ),
             Self::Barracks(kind) => format!(
-                "Trains a militia of its country in the same region into {}, for {} coins and {} {} a member. Rests a day for every {} trained.",
+                "Trains a militia of its country in the same region into {}, for {} coins and {} {} a member. Rests a day for every {} trained. Breaks down {} of days.",
                 kind.trains_into(),
                 kind.training_coins_each(),
                 kind.training_each(),
                 resource_name(kind.training_resource()),
-                crate::barracks::MEMBERS_PER_REST_DAY
+                crate::barracks::MEMBERS_PER_REST_DAY,
+                percent(BRIDGE_FAILURE)
             ),
             Self::Fort => format!(
-                "Holds a garrison of militia and people from its region: {} members when small, {} medium, {} large.",
+                "Holds a garrison of militia and people from its region: {} members when small, {} medium, {} large. Breaks down {} of days when small, {} when bigger.",
                 format::thousands(FortSize::Small.capacity()),
                 format::thousands(FortSize::Medium.capacity()),
-                format::thousands(FortSize::Large.capacity())
+                format::thousands(FortSize::Large.capacity()),
+                percent(ROAD_FAILURE),
+                percent(BRIDGE_FAILURE)
             ),
         }
     }
 
     /// The lines a button says when the mouse is on it: what it is and costs, and what it does, and for a failed one,
-    /// that building it again mends it for the same.
+    /// that building it again mends it for three quarters of that.
     pub fn button_lines(self) -> Vec<(String, Color)> {
         let mut lines = vec![(format!("{}: {}.", self.label(), self.cost_text()), style::TEXT), (self.output(), style::TEXT_MUTED)];
         match self {
@@ -144,7 +152,7 @@ impl Buildable {
                     lines.push((format!("Upgrading to {} costs {}.", to.a_noun(), crate::newsreel::cost_text(&to.full_cost())), style::TEXT_MUTED));
                 }
             }
-            _ => lines.push(("A failed one is mended by building it again, for the same.".to_owned(), style::TEXT_MUTED)),
+            _ => lines.push(("A failed one is mended by building it again, for three quarters of that.".to_owned(), style::TEXT_MUTED)),
         }
         lines
     }
@@ -230,8 +238,8 @@ mod tests {
         assert_eq!(Buildable::Gatherer(GathererKind::Woodcutter).materials(), &[]);
         assert_eq!(Buildable::Way(Kind::Road).materials(), &[]);
         assert_eq!(Buildable::Bridge.materials(), &BRIDGE_MATERIALS);
-        assert_eq!(Buildable::Gatherer(GathererKind::Sawmill).output(), "Provides 1,000 wood a day while it has a route to a city.");
-        assert_eq!(Buildable::Gatherer(GathererKind::Quarry).output(), "Provides 1,000 stone a day while it has a route to a city.");
+        assert_eq!(Buildable::Gatherer(GathererKind::Sawmill).output(), "Provides 1,000 wood a day while it has a route to a city. Breaks down 0.05% of days.");
+        assert_eq!(Buildable::Gatherer(GathererKind::Quarry).output(), "Provides 1,000 stone a day while it has a route to a city. Breaks down 0.05% of days.");
     }
 
     #[test]
@@ -253,8 +261,8 @@ mod tests {
         assert_eq!(Buildable::Way(Kind::Path).output(), "Joins regions into routes. Fails 2% of days.");
         assert_eq!(Buildable::Way(Kind::Road).output(), "Joins regions into routes. Fails 0.1% of days.");
         assert_eq!(Buildable::Bridge.output(), "Carries a route across a river. Fails 0.05% of days.");
-        assert_eq!(Buildable::Gatherer(GathererKind::Woodcutter).output(), "Provides 100 wood a day while it has a route to a city.");
-        assert_eq!(Buildable::Gatherer(GathererKind::Stonecutter).output(), "Provides 100 stone a day while it has a route to a city.");
+        assert_eq!(Buildable::Gatherer(GathererKind::Woodcutter).output(), "Provides 100 wood a day while it has a route to a city. Breaks down 0.1% of days.");
+        assert_eq!(Buildable::Gatherer(GathererKind::Stonecutter).output(), "Provides 100 stone a day while it has a route to a city. Breaks down 0.1% of days.");
     }
 
     #[test]
@@ -264,7 +272,7 @@ mod tests {
         assert_eq!(bridge.len(), 3);
         assert!(bridge[2].contains("mended"));
         let stone: Vec<String> = Buildable::Gatherer(GathererKind::Stonecutter).button_lines().into_iter().map(|(text, _)| text).collect();
-        assert_eq!(stone, ["Stonecutter: 1,000 coins.", "Provides 100 stone a day while it has a route to a city.", "Only one stonecutter or quarry to a region."]);
+        assert_eq!(stone, ["Stonecutter: 1,000 coins.", "Provides 100 stone a day while it has a route to a city. Breaks down 0.1% of days.", "Only one stonecutter or quarry to a region."]);
         let sawmill: Vec<String> = Buildable::Gatherer(GathererKind::Sawmill).button_lines().into_iter().map(|(text, _)| text).collect();
         assert_eq!(sawmill[2], "Only one woodcutter or sawmill to a region.");
     }

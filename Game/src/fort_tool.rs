@@ -163,6 +163,9 @@ pub fn tooltip(style: &Style, day: &DaySave, fort: &Fort) {
     if fort.under_siege {
         rows.push(("Status", "Under siege".to_owned()));
     }
+    if day.is_broken(fort.id) {
+        rows.push(("Condition", "Broken down".to_owned()));
+    }
     // One with a name is titled by it, so its size is said below.
     if !fort.name.is_empty() {
         rows.insert(0, ("Size", fort.size.size_label().to_owned()));

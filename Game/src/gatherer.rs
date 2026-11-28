@@ -197,6 +197,15 @@ impl GathererKind {
         }
     }
 
+    /// How likely one is to break down on a day, as a fraction: a woodcutter or a stonecutter as likely as a road is to
+    /// fail, and any other as likely as a bridge.
+    pub fn failure_chance(self) -> f32 {
+        match self {
+            Self::Woodcutter | Self::Stonecutter => crate::failure::ROAD_FAILURE,
+            _ => crate::failure::BRIDGE_FAILURE,
+        }
+    }
+
     /// Draws its icon, centered on `c` and about 16 pixels across times `s`, in `color`, with `accent` for what is
     /// marked on it: a pine, a sawblade, a rock, steps of stone, an ingot, a coin, a crystal or a drop.
     pub fn draw_icon(self, c: Vec2, s: f32, color: Color, accent: Color) {
@@ -393,6 +402,7 @@ impl DaySave {
     pub fn destroy_gatherer(&mut self, id: GathererId) -> Result<(), String> {
         let Gatherer { kind, country, region, .. } = *self.gatherer(id).ok_or("There is no such gatherer to destroy.")?;
         self.gatherers.retain(|g| g.id != id);
+        self.forget_breakdown(id);
         self.newsreel.push(News::about(id, Event::GathererDestroyed { country, region, kind }));
         Ok(())
     }

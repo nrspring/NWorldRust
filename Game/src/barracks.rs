@@ -28,7 +28,7 @@ use crate::transfer::Asset;
 pub const SPACING: f32 = 25.0;
 
 /// What a training building is: a barracks, which trains soldiers, or an archery range, which trains archers.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum BarracksKind {
     /// Trains a militia into soldiers, for coins and iron.
     #[default]
@@ -338,6 +338,7 @@ impl DaySave {
     pub fn destroy_barracks(&mut self, id: BarracksId) -> Result<(), String> {
         let Barracks { kind, country, region, .. } = *self.find_barracks(id).ok_or("There is no such barracks to destroy.")?;
         self.barracks.retain(|b| b.id != id);
+        self.forget_breakdown(id);
         self.newsreel.push(News::about(id, Event::BarracksDestroyed { kind, country, region }));
         Ok(())
     }
@@ -348,6 +349,9 @@ impl DaySave {
     /// resting; and the country has to be able to pay, in coins first, and then in iron (or wood, at an archery range).
     pub fn train_problem(&self, barracks: BarracksId, militia: MilitiaId, region: Option<u16>) -> Option<String> {
         let Some(found) = self.find_barracks(barracks) else { return Some("There is no such barracks.".to_owned()) };
+        if self.is_broken(barracks) {
+            return Some(format!("This {} has broken down, and has to be mended before it can train anyone.", found.kind.noun()));
+        }
         let Some(unit) = self.militia(militia) else { return Some("There is no such militia.".to_owned()) };
         let Some(player) = self.player_country() else { return Some("There is no country yet to pay for training.".to_owned()) };
         let noun = found.kind.noun();

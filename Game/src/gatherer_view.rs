@@ -53,7 +53,7 @@ pub fn token(world: &World, kind: GathererKind, x: f32, z: f32, eye: Vec3) -> To
 pub fn draw(world: &World, day: &DaySave, eye: Vec3, time: f32) {
     let models = day.gatherers.iter().filter(|g| pieces::within_view(eye, g.x, g.z)).map(|gatherer| {
         let country = day.country(gatherer.country).map_or(NO_COUNTRY, |c| c.color.color());
-        token(world, gatherer.kind, gatherer.x, gatherer.z, eye).model(Mat3::IDENTITY, country, Moment { time, busy: gatherer.operating })
+        token(world, gatherer.kind, gatherer.x, gatherer.z, eye).model(Mat3::IDENTITY, country, Moment { time, busy: gatherer.operating && !day.is_broken(gatherer.id) })
     });
     pieces::draw_models(eye, Vec4::ZERO, models);
 }

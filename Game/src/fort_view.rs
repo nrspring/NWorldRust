@@ -29,7 +29,7 @@ pub fn token(world: &World, size: FortSize, x: f32, z: f32, eye: Vec3) -> Token 
 pub fn draw(world: &World, day: &DaySave, eye: Vec3, time: f32) {
     let models = day.forts.iter().filter(|f| pieces::within_view(eye, f.x, f.z)).map(|fort| {
         let country = day.country(fort.country).map_or(NO_COUNTRY, |c| c.color.color());
-        token(world, fort.size, fort.x, fort.z, eye).model(Mat3::IDENTITY, country, Moment { time, busy: true })
+        token(world, fort.size, fort.x, fort.z, eye).model(Mat3::IDENTITY, country, Moment { time, busy: !day.is_broken(fort.id) })
     });
     pieces::draw_models(eye, Vec4::ZERO, models);
 }

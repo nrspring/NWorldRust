@@ -401,7 +401,7 @@ impl PathTool {
         match (&self.notice, self.first) {
             (Some(notice), _) => style.text_mid(notice, panel.x + 20.0, panel.y + 46.0, 13, Weight::Regular, style::ERROR),
             (None, Some(_)) if self.hover_blocked => style.text_mid(CROSSES_WATER, panel.x + 20.0, panel.y + 46.0, 13, Weight::Regular, style::ERROR),
-            (None, Some(_)) if self.hover_repair => style.text_mid(&format!("This {} has failed. Click to build it again and mend it.", self.kind.noun()), panel.x + 20.0, panel.y + 46.0, 13, Weight::Regular, style::ACCENT_HOVER),
+            (None, Some(_)) if self.hover_repair => style.text_mid(&format!("This {} has failed. Click to mend it for {} coins.", self.kind.noun(), self.kind.mend_cost()), panel.x + 20.0, panel.y + 46.0, 13, Weight::Regular, style::ACCENT_HOVER),
             (None, None) => style.text_mid("Click the center of a region, or the middle of one of its edges.", panel.x + 20.0, panel.y + 46.0, 13, Weight::Regular, style::TEXT_MUTED),
             (None, Some(Point::Center(_))) => style.text_mid("Now click the middle of one of its edges. Esc lets go.", panel.x + 20.0, panel.y + 46.0, 13, Weight::Regular, style::TEXT_MUTED),
             (None, Some(Point::Edge(..))) => style.text_mid("Now click the center of one of the two regions, or another of their edges. Esc lets go.", panel.x + 20.0, panel.y + 46.0, 13, Weight::Regular, style::TEXT_MUTED),

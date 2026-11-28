@@ -1,5 +1,6 @@
 //! The countries menu. Clicking the pencil beside the country in the header shows what the country has (its money, cities, people
-//! and stock of resources), with a way to rename it or change its color, and a button for the list of countries, where the player can
+//! and stock of resources), with a way to rename it or change its color, a button that mends all the broken paths and roads in its
+//! regions, and a button for the list of countries, where the player can
 //! choose the country to play, edit a country's name, change its color, delete one that has no cities, or add a new country. Each of
 //! those asks in a popup of its own, and comes back to where it was opened from when it is done. (The country in the header itself is a
 //! drop-down for switching, see [`crate::country_dropdown`].)
@@ -48,6 +49,8 @@ pub enum Choice {
     Recolor(CountryId, Rgb),
     /// Delete this country, which owns nothing, and send its coins and resources to the second, if it has any.
     Delete(CountryId, Option<CountryId>),
+    /// Mend all the broken paths and roads in this country's regions.
+    RepairWays(CountryId),
 }
 
 impl Choice {
@@ -59,6 +62,7 @@ impl Choice {
             Self::Rename(id, name) => day.rename_country(*id, name),
             Self::Recolor(id, color) => day.recolor_country(*id, *color),
             Self::Delete(id, heir) => day.delete_country(*id, *heir),
+            Self::RepairWays(id) => day.repair_ways(*id),
         }
     }
 }
@@ -180,6 +184,8 @@ impl CountryMenu {
             Choice::Delete(..) if day.countries.is_empty() => self.screen = Screen::Closed,
             Choice::Delete(..) => self.show_list(self.highlight.min(day.countries.len() - 1)),
             Choice::Add(_) => self.show_list(day.countries.len().saturating_sub(1)),
+            // Stays on what the country has, which now shows nothing broken.
+            Choice::RepairWays(_) => self.error = None,
             Choice::Rename(id, _) | Choice::Recolor(id, _) => {
                 self.highlight = day.countries.iter().position(|c| c.id == *id).unwrap_or(0);
                 self.back();
@@ -240,7 +246,13 @@ impl CountryMenu {
             ("People", thousands(totals.people as u32), false),
         ];
         let resource_rows = Resource::COUNT.div_ceil(2);
-        let height = LIST_TOP - 8.0 + facts.len() as f32 * INFO_ROW + 14.0 + 22.0 + resource_rows as f32 * INFO_ROW + 18.0 + BUTTON_HEIGHT + PADDING;
+        // The broken paths and roads in its regions, with a button to mend them all if there are any, and why it can't be pressed.
+        let broken = day.broken_ways(id);
+        let problem = day.repair_ways_problem(id).filter(|_| !broken.things.is_empty());
+        let note = self.error.clone().or(problem.clone()).map(|text| hud::wrap(style, &text, 12, INFO_WIDTH - PADDING * 2.0)).unwrap_or_default();
+        let button_height = if broken.things.is_empty() { 0.0 } else { BUTTON_HEIGHT + 4.0 };
+        let repairs_height = 14.0 + 22.0 + INFO_ROW + button_height + note.len() as f32 * 17.0;
+        let height = LIST_TOP - 8.0 + facts.len() as f32 * INFO_ROW + 14.0 + 22.0 + resource_rows as f32 * INFO_ROW + repairs_height + 18.0 + BUTTON_HEIGHT + PADDING;
         let card = Rect::new((screen_w - INFO_WIDTH) * 0.5, (screen_h - height) * 0.5 + (1.0 - ease) * 18.0, INFO_WIDTH, height);
         style::card(card, 18.0, style::PANEL);
         let inner_x = card.x + PADDING;
@@ -297,6 +309,32 @@ impl CountryMenu {
             style.text_mid(&text, x + cell - width, mid, 14, Weight::Semibold, if amount == 0 { style::TEXT_MUTED } else { style::TEXT });
         }
 
+        // The repairs: how many are broken, what it costs to mend them, and the button that does.
+        y += resource_rows as f32 * INFO_ROW + 14.0;
+        draw_line(inner_x, y - 7.0, inner_x + inner_w, y - 7.0, 1.0, style::BORDER);
+        style.text_mid("REPAIRS", inner_x, y + 4.0, 11, Weight::Semibold, style::TEXT_MUTED);
+        y += 22.0;
+        let mut repair = false;
+        if broken.things.is_empty() {
+            style.text_mid("No broken paths or roads in its regions", inner_x, y + INFO_ROW * 0.5, 13, Weight::Regular, style::TEXT_MUTED);
+            y += INFO_ROW;
+        } else {
+            style.text_mid(&format!("{} broken", broken.words()), inner_x, y + INFO_ROW * 0.5, 13, Weight::Regular, style::TEXT);
+            y += INFO_ROW;
+            let button = Rect::new(inner_x, y + 4.0, inner_w, BUTTON_HEIGHT);
+            let can = problem.is_none();
+            let over = can && button.contains(mouse);
+            style::rounded_rect(button, 8.0, if over { style::BORDER_STRONG } else { style::HOVER });
+            let label = format!("Repair all {} for {} coins", broken.things.len(), money(broken.cost));
+            style.text_centered(&label, button, 14, Weight::Semibold, if can { style::TEXT } else { style::TEXT_MUTED });
+            repair = clicked && over;
+            y = button.bottom();
+        }
+        for line in &note {
+            style.text(line, inner_x, y + 13.0, 12, Weight::Regular, style::ERROR);
+            y += 17.0;
+        }
+
         // Close, and on to the other countries.
         let top = card.bottom() - PADDING - BUTTON_HEIGHT;
         let close = Rect::new(inner_x, top, 110.0, BUTTON_HEIGHT);
@@ -318,7 +356,7 @@ impl CountryMenu {
         } else if clicked && (over_close || !card.contains(mouse)) {
             self.screen = Screen::Closed;
         }
-        None
+        repair.then_some(Choice::RepairWays(id))
     }
 
     /// Asks whether to really delete the country `id`, and what goes with it.
@@ -632,6 +670,16 @@ mod tests {
         day.found_bare_country("Aldoria").unwrap();
         day.found_bare_country("Brevon").unwrap();
         day
+    }
+
+    #[test]
+    fn mending_leaves_what_the_country_has_on_the_screen() {
+        let day = day();
+        let mut menu = CountryMenu::default();
+        menu.open_info_at(&day, 0.0);
+        menu.fail("Not enough coin".to_owned());
+        menu.done(&Choice::RepairWays(day.countries[0].id), &day);
+        assert!(matches!(menu.screen, Screen::Info(_)) && menu.error.is_none());
     }
 
     #[test]

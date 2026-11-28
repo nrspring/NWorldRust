@@ -90,6 +90,12 @@ pub struct BridgeLink {
     pub to: Option<u16>,
 }
 
+/// What building a bridge takes, in coins and in each material, or with `mending`, what mending one does.
+fn bridge_price(mending: bool) -> (i64, [(Resource, u64); 2]) {
+    let of = |full: u64| if mending { crate::failure::mend_price(full) } else { full };
+    (i64::try_from(of(BRIDGE_COST.unsigned_abs())).unwrap_or(i64::MAX), BRIDGE_MATERIALS.map(|(resource, needed)| (resource, of(needed))))
+}
+
 /// Why no bridge can be built now.
 #[derive(Debug, PartialEq)]
 pub enum BridgeProblem {
@@ -130,14 +136,21 @@ impl DaySave {
         self.bridges.iter().find(|b| b.id == id)
     }
 
-    /// Why a bridge can't be built, or `None` if one can: the country being played has to be able to pay for it, in
-    /// coins first, and then in the wood and the stone it takes.
+    /// Why the bridge tool can't be used, or `None` if it can: the country being played has to be able to pay for a bridge,
+    /// or, while one has failed, to mend one, which costs less.
     pub fn bridge_problem(&self) -> Option<BridgeProblem> {
+        self.bridge_payment_problem(self.failed.iter().any(|t| matches!(t, Thing::Bridge(_))))
+    }
+
+    /// Why the country being played can't pay to build a bridge, or with `mending`, to mend one: in coins first, and then in
+    /// the wood and the stone it takes.
+    fn bridge_payment_problem(&self, mending: bool) -> Option<BridgeProblem> {
         let Some(country) = self.player_country() else { return Some(BridgeProblem::NoCountry) };
-        if country.money < BRIDGE_COST {
+        let (coins, materials) = bridge_price(mending);
+        if country.money < coins {
             return Some(BridgeProblem::NotEnoughCoin { country: country.name.clone(), money: country.money });
         }
-        BRIDGE_MATERIALS.iter().find(|(resource, needed)| country.stock.get(*resource) < *needed).map(|(resource, needed)| BridgeProblem::NotEnoughMaterial {
+        materials.iter().find(|(resource, needed)| country.stock.get(*resource) < *needed).map(|(resource, needed)| BridgeProblem::NotEnoughMaterial {
             country: country.name.clone(),
             resource: crate::country::resource_name(*resource),
             needed: *needed,
@@ -158,9 +171,6 @@ impl DaySave {
     /// [`build_bridge`](Self::build_bridge), with the numbers of the regions the first and the second end are in, which
     /// the newsreel says. Building one that has failed mends it, which is reported as that.
     pub fn build_bridge_in(&mut self, first: Spot, second: Spot, regions: [Option<u16>; 2]) -> Result<(), String> {
-        if let Some(problem) = self.bridge_problem() {
-            return Err(problem.long());
-        }
         let country = self.player_country().ok_or("There is no country yet to pay for a bridge.")?.id;
         // A bridge that has failed, built again in the same place, is mended instead of there being another.
         let near = |p: Spot, q: Spot| Vec2::from(p).distance(Vec2::from(q)) <= SAME_PLACE;
@@ -169,12 +179,20 @@ impl DaySave {
             .iter()
             .find(|b| self.is_failed(Thing::Bridge(b.id)) && ((near(b.first, first) && near(b.second, second)) || (near(b.first, second) && near(b.second, first))))
             .map(|b| b.id);
-        self.add_money(country, -BRIDGE_COST)?;
-        for (resource, needed) in BRIDGE_MATERIALS {
+        let mending = failed_here.is_some();
+        let (coins, materials) = bridge_price(mending);
+        if let Some(problem) = self.bridge_payment_problem(mending) {
+            return Err(match (mending, &problem) {
+                (true, BridgeProblem::NotEnoughCoin { country, money }) => format!("Not enough coin: mending a bridge costs {} coins, and {country} has {}.", crate::format::money(coins), crate::format::money(*money)),
+                _ => problem.long(),
+            });
+        }
+        self.add_money(country, -coins)?;
+        for (resource, needed) in materials {
             self.add_resource(country, resource, -(needed as i64))?;
         }
-        let mut cost = vec![Cost::coins(BRIDGE_COST)];
-        cost.extend(BRIDGE_MATERIALS.iter().map(|(resource, needed)| Cost { asset: Asset::of(*resource), amount: *needed }));
+        let mut cost = vec![Cost::coins(coins)];
+        cost.extend(materials.iter().map(|(resource, needed)| Cost { asset: Asset::of(*resource), amount: *needed }));
         match failed_here {
             Some(id) => {
                 self.repair(Thing::Bridge(id));
@@ -218,12 +236,13 @@ impl DaySave {
         if kind == Kind::Path && in_paths && !repairing {
             return Err("There is already a path there.".to_owned());
         }
-        if let Some(problem) = self.problem(kind) {
-            return Err(problem.long());
+        if let Some(problem) = self.segment_payment_problem(kind, repairing) {
+            return Err(problem);
         }
         let country = self.player_country().ok_or_else(|| format!("There is no country yet to pay for a {}.", kind.noun()))?.id;
-        self.add_money(country, -kind.cost())?;
-        let cost = vec![Cost::coins(kind.cost())];
+        let price = if repairing { kind.mend_cost() } else { kind.cost() };
+        self.add_money(country, -price)?;
+        let cost = vec![Cost::coins(price)];
         if repairing {
             self.repair(thing);
             self.newsreel.push(News::about(country, Event::Repaired { piece: thing.piece(), country, regions: vec![link.region], cost }));
@@ -354,15 +373,15 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_bridge_built_again_takes_the_wood_and_stone_again_to_mend() {
+    fn a_failed_bridge_built_again_is_mended_for_three_quarters_of_the_coin_wood_and_stone() {
         let mut day = day_with_money(5_000);
         day.build_bridge(A, B).unwrap();
         day.fail(Thing::Bridge(day.bridges[0].id));
         let (money, stock) = (day.countries[0].money, day.countries[0].stock);
         day.build_bridge(A, B).unwrap();
         assert_eq!(day.bridges.len(), 1, "it is mended and not built again");
-        assert_eq!(day.countries[0].money, money - BRIDGE_COST);
-        assert_eq!((day.countries[0].stock.wood, day.countries[0].stock.stone), (stock.wood - 100, stock.stone - 500));
+        assert_eq!(day.countries[0].money, money - 750);
+        assert_eq!((day.countries[0].stock.wood, day.countries[0].stock.stone), (stock.wood - 75, stock.stone - 375));
     }
 
     #[test]

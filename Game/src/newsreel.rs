@@ -185,6 +185,14 @@ pub enum Event {
     /// The subject is a path, a road or a bridge that had failed, and the country `country` paid `cost` for building it
     /// again, which mended it.
     Repaired { piece: Piece, country: CountryId, regions: Vec<u16>, cost: Vec<Cost> },
+    /// The subject is a building called `name` ("sawmill" or "small fort"), of the country `country`, in the region numbered
+    /// `region` if the map has regions, which broke down.
+    BuildingBrokeDown { name: String, country: CountryId, region: Option<u16> },
+    /// The subject is a building which had broken down, and its country paid `cost` to mend it.
+    BuildingMended { name: String, country: CountryId, region: Option<u16>, cost: Vec<Cost> },
+    /// The subject is the country `country`, which paid `cost` to mend all at once the `paths` broken paths and `roads`
+    /// broken roads in its regions.
+    WaysRepaired { country: CountryId, paths: u32, roads: u32, cost: Vec<Cost> },
     /// The subject is a path, a road or a bridge, which was destroyed by the country `country` being played, if there
     /// was one. A bridge takes `with_it` paths and roads that started at its ends with it.
     Destroyed {
@@ -558,6 +566,7 @@ impl Thing {
             Self::Path(_) | Self::PathLink(_) => Piece::Path,
             Self::Road(_) | Self::RoadLink(_) => Piece::Road,
             Self::Bridge(_) => Piece::Bridge,
+            Self::Gatherer(..) | Self::Shipyard(..) | Self::Barracks(..) | Self::Fort(..) => unreachable!("a building has news of its own, and is no piece of a way"),
         }
     }
 }
@@ -570,6 +579,7 @@ impl DaySave {
             Thing::Path(segment) | Thing::Road(segment) => (EventId::new().into(), thing.piece(), vec![segment.region]),
             Thing::PathLink(link) | Thing::RoadLink(link) => (EventId::new().into(), thing.piece(), vec![link.region]),
             Thing::Bridge(id) => (id.into(), Piece::Bridge, self.bridge(id).map_or_else(Vec::new, |b| b.regions.iter().flatten().copied().collect())),
+            Thing::Gatherer(..) | Thing::Shipyard(..) | Thing::Barracks(..) | Thing::Fort(..) => unreachable!("a building has news of its own"),
         }
     }
 
@@ -702,6 +712,10 @@ impl News {
             Event::Repaired { piece, country, ref regions, ref cost } => {
                 format!("{} repairs a {}{}{}", day.country_name(country), piece.noun(), place_text(day, piece, regions), for_cost(cost))
             }
+            Event::WaysRepaired { country, paths, roads, ref cost } => {
+                let broken = crate::failure::BrokenWays { paths, roads, ..Default::default() };
+                format!("{} repairs {}{}", day.country_name(country), broken.words(), for_cost(cost))
+            }
             Event::Destroyed { piece, country, ref regions, with_it } => {
                 let place = place_text(day, piece, regions);
                 let mut line = match country {
@@ -761,6 +775,14 @@ impl News {
                 Some((country, region)) => format!("{}'s {} in {} stops operating, with no route to a city", day.country_name(country), kind.noun(), day.region_label(region)),
                 None => format!("{} stops operating", kind.a_noun_capital()),
             },
+            Event::BuildingBrokeDown { ref name, country, region } => {
+                let place = region.map_or_else(String::new, |r| format!(" in {}", day.region_label(r)));
+                format!("{}'s {name}{place} breaks down", day.country_name(country))
+            }
+            Event::BuildingMended { ref name, country, region, ref cost } => {
+                let place = region.map_or_else(String::new, |r| format!(" in {}", day.region_label(r)));
+                format!("{}'s {name}{place} is mended{}", day.country_name(country), for_cost(cost))
+            }
             Event::GathererStarted { kind, country, region } => match self.gatherer_whereabouts(day, country, region) {
                 Some((country, region)) => format!("{}'s {} in {} starts operating", day.country_name(country), kind.noun(), day.region_label(region)),
                 None => format!("{} starts operating", kind.a_noun_capital()),
@@ -1059,7 +1081,7 @@ mod tests {
                 "Aldoria builds a path in region 5 for 10 coins",
                 "Aldoria paves a path in region 5 into a road for 100 coins",
                 "A road in region 5 fails",
-                "Aldoria repairs a road in region 5 for 100 coins",
+                "Aldoria repairs a road in region 5 for 75 coins",
             ],
             "a thing that has failed already doesn't fail again"
         );
@@ -1088,7 +1110,7 @@ mod tests {
                 "Aldoria builds a bridge between region 5 and region 6 for 1,000 coins, 100 wood and 500 stone",
                 "Aldoria builds a path in region 5 for 10 coins",
                 "A bridge between region 5 and region 6 fails",
-                "Aldoria repairs a bridge between region 5 and region 6 for 1,000 coins, 100 wood and 500 stone",
+                "Aldoria repairs a bridge between region 5 and region 6 for 750 coins, 75 wood and 375 stone",
             ]
         );
         assert_eq!(day.bridges.len(), 1, "mended, not built again");

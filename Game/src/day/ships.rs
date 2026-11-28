@@ -24,6 +24,9 @@ impl DaySave {
     /// country has to be able to pay, in coins first, and then in each of the materials.
     pub fn ship_problem(&self, yard: ShipyardId, kind: ShipKind) -> Option<String> {
         let Some(found) = self.shipyard(yard) else { return Some("There is no such shipyard.".to_owned()) };
+        if self.is_broken(yard) {
+            return Some("This shipyard has broken down, and has to be mended before it can build a ship.".to_owned());
+        }
         let Some(player) = self.player_country() else { return Some(format!("There is no country yet to own {}.", kind.a_noun())) };
         if found.country != player.id {
             return Some(format!("This shipyard belongs to {}, and only {} can build ships there.", self.country_name(found.country), self.country_name(found.country)));

@@ -7,6 +7,8 @@ use nworld_map::world::World;
 use nworld_view::style::{self, Style, Weight};
 
 use crate::day::DaySave;
+use crate::failure::Thing;
+use crate::mend_ui;
 use crate::format::thousands;
 use crate::fort::Fort;
 use crate::ids::FortId;
@@ -47,12 +49,15 @@ pub enum Change {
     Leave(Occupant),
     /// The fort is now under siege (or not).
     Siege(FortId, bool),
+    /// The building, which has broken down, is mended.
+    Mend(Thing),
 }
 
 impl Change {
     /// Does it to `day`. An error says why it can't be done.
     pub fn apply(&self, day: &mut DaySave) -> Result<(), String> {
         match self {
+            Self::Mend(thing) => day.mend(*thing),
             Self::Upgrade(id) => day.upgrade_fort(*id),
             Self::Enter { fort, who, region } => day.enter_fort(*fort, *who, *region),
             Self::Leave(who) => day.leave_fort(*who),
@@ -141,12 +146,15 @@ impl FortPopup {
         draw_rectangle(0.0, 0.0, screen_w, screen_h, Color::new(0.02, 0.03, 0.05, 0.6 * ease));
 
         let error_height = if self.error.is_some() { 24.0 } else { 0.0 };
+        // For a broken one, what mending it costs, with the button that does it, just above Close.
+        let broken = day.broken_building(fort.id);
+        let mend_height = broken.map_or(0.0, |thing| mend_ui::height(style, day, thing, CARD_WIDTH - PADDING * 2.0));
         let region_at = |at: Vec2| world.region_at(at.x, at.y).map(|r| r.raw());
         let militia = listed(day, fort, &region_at);
         let shown = militia.len().min(MAX_LIST_ROWS);
         // A line is left to say there are none, when there are none.
         let list_height = LIST_HEADING + LIST_ROW * shown as f32 + LIST_NOTE;
-        let height = ROWS_TOP + ROW_HEIGHT * ROW_COUNT as f32 + list_height + UPGRADE_HEIGHT + 16.0 + error_height + BUTTON_HEIGHT + PADDING;
+        let height = ROWS_TOP + ROW_HEIGHT * ROW_COUNT as f32 + list_height + UPGRADE_HEIGHT + 16.0 + error_height + mend_height + BUTTON_HEIGHT + PADDING;
         let card = Rect::new((screen_w - CARD_WIDTH) * 0.5, (screen_h - height) * 0.5 + (1.0 - ease) * 18.0, CARD_WIDTH, height);
         style::card(card, 18.0, style::PANEL);
 
@@ -316,6 +324,12 @@ impl FortPopup {
         let over_close = close.contains(mouse);
         style::rounded_rect(close, 8.0, if over_close { style::BORDER_STRONG } else { style::HOVER });
         style.text_centered("Close", close, 14, Weight::Semibold, style::TEXT);
+        if let Some(thing) = broken {
+            if mend_ui::draw(style, day, thing, Rect::new(inner_x, close.y - mend_height, inner_w, mend_height), clicked) {
+                self.error = None;
+                change = Some(Change::Mend(thing));
+            }
+        }
 
         // A click on Close, or on the dimmed window outside the card, or Enter, closes the popup.
         let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
