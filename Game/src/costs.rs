@@ -211,15 +211,15 @@ mod tests {
     #[test]
     fn an_archery_range_costs_wood_and_stone_and_no_iron_and_trains_archers_for_wood() {
         let range = Buildable::Barracks(BarracksKind::ArcheryRange);
-        assert_eq!(range.cost_text(), "5,000 coins, 800 wood and 200 stone");
+        assert_eq!(range.cost_text(), "3,000 coins, 500 wood and 100 stone");
         assert_eq!(range.label(), "Archery range");
-        assert!(range.output().contains("into archers, for 20 coins and 2 wood a member"), "{}", range.output());
+        assert!(range.output().contains("into archers, for 10 coins and 2 wood a member"), "{}", range.output());
     }
 
     #[test]
     fn a_fort_costs_coins_stone_and_wood() {
         assert_eq!(Buildable::Fort.cost(), crate::fort::COST);
-        assert_eq!(Buildable::Fort.cost_text(), "5,000 coins, 500 stone and 500 wood");
+        assert_eq!(Buildable::Fort.cost_text(), "2,000 coins, 300 stone and 200 wood");
     }
 
     #[test]

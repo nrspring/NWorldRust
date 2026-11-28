@@ -161,44 +161,39 @@ impl GathererKind {
         self.same_resource().iter().map(|kind| kind.noun()).collect::<Vec<_>>().join(" or ")
     }
 
-    /// Whether it is one of the greater ones, which are built bigger, cost more and provide more: a sawmill, a quarry, and
-    /// every kind that has no lesser one.
-    pub fn greater(self) -> bool {
-        !matches!(self, Self::Woodcutter | Self::Stonecutter)
-    }
-
     /// What the country gets of it: "wood", "stone", "iron", "copper", "sulphur" or "oil".
     pub fn product(self) -> &'static str {
         crate::country::resource_name(self.resource())
     }
 
-    /// What one costs to build, in coins: 1,000 for a woodcutter or a stonecutter, and 10,000 for any other. (The new
-    /// kinds cost the same as the greater ones for now, until each has a cost of its own.)
+    /// What one costs to build, in coins: 1,000 for a woodcutter or a stonecutter, 10,000 for a sawmill or a quarry,
+    /// and 5,000 for a mine, a pit or a well.
     pub fn cost(self) -> i64 {
-        if self.greater() {
-            10_000
-        } else {
-            1_000
+        match self {
+            Self::Woodcutter | Self::Stonecutter => 1_000,
+            Self::Sawmill | Self::Quarry => 10_000,
+            Self::IronMine | Self::CopperMine | Self::SulphurPit | Self::OilWell => 5_000,
         }
     }
 
-    /// What one takes to build besides coins: nothing for a woodcutter or a stonecutter, and 1,000 wood and 1,000 stone for
-    /// any other.
+    /// What one takes to build besides coins: nothing for a woodcutter or a stonecutter, 1,000 wood and 1,000 stone for
+    /// a sawmill or a quarry, and 500 of each for a mine, a pit or a well.
     pub fn materials(self) -> &'static [(Resource, u64)] {
-        if self.greater() {
-            &[(Resource::Forest, 1_000), (Resource::Stone, 1_000)]
-        } else {
-            &[]
+        match self {
+            Self::Woodcutter | Self::Stonecutter => &[],
+            Self::Sawmill | Self::Quarry => &[(Resource::Forest, 1_000), (Resource::Stone, 1_000)],
+            Self::IronMine | Self::CopperMine | Self::SulphurPit | Self::OilWell => &[(Resource::Forest, 500), (Resource::Stone, 500)],
         }
     }
 
-    /// How much of its resource one that is operating provides its country each day: ten times as much from a greater
-    /// one, which costs ten times as many coins.
+    /// How much of its resource one that is operating provides its country each day. Wood and stone are used by the
+    /// thousand: 100 from the lesser kinds and 1,000 from the greater. Iron is used by the hundred, and copper and
+    /// sulphur less still, so their mines and pits give 100 and 50.
     pub fn daily_yield(self) -> u64 {
-        if self.greater() {
-            1_000
-        } else {
-            100
+        match self {
+            Self::Woodcutter | Self::Stonecutter | Self::IronMine => 100,
+            Self::Sawmill | Self::Quarry => 1_000,
+            Self::CopperMine | Self::SulphurPit | Self::OilWell => 50,
         }
     }
 
@@ -673,8 +668,8 @@ mod tests {
             let same = kind.same_resource();
             assert!(same.contains(&kind) && same.iter().all(|other| other.resource() == kind.resource()));
             match same {
-                [lesser, greater] => assert!(!lesser.greater() && greater.greater()),
-                [only] => assert!(only.greater(), "a kind on its own is a greater one"),
+                [lesser, greater] => assert!(lesser.cost() < greater.cost() && lesser.daily_yield() < greater.daily_yield()),
+                [only] => assert!(!only.materials().is_empty(), "a kind on its own takes materials"),
                 _ => panic!("{kind:?} is neither on its own nor one of a pair"),
             }
         }
@@ -719,17 +714,17 @@ mod tests {
         // The lesser ones cost 1,000 coins and nothing else and give 100 a day; the greater ones, ten times the coin, a
         // thousand each of wood and stone, and ten times the yield.
         for kind in [GathererKind::Woodcutter, GathererKind::Stonecutter] {
-            assert!(!kind.greater() && kind.cost() == 1_000 && kind.daily_yield() == 100 && kind.materials().is_empty());
+            assert!(kind.cost() == 1_000 && kind.daily_yield() == 100 && kind.materials().is_empty());
         }
         for kind in [GathererKind::Sawmill, GathererKind::Quarry] {
-            assert!(kind.greater() && kind.cost() == 10_000 && kind.daily_yield() == 1_000);
+            assert!(kind.cost() == 10_000 && kind.daily_yield() == 1_000);
             assert_eq!(kind.materials(), &[(Resource::Forest, 1_000), (Resource::Stone, 1_000)]);
         }
         assert_eq!(GathererKind::default(), GathererKind::Woodcutter);
     }
 
     #[test]
-    fn iron_copper_sulphur_and_oil_each_have_one_kind_of_gatherer_that_costs_what_a_greater_one_does() {
+    fn iron_copper_sulphur_and_oil_each_have_one_kind_of_gatherer_that_gives_less_than_a_sawmill_does() {
         let kinds = [GathererKind::IronMine, GathererKind::CopperMine, GathererKind::SulphurPit, GathererKind::OilWell];
         assert_eq!(GathererKind::ALL[4..], kinds);
         let resources = [Resource::Iron, Resource::Copper, Resource::Sulphur, Resource::Oil];
@@ -740,9 +735,9 @@ mod tests {
             assert_eq!((kind.resource(), kind.noun(), kind.plural(), kind.product(), kind.deposit()), (resources[n], nouns[n], plurals[n], products[n], products[n]));
             assert_eq!(kind.same_resource(), [kind], "there is no lesser one");
             assert_eq!(kind.same_resource_text(), nouns[n]);
-            // All cost the same for now: 10,000 coins and a thousand each of wood and stone, and give 1,000 a day.
-            assert!(kind.greater() && kind.cost() == 10_000 && kind.daily_yield() == 1_000);
-            assert_eq!(kind.materials(), &[(Resource::Forest, 1_000), (Resource::Stone, 1_000)]);
+            // All cost 5,000 coins and 500 each of wood and stone; iron gives 100 a day and the rarer ones 50.
+            assert!(kind.cost() == 5_000 && kind.daily_yield() == [100, 50, 50, 50][n]);
+            assert_eq!(kind.materials(), &[(Resource::Forest, 500), (Resource::Stone, 500)]);
         }
         assert_eq!((GathererKind::IronMine.a_noun(), GathererKind::OilWell.a_noun(), GathererKind::CopperMine.a_noun()), ("an iron mine".to_owned(), "an oil well".to_owned(), "a copper mine".to_owned()));
         assert_eq!(GathererKind::IronMine.a_noun_capital(), "An iron mine");
@@ -757,14 +752,14 @@ mod tests {
         day.add_resource(id, Resource::Forest, 2_000).unwrap();
         day.add_resource(id, Resource::Stone, 2_000).unwrap();
         day.build_gatherer_claiming(GathererKind::IronMine, 0.0, 0.0, 1).unwrap();
-        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Aldoria builds an iron mine in region 1 for 10,000 coins, 1,000 wood and 1,000 stone");
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Aldoria builds an iron mine in region 1 for 5,000 coins, 500 wood and 500 stone");
         assert_eq!(day.gatherer_region_problem(1, GathererKind::IronMine).unwrap(), "There is already an iron mine in this region.");
         assert_eq!(day.gatherer_region_problem(1, GathererKind::OilWell), None, "another resource is another matter");
         assert_eq!(day.delete_problem(id).unwrap(), "Aldoria owns 1 iron mine and 1 region, so it can't be deleted.");
         assert!(serde_json::to_string(day.newsreel.last().unwrap()).unwrap().contains(r#""kind":"iron_mine""#));
         // Short of coin or of materials it says what an iron mine takes.
         let poor = day_with_money(500);
-        assert_eq!(poor.gatherer_problem(GathererKind::OilWell).unwrap(), "Not enough coin: an oil well costs 10,000 coins, and Aldoria has 500.");
+        assert_eq!(poor.gatherer_problem(GathererKind::OilWell).unwrap(), "Not enough coin: an oil well costs 5,000 coins, and Aldoria has 500.");
     }
 
     #[test]

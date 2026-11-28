@@ -137,7 +137,8 @@ impl BarracksKind {
     pub fn training_coins_each(self) -> i64 {
         match self {
             Self::Stable => STABLE_TRAINING_COINS,
-            _ => TRAINING_COINS,
+            Self::ArcheryRange => ARCHERY_TRAINING_COINS,
+            Self::Barracks => TRAINING_COINS,
         }
     }
 
@@ -178,16 +179,18 @@ impl BarracksKind {
 pub const COST: i64 = 5_000;
 pub const MATERIALS: [(Resource, u64); 3] = [(Resource::Stone, 500), (Resource::Forest, 500), (Resource::Iron, 200)];
 
-/// What an archery range costs to build in coins, and what it takes besides coins: it needs a lot of timber and some stone, and no
+/// What an archery range costs to build in coins, and what it takes besides coins: it is mostly open ground, so it takes less than a barracks, timber and a little stone, and no
 /// iron, so a country with no iron can still have archers.
-pub const ARCHERY_COST: i64 = 5_000;
-pub const ARCHERY_MATERIALS: [(Resource, u64); 2] = [(Resource::Forest, 800), (Resource::Stone, 200)];
+pub const ARCHERY_COST: i64 = 3_000;
+pub const ARCHERY_MATERIALS: [(Resource, u64); 2] = [(Resource::Forest, 500), (Resource::Stone, 100)];
 
 /// What training one member costs, in coins and in iron: twice what raising a militia member costs in coins, and an iron weapon
-/// and armor besides. An archer costs the same coins, and two wood for a bow and arrows instead of the iron.
+/// and armor besides. An archer costs half the coins, and two wood for a bow and arrows instead of the iron.
 pub const TRAINING_COINS: i64 = 20;
 pub const TRAINING_IRON: u64 = 1;
 pub const TRAINING_WOOD: u64 = 2;
+/// What training one member as an archer costs in coins: half what a soldier does.
+pub const ARCHERY_TRAINING_COINS: i64 = 10;
 
 /// What a stable costs to build in coins, and what it takes besides coins: the most of the training buildings, for the paddocks and
 /// the stalls and the smithy.
@@ -677,8 +680,8 @@ mod tests {
     }
 
     #[test]
-    fn an_archery_range_costs_5000_coins_800_wood_and_200_stone_and_no_iron() {
-        assert_eq!((ARCHERY_COST, ARCHERY_MATERIALS), (5_000, [(Resource::Forest, 800), (Resource::Stone, 200)]));
+    fn an_archery_range_costs_3000_coins_500_wood_and_100_stone_and_no_iron() {
+        assert_eq!((ARCHERY_COST, ARCHERY_MATERIALS), (3_000, [(Resource::Forest, 500), (Resource::Stone, 100)]));
         let mut day = day();
         let aldoria = day.countries[0].id;
         let (coins, stock) = (day.country(aldoria).unwrap().money, day.country(aldoria).unwrap().stock);
@@ -687,15 +690,15 @@ mod tests {
         let range = day.barracks[0];
         assert_eq!((range.kind, range.country, range.region, range.ready_on), (BarracksKind::ArcheryRange, aldoria, HERE, None));
         let country = day.country(aldoria).unwrap();
-        assert_eq!(country.money, coins - 5_000);
-        assert_eq!((country.stock.wood, country.stock.stone, country.stock.iron), (stock.wood - 800, stock.stone - 200, stock.iron), "no iron is taken");
-        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Aldoria builds an archery range in region 5 for 5,000 coins, 800 wood and 200 stone");
+        assert_eq!(country.money, coins - 3_000);
+        assert_eq!((country.stock.wood, country.stock.stone, country.stock.iron), (stock.wood - 500, stock.stone - 100, stock.iron), "no iron is taken");
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Aldoria builds an archery range in region 5 for 3,000 coins, 500 wood and 100 stone");
 
         // A country with too little wood can't build one, and says so.
         let mut poor = self::day();
         let aldoria = poor.countries[0].id;
         let wood = poor.country(aldoria).unwrap().stock.wood;
-        poor.add_resource(aldoria, Resource::Forest, -(wood as i64 - 799)).unwrap();
+        poor.add_resource(aldoria, Resource::Forest, -(wood as i64 - 499)).unwrap();
         let before = poor.clone();
         assert!(poor.build_barracks(BarracksKind::ArcheryRange, 100.0, 0.0, HERE).unwrap_err().contains("Not enough wood"));
         assert_eq!(poor, before);
@@ -712,7 +715,7 @@ mod tests {
     }
 
     #[test]
-    fn an_archery_range_trains_a_militia_into_archers_for_20_coins_and_2_wood_a_member() {
+    fn an_archery_range_trains_a_militia_into_archers_for_10_coins_and_2_wood_a_member() {
         assert_eq!((BarracksKind::ArcheryRange.training_resource(), BarracksKind::ArcheryRange.training_materials(150)), (Resource::Forest, 300));
         let (mut day, range, unit) = day_with_a_range_and_a_militia(150);
         let aldoria = day.countries[0].id;
@@ -722,13 +725,13 @@ mod tests {
 
         let archers = day.militia(unit).unwrap();
         assert!(archers.trained && archers.archers, "trained, as archers and not soldiers");
-        assert_eq!((archers.kind_label(), archers.people_label(), archers.members, archers.upkeep_per_member(), archers.upkeep()), ("Archers", "Archers", 150, 4, 600));
+        assert_eq!((archers.kind_label(), archers.people_label(), archers.members, archers.upkeep_per_member(), archers.upkeep()), ("Archers", "Archers", 150, 2, 300));
         let country = day.country(aldoria).unwrap();
-        assert_eq!(country.money, coins - 3_000);
+        assert_eq!(country.money, coins - 1_500);
         assert_eq!((country.stock.wood, country.stock.iron), (stock.wood - 300, stock.iron), "wood, and no iron");
         assert_eq!(day.find_barracks(range).unwrap().rest_left(day.date), 2, "it rests like a barracks, a day for every hundred");
         let name = day.militia(unit).unwrap().name.clone();
-        assert_eq!(day.newsreel.last().unwrap().headline(&day), format!("Aldoria trains {name}, 150 members, as archers in region 5 for 3,000 coins and 300 wood"));
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), format!("Aldoria trains {name}, 150 members, as archers in region 5 for 1,500 coins and 300 wood"));
 
         // Without iron it can still train archers, and without wood it can't.
         let (mut no_iron, range, unit) = day_with_a_range_and_a_militia(100);
@@ -844,7 +847,7 @@ mod tests {
         let cavalry = day.militia(unit).unwrap();
         assert_eq!(cavalry.class(), Class::Cavalry);
         assert!(cavalry.trained && cavalry.cavalry && !cavalry.archers);
-        assert_eq!((cavalry.kind_label(), cavalry.people_label(), cavalry.upkeep_per_member(), cavalry.upkeep()), ("Cavalry", "Riders", 6, 900));
+        assert_eq!((cavalry.kind_label(), cavalry.people_label(), cavalry.upkeep_per_member(), cavalry.upkeep()), ("Cavalry", "Riders", 5, 750));
         assert_eq!(day.country(aldoria).unwrap().money, coins - 6_000);
         assert_eq!(day.country(aldoria).unwrap().stock.iron, iron - 300);
         assert_eq!(day.find_barracks(stable).unwrap().rest_left(day.date), 2);

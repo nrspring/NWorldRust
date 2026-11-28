@@ -21,9 +21,15 @@ pub struct Rule {
     apply: fn(&mut DaySave),
 }
 
-/// How much a city that is not under siege grows by in a day, as a percent of its population: somewhere
-/// between these.
-const GROWTH_PERCENT: (f64, f64) = (1.0, 3.0);
+/// A city that is not under siege grows fast while it is small and much more slowly as it fills. The middle of what it can
+/// grow by in a day, as a percent of its population, is [`GROWTH_BASE`] over the population to the power of
+/// [`GROWTH_FALLOFF`]: about 3% at 100 people, 0.5% at 1,000, 0.08% at 10,000. In people, that is about 3 a day at 100, 5 at
+/// 1,000, 8 at 10,000 and 12 near 100,000, which takes a city from 100 to 10,000 in seven or eight years and to 100,000 in
+/// about fifty.
+const GROWTH_BASE: f64 = 125.0;
+const GROWTH_FALLOFF: f64 = 0.8;
+/// How much of that middle a city grows by on a day: somewhere between these.
+const GROWTH_SPREAD: (f64, f64) = (0.5, 1.5);
 /// How much a city under siege shrinks by in a day, as a percent of its population: somewhere between these.
 pub const SIEGE_LOSS_PERCENT: (f64, f64) = (5.0, 10.0);
 
@@ -31,14 +37,14 @@ pub const SIEGE_LOSS_PERCENT: (f64, f64) = (5.0, 10.0);
 pub const DAY_RULES: &[Rule] = &[
     Rule { description: "Each country earns 1 coin for each person living in its cities.", apply: income },
     Rule {
-        description: "A city that is not under siege grows by 1 to 3 percent, and one under siege shrinks by 5 to 10 percent, each by a random amount. No city has fewer than 100 people or more than 100,000.",
+        description: "A city that is not under siege grows, fast while it is small and more slowly as it fills (about 3 percent a day at 100 people, 0.5 at 1,000, 0.08 at 10,000), and one under siege shrinks by 5 to 10 percent, each by a random amount. No city has fewer than 100 people or more than 100,000.",
         apply: population,
     },
     Rule {
         description: "A path has a 2% chance of failing, a road 0.1% and a bridge 0.05%. What fails is ruined and is listed in the alerts until it is built again.",
         apply: failures,
     },
-    Rule { description: "Each woodcutter, sawmill, stonecutter or quarry that has a path, road or bridge route to a city of its country provides its wood or stone to the country each day: 100 from a woodcutter or stonecutter, and 1,000 from a sawmill or quarry.", apply: gather },
+    Rule { description: "Each woodcutter, sawmill, stonecutter or quarry that has a path, road or bridge route to a city of its country provides its wood or stone to the country each day: 100 from a woodcutter or stonecutter, and 1,000 from a sawmill or quarry. Mines, pits and wells provide theirs the same way: 100 iron, and 50 copper, sulphur or oil.", apply: gather },
     Rule { description: "Each militia gets all of its movement points back: 200 a day. A garrison gets none.", apply: militia_rest },
     Rule {
         description: "A militia under siege loses 5 to 10 percent of its members, each by a random amount, rounded up so that it loses at least one, and is never left with fewer than 1.",
@@ -187,7 +193,7 @@ fn fail_things(day: &mut DaySave, mut unit: impl FnMut() -> f32) {
     }
 }
 
-/// Each city's population changes by a random amount: it grows by 1 to 3 percent, or, if the city is under
+/// Each city's population changes by a random amount: it grows by what [`growth_percent`] allows its size, or, if the city is under
 /// siege, shrinks by 5 to 10 percent, and then stays between the least and the most a city can have. A city
 /// whose population changed is in the newsreel.
 fn population(day: &mut DaySave) {
@@ -206,6 +212,12 @@ fn change_populations(day: &mut DaySave, mut unit: impl FnMut() -> f32) {
     }
 }
 
+/// The least and the most a city of `population` people that is not under siege grows by in a day, as percents of it.
+fn growth_percent(population: u32) -> (f64, f64) {
+    let middle = GROWTH_BASE / f64::from(population.max(MIN_POPULATION)).powf(GROWTH_FALLOFF);
+    (middle * GROWTH_SPREAD.0, middle * GROWTH_SPREAD.1)
+}
+
 /// What a city of `population` people has the next day: it changes by a percent that is `unit` (0 up to 1) of the
 /// way through the range for its situation, and the result is kept between the least and the most a city can
 /// have. A city under siege loses people, and any other gains them.
@@ -214,7 +226,8 @@ fn next_population(population: u32, under_siege: bool, unit: f32) -> u32 {
     let factor = if under_siege {
         1.0 - (SIEGE_LOSS_PERCENT.0 + (SIEGE_LOSS_PERCENT.1 - SIEGE_LOSS_PERCENT.0) * unit) / 100.0
     } else {
-        1.0 + (GROWTH_PERCENT.0 + (GROWTH_PERCENT.1 - GROWTH_PERCENT.0) * unit) / 100.0
+        let (least, most) = growth_percent(population);
+        1.0 + (least + (most - least) * unit) / 100.0
     };
     let changed = (f64::from(population) * factor).round();
     (changed as u32).clamp(MIN_POPULATION, MAX_POPULATION)
@@ -230,14 +243,40 @@ mod tests {
     use crate::path::{Kind, PathSegment};
 
     #[test]
-    fn a_city_that_is_free_grows_by_one_to_three_percent() {
-        assert_eq!(next_population(1_000, false, 0.0), 1_010, "the least");
-        assert_eq!(next_population(1_000, false, 0.5), 1_020, "in the middle");
-        assert_eq!(next_population(1_000, false, 1.0), 1_030, "the most");
+    fn a_city_that_is_free_grows_by_half_to_one_and_a_half_times_the_rate_for_its_size() {
+        // At 10,000 people the middle is about 8 a day.
+        assert_eq!(next_population(10_000, false, 0.0), 10_004, "the least");
+        assert_eq!(next_population(10_000, false, 0.5), 10_008, "in the middle");
+        assert_eq!(next_population(10_000, false, 1.0), 10_012, "the most");
+        assert_eq!(next_population(100, false, 0.5), 103, "about 3% at the smallest");
+        assert_eq!(next_population(1_000, false, 0.5), 1_005, "0.5% at 1,000");
         for n in 0..1_000 {
-            let grown = next_population(5_000, false, n as f32 / 1_000.0);
-            assert!((5_050..=5_150).contains(&grown), "{grown}");
+            let grown = next_population(10_000, false, n as f32 / 1_000.0);
+            assert!((10_004..=10_012).contains(&grown), "{grown}");
         }
+    }
+
+    #[test]
+    fn growth_slows_as_the_city_fills_taking_seven_or_eight_years_to_10000_and_about_fifty_to_100000() {
+        let sizes = [100, 1_000, 10_000, 90_000];
+        let rates: Vec<f64> = sizes.iter().map(|&p| growth_percent(p).1).collect();
+        assert!(rates.windows(2).all(|w| w[1] < w[0]), "the rate falls: {rates:?}");
+        let gains: Vec<u32> = sizes.iter().map(|&p| next_population(p, false, 0.5) - p).collect();
+        assert!(gains.windows(2).all(|w| w[1] > w[0]), "and a bigger city still gains more people: {gains:?}");
+
+        // How many days a city left alone from 100, growing by the middle amount, takes to reach `target`.
+        let days_to = |target: u32| {
+            let (mut people, mut days) = (100, 0);
+            while people < target {
+                people = next_population(people, false, 0.5);
+                days += 1;
+            }
+            days as f32 / crate::calendar::DAYS_PER_YEAR as f32
+        };
+        let (thousand, ten_thousand, most) = (days_to(1_000), days_to(10_000), days_to(100_000));
+        assert!((0.8..=1.3).contains(&thousand), "1,000 in about a year: {thousand}");
+        assert!((7.0..=8.0).contains(&ten_thousand), "10,000 in seven or eight years: {ten_thousand}");
+        assert!((47.0..=53.0).contains(&most), "100,000 in about fifty: {most}");
     }
 
     #[test]
@@ -258,7 +297,7 @@ mod tests {
         assert_eq!(next_population(105, true, 1.0), 100, "it can't fall below it");
         // As big as it can be, it stays there.
         assert_eq!(next_population(100_000, false, 0.7), 100_000);
-        assert_eq!(next_population(99_000, false, 1.0), 100_000, "it can't pass it");
+        assert_eq!(next_population(99_990, false, 1.0), 100_000, "it can't pass it");
         // A city that somehow has more or fewer than the limits is brought back to them.
         assert_eq!(next_population(250_000, false, 0.5), 100_000);
         assert_eq!(next_population(30, false, 0.5), 100);
@@ -269,8 +308,8 @@ mod tests {
 
     #[test]
     fn a_random_number_outside_the_range_is_taken_as_its_nearest_end() {
-        assert_eq!(next_population(1_000, false, 7.0), 1_030);
-        assert_eq!(next_population(1_000, false, -3.0), 1_010);
+        assert_eq!(next_population(10_000, false, 7.0), 10_012);
+        assert_eq!(next_population(10_000, false, -3.0), 10_004);
     }
 
     #[test]
@@ -286,7 +325,7 @@ mod tests {
         // The numbers are used one for each city, in order: 0 for the first, 1 for the second, 0.5 for the third.
         let mut numbers = [0.0, 1.0, 0.5].into_iter();
         change_populations(&mut day, || numbers.next().unwrap());
-        assert_eq!(day.cities.iter().map(|c| c.population).collect::<Vec<_>>(), [1_010, 900, 1_020]);
+        assert_eq!(day.cities.iter().map(|c| c.population).collect::<Vec<_>>(), [1_002, 900, 1_005]);
     }
 
     /// A day with a path, a road and a bridge, and a country with the money for them.
@@ -406,7 +445,7 @@ mod tests {
             day.cities[1].population = 10_000;
             day.set_city_under_siege(day.cities[1].id, true).unwrap();
             population(&mut day);
-            assert!((10_100..=10_300).contains(&day.cities[0].population), "{}", day.cities[0].population);
+            assert!((10_004..=10_012).contains(&day.cities[0].population), "{}", day.cities[0].population);
             assert!((9_000..=9_500).contains(&day.cities[1].population), "{}", day.cities[1].population);
         }
     }
@@ -421,7 +460,7 @@ mod tests {
         day.cities[0].population = 1_000;
         run(&mut day);
         assert_eq!(day.country(id).unwrap().money, 1_000);
-        assert!((1_010..=1_030).contains(&day.cities[0].population));
+        assert!((1_002..=1_007).contains(&day.cities[0].population));
     }
 
     fn day() -> DaySave {
@@ -497,7 +536,7 @@ mod tests {
         assert_eq!(
             day.newsreel,
             [
-                News::about(ids[0], Event::PopulationChanged { from: 1_000, to: 1_010, under_siege: false }),
+                News::about(ids[0], Event::PopulationChanged { from: 1_000, to: 1_002, under_siege: false }),
                 News::about(ids[1], Event::PopulationChanged { from: 1_000, to: 950, under_siege: true }),
             ],
             "the city that did not change is not in it"

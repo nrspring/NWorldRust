@@ -27,12 +27,13 @@ pub const MAX_NAME_CHARS: usize = 64;
 /// What each member costs to raise, in coins.
 pub const RAISING_COST: i64 = 10;
 /// What each member costs to keep each day, in coins, and what each soldier (a member who has been trained at a barracks, see
-/// [`crate::barracks`]) costs: three times as much, and an archer (trained at an archery range) four times.
+/// [`crate::barracks`]) costs: three times as much, and an archer (trained at an archery range) twice. A day's upkeep is about a
+/// tenth of what it cost in coins to raise and train the member.
 pub const DAILY_UPKEEP: i64 = 1;
 pub const SOLDIER_UPKEEP: i64 = 3;
-pub const ARCHER_UPKEEP: i64 = 4;
+pub const ARCHER_UPKEEP: i64 = 2;
 /// What each member of cavalry (trained at a stable) costs to keep each day: they and their horses eat.
-pub const CAVALRY_UPKEEP: i64 = 6;
+pub const CAVALRY_UPKEEP: i64 = 5;
 /// How many times the movement points of a militia cavalry get each day.
 pub const CAVALRY_MOVE_FACTOR: u32 = 2;
 

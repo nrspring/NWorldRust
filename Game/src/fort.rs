@@ -42,16 +42,16 @@ pub fn clean_name(typed: &str) -> Result<String, String> {
 }
 
 /// What a small fort costs to build in coins, and what upgrading to a medium one and then to a large one costs.
-pub const COST: i64 = 5_000;
-pub const MEDIUM_COST: i64 = 10_000;
-pub const LARGE_COST: i64 = 20_000;
+pub const COST: i64 = 2_000;
+pub const MEDIUM_COST: i64 = 5_000;
+pub const LARGE_COST: i64 = 10_000;
 
 /// What a small fort takes to build besides coins.
-pub const MATERIALS: [(Resource, u64); 2] = [(Resource::Stone, 500), (Resource::Forest, 500)];
+pub const MATERIALS: [(Resource, u64); 2] = [(Resource::Stone, 300), (Resource::Forest, 200)];
 /// What upgrading a small fort to a medium one takes.
-pub const MEDIUM_MATERIALS: [(Resource, u64); 2] = [(Resource::Stone, 1_000), (Resource::Forest, 750)];
+pub const MEDIUM_MATERIALS: [(Resource, u64); 2] = [(Resource::Stone, 1_000), (Resource::Forest, 500)];
 /// What upgrading a medium fort to a large one takes.
-pub const LARGE_MATERIALS: [(Resource, u64); 2] = [(Resource::Stone, 2_000), (Resource::Forest, 1_000)];
+pub const LARGE_MATERIALS: [(Resource, u64); 2] = [(Resource::Stone, 2_000), (Resource::Forest, 800)];
 
 /// How big a fort is.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -512,9 +512,9 @@ mod tests {
         let fort = day.forts[0].clone();
         assert_eq!((fort.size, fort.country, fort.x, fort.z, fort.region), (FortSize::Small, aldoria, 10.0, 20.0, Some(0x4005)));
         let country = day.country(aldoria).unwrap();
-        assert_eq!(country.money, 45_000);
-        assert_eq!((country.stock.stone, country.stock.wood, country.stock.iron), (4_500, 4_500, 5_000));
-        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Aldoria builds a small fort in region 5 for 5,000 coins, 500 stone and 500 wood");
+        assert_eq!(country.money, 48_000);
+        assert_eq!((country.stock.stone, country.stock.wood, country.stock.iron), (4_700, 4_800, 5_000));
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Aldoria builds a small fort in region 5 for 2,000 coins, 300 stone and 200 wood");
     }
 
     #[test]
@@ -526,12 +526,12 @@ mod tests {
 
         day.upgrade_fort(built.id).unwrap();
         assert_eq!(day.forts[0], Fort { size: FortSize::Medium, ..built.clone() });
-        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Aldoria upgrades its small fort in region 5 to a medium fort for 10,000 coins, 1,000 stone and 750 wood");
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Aldoria upgrades its small fort in region 5 to a medium fort for 5,000 coins, 1,000 stone and 500 wood");
         day.upgrade_fort(built.id).unwrap();
         assert_eq!(day.forts[0], Fort { size: FortSize::Large, ..built.clone() });
         let country = day.country(aldoria).unwrap();
-        assert_eq!(country.money, 50_000 - 5_000 - 10_000 - 20_000);
-        assert_eq!((country.stock.stone, country.stock.wood), (5_000 - 500 - 1_000 - 2_000, 5_000 - 500 - 750 - 1_000));
+        assert_eq!(country.money, 50_000 - 2_000 - 5_000 - 10_000);
+        assert_eq!((country.stock.stone, country.stock.wood), (5_000 - 300 - 1_000 - 2_000, 5_000 - 200 - 500 - 800));
 
         assert!(day.fort_upgrade_problem(built.id).unwrap().contains("can't be upgraded any more"));
         let before = day.clone();
@@ -541,13 +541,13 @@ mod tests {
 
     #[test]
     fn building_and_upgrading_need_the_coin_the_stone_and_the_wood_and_say_which_is_short() {
-        for (resource, name) in [(Resource::Stone, "stone"), (Resource::Forest, "wood")] {
+        for (resource, name, needed) in [(Resource::Stone, "stone", 300), (Resource::Forest, "wood", 200)] {
             let mut day = day();
             let aldoria = day.countries[0].id;
-            day.add_resource(aldoria, resource, -4_501).unwrap(); // 499 left.
+            day.add_resource(aldoria, resource, -(5_000 - needed + 1)).unwrap(); // One short.
             let before = day.clone();
             let err = day.build_fort(0.0, 0.0, Some(0x4005)).unwrap_err();
-            assert!(err.contains(&format!("Not enough {name}")) && err.contains("has 499"), "{err}");
+            assert!(err.contains(&format!("Not enough {name}")) && err.contains(&format!("has {}", needed - 1)), "{err}");
             assert_eq!(day, before);
             day.add_resource(aldoria, resource, 1).unwrap();
             day.build_fort(0.0, 0.0, Some(0x4005)).unwrap();
@@ -559,10 +559,10 @@ mod tests {
     fn a_fort_cannot_be_built_a_coin_short() {
         let mut day = day();
         let aldoria = day.countries[0].id;
-        day.add_money(aldoria, 4_999 - 50_000).unwrap();
+        day.add_money(aldoria, 1_999 - 50_000).unwrap();
         let before = day.clone();
         let err = day.build_fort(0.0, 0.0, Some(0x4005)).unwrap_err();
-        assert!(err.contains("Not enough coin") && err.contains("a small fort costs 5,000") && err.contains("4,999"), "{err}");
+        assert!(err.contains("Not enough coin") && err.contains("a small fort costs 2,000") && err.contains("1,999"), "{err}");
         assert_eq!(day, before);
     }
 
