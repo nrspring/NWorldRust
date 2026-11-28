@@ -81,6 +81,8 @@ struct TerrainUniforms {
     region_glow_on: f32,
     /// 1 to show everything but the regions in the `region_glow` texture in shades of grey, 0 for color.
     greyscale: f32,
+    /// 1 to draw only the ground of the region in the `region_only` texture, 0 for all of it.
+    only_on: f32,
 }
 
 fn terrain_uniform_layout() -> UniformBlockLayout {
@@ -104,6 +106,7 @@ fn terrain_uniform_layout() -> UniformBlockLayout {
             U::new("region_highlight", Float2),
             U::new("region_glow_on", Float1),
             U::new("greyscale", Float1),
+            U::new("only_on", Float1),
         ],
     }
 }
@@ -136,6 +139,8 @@ pub struct TerrainRenderer {
     no_tints: Texture2D,
     /// The regions to make glow round their borders, which is none until [`Self::set_region_glow`].
     region_glow: Option<Texture2D>,
+    /// The one region to draw, while only one is drawn.
+    region_only: Option<Texture2D>,
     greyscale: bool,
     tints_visible: bool,
 }
@@ -151,7 +156,7 @@ impl TerrainRenderer {
                 },
                 ShaderMeta {
                     uniforms: terrain_uniform_layout(),
-                    images: vec!["surface".to_owned(), "noise".to_owned(), "resources".to_owned(), "resources2".to_owned(), "regions".to_owned(), "region_tints".to_owned(), "region_glow".to_owned()],
+                    images: vec!["surface".to_owned(), "noise".to_owned(), "resources".to_owned(), "resources2".to_owned(), "regions".to_owned(), "region_tints".to_owned(), "region_glow".to_owned(), "region_only".to_owned()],
                 },
             )
             .expect("terrain shader failed to compile");
@@ -176,6 +181,7 @@ impl TerrainRenderer {
             no_tints: empty(),
             region_tints: empty(),
             region_glow: None,
+            region_only: None,
             greyscale: false,
             tints_visible: true,
         }
@@ -191,6 +197,17 @@ impl TerrainRenderer {
     /// color, pulsing slowly, or stops any glowing with `None`.
     pub fn set_region_glow(&mut self, texture: Option<Texture2D>) {
         self.region_glow = texture;
+    }
+
+    /// Draws only the ground of the region that has a color in `texture` (made by [`region_tints_texture`]), and nothing of the
+    /// rest, or all of it again with `None`.
+    pub fn set_only_region(&mut self, texture: Option<Texture2D>) {
+        self.region_only = texture;
+    }
+
+    /// The region that is the only one drawn, as a texture, while only one is.
+    pub(crate) fn only_texture(&self) -> Option<&Texture2D> {
+        self.region_only.as_ref()
     }
 
     /// Shows everything but the glowing regions (see [`Self::set_region_glow`]) in shades of grey, or in color again.
@@ -245,6 +262,7 @@ impl TerrainRenderer {
             region_highlight: region_highlight.map_or(vec2(-1.0, -1.0), |id| vec2((id & 0xFF) as f32, (id >> 8) as f32) / 255.0),
             region_glow_on: if self.region_glow.is_some() { 1.0 } else { 0.0 },
             greyscale: if self.greyscale { 1.0 } else { 0.0 },
+            only_on: if self.region_only.is_some() { 1.0 } else { 0.0 },
         };
 
         let (width, height) = miniquad::window::screen_size();
@@ -260,6 +278,7 @@ impl TerrainRenderer {
             regions.raw_miniquad_id(),
             if self.tints_visible { &self.region_tints } else { &self.no_tints }.raw_miniquad_id(),
             self.region_glow.as_ref().unwrap_or(&self.no_tints).raw_miniquad_id(),
+            self.region_only.as_ref().unwrap_or(&self.no_tints).raw_miniquad_id(),
         ];
         for block in blocks {
             ctx.apply_bindings(&miniquad::Bindings {
@@ -713,6 +732,9 @@ uniform vec2 region_highlight;
 uniform float region_glow_on;
 // 1 shows what isn't in a region with a color in `region_glow` in shades of grey.
 uniform float greyscale;
+// While `only_on` is 1, only the ground where `region_only` has a color is drawn.
+uniform sampler2D region_only;
+uniform float only_on;
 const vec3 BRIGHTNESS = vec3(0.299, 0.587, 0.114);
 
 "#,
@@ -884,6 +906,9 @@ vec3 topo_color(float land, float shore, float dist) {
 }
 
 void main() {
+    if (only_on > 0.5 && texture2D(region_only, v_world.xz * surface_scale + surface_offset).a < 0.5) {
+        discard;
+    }
     float dist = length(v_world - cam_pos);
     vec3 sun = normalize(sun_dir);
 

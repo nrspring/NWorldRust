@@ -293,6 +293,14 @@ A militia has **200 movement points a day** (`DAILY_POINTS` in `movement.rs`), w
 
 The reach is found by `movement::reach` (Dijkstra's way over the map's cells, with the paths, roads and bridges laid down along the lines they are drawn on, so it follows the way round a lake that a path takes), made into the tint by `movement_mesh.rs` and drawn by `movement_view.rs`. The walk (`walk.rs`) is only for showing: the day has the militia at its new place from the moment it is sent, so a game saved or closed in the middle of a walk has it there. It goes at about 70 meters a second, though never less than a little over half a second nor more than 5 seconds however far, eases in and out, and the band steps along as it goes (the way is smoothed, so it doesn't follow the cells' steps); clicking or hovering over it finds it where it is shown. Militia getting in each other's way comes later.
 
+## Battle map
+
+When **militia or ships of two or more countries stand in the same region** (those in forts count), a panel at the top left, under the units list, lists the region: **"Face to face: open battle map"**, with the region and the countries. Click a row to open that region's battle map. People and buildings are shown on it, but people alone, or a city or fort with no army of its country there, make no battle.
+
+The battle map shows **only that region**, with its ground, water, trees and rocks, cities, buildings, forts, paths, roads, bridges and units, against a dark background. A list at the right says what each country has there, and the unit under the mouse says who it is. The camera works as on the main map (W A S D, Q / E, wheel, right-drag, N), kept to the region. **Back to the map**, or Esc, closes it.
+
+It stands **outside the days of the game**: it is a look at the day as it was when it was opened, nothing on it changes the game, and the day can't be ended from it. It is where turn-based battles are to be fought; there are none yet. The code is in `battle.rs`, and `MapView::set_only_region` does the drawing of one region.
+
 ## Pieces on the map
 
 The gatherers, shipyards, barracks, militia and ships are drawn as **painted miniatures**: each is a small model on a base, lit by the same sun and sky as the terrain and faded by the same haze, so that it has light and shade, and made to be told apart at a glance from the side and from above. What each looks like is in `miniatures.rs`, built with `model.rs` (the shapes: boxes, columns, cones, rods, balls, domes, roofs and bent sheets for flags and sails, and the shader that lights them). `pieces.rs` stands them on the map and sizes them, and `gatherer_view.rs`, `shipyard_view.rs`, `barracks_view.rs`, `militia_view.rs` and `ship_view.rs` draw each kind.

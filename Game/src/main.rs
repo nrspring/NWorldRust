@@ -8,6 +8,7 @@ mod idle_units;
 mod upkeep;
 mod upkeep_popup;
 mod autosave;
+mod battle;
 mod bridge;
 mod bridge_tool;
 mod claim_prompt;
@@ -115,6 +116,7 @@ use idle_units::IdleUnitsUi;
 use autosave::Autosave;
 use camera::GameCamera;
 use city_popup::CityPopup;
+use battle::{BattleMap, BattlePanel};
 use city_view::CityRenderer;
 use day::DaySave;
 use country_dropdown::{CountryDropdown, Pick};
@@ -303,6 +305,9 @@ async fn main() {
     // The popup for what the game is asking for, while it is.
     let mut asking: Option<(Asking, Popup)> = None;
     let mut cities = CityRenderer::new();
+    // The battle map of a contested region, while it is up, and the panel that lists the regions there are to open.
+    let mut battle_map: Option<BattleMap> = None;
+    let mut battle_panel = BattlePanel::default();
     let mut clicks = ClickTracker::default();
     // The popup for the name of the city being founded, and where it is going.
     let mut naming_city: Option<(Vec2, Popup)> = None;
@@ -396,6 +401,21 @@ async fn main() {
     loop {
         if is_quit_requested() {
             break;
+        }
+        // A battle map takes the whole window and stands outside the days of the game: nothing else happens while it is up.
+        if let Some(battle) = battle_map.as_mut() {
+            let dt = get_frame_time();
+            time += dt;
+            if !battle.frame(&style, &world, &region_map, &mut view, dt, time) {
+                if let Some(battle) = battle_map.take() {
+                    battle.close(&world, &mut view);
+                }
+                camera.skip_frame();
+            }
+            // A change made just before it was opened is still saved in its turn.
+            autosave.update(&saves, &day, get_time());
+            next_frame().await;
+            continue;
         }
         if is_key_pressed(KeyCode::Escape) {
             // Esc first backs out of the countries menu, or closes the options, or gives up on naming a
@@ -515,7 +535,7 @@ async fn main() {
         // The mouse is over the interface, and so not for the map, when it is on the header or the
         // options (which has the footer).
         let mouse = Vec2::from(mouse_position());
-        let over_interface = hud::header_rect().contains(mouse) || options_ui.has_mouse(mouse) || overlays_ui.has_mouse(mouse) || toolbar.has_mouse(mouse) || alerts_ui.has_mouse(mouse) || idle_units_ui.has_mouse(mouse) || country_dropdown.has_mouse(mouse) || people_dropdown.has_mouse(mouse) || newsreel_panel.has_mouse(mouse) || path_tool.has_mouse(mouse) || road_tool.has_mouse(mouse) || bridge_tool.has_mouse(mouse) || destroy_tool.has_mouse(mouse) || gatherer_tools.iter().any(|tool| tool.has_mouse(mouse)) || shipyard_tools.iter().any(|tool| tool.has_mouse(mouse)) || barracks_tools.iter().any(|tool| tool.has_mouse(mouse)) || fort_tool.has_mouse(mouse) || ((selected_militia.is_some() || selected_ship.is_some() || selected_person.is_some()) && movement_view::panel_rect().contains(mouse));
+        let over_interface = hud::header_rect().contains(mouse) || options_ui.has_mouse(mouse) || overlays_ui.has_mouse(mouse) || toolbar.has_mouse(mouse) || alerts_ui.has_mouse(mouse) || idle_units_ui.has_mouse(mouse) || battle_panel.has_mouse(mouse) || country_dropdown.has_mouse(mouse) || people_dropdown.has_mouse(mouse) || newsreel_panel.has_mouse(mouse) || path_tool.has_mouse(mouse) || road_tool.has_mouse(mouse) || bridge_tool.has_mouse(mouse) || destroy_tool.has_mouse(mouse) || gatherer_tools.iter().any(|tool| tool.has_mouse(mouse)) || shipyard_tools.iter().any(|tool| tool.has_mouse(mouse)) || barracks_tools.iter().any(|tool| tool.has_mouse(mouse)) || fort_tool.has_mouse(mouse) || ((selected_militia.is_some() || selected_ship.is_some() || selected_person.is_some()) && movement_view::panel_rect().contains(mouse));
         if modal {
             camera.skip_frame();
         } else {
@@ -1147,6 +1167,22 @@ async fn main() {
                         }
                     }
                 }
+            }
+            // Where units of two or more countries stand face to face, under the units list, each to be opened as a battle map.
+            let contests = battle::contests(&world, &day);
+            if let Some(region) = battle_panel.show(&style, &day, &contests, idle_units_ui.bottom() + 8.0, country_dropdown.has_mouse(mouse) || people_dropdown.has_mouse(mouse)) {
+                options_ui.close();
+                overlays_ui.close();
+                toolbar.close();
+                move_error = None;
+                placing_person = None;
+                selected_militia = None;
+                selected_ship = None;
+                selected_person = None;
+                view.set_glowing_regions(&world, &[]);
+                glowing.clear();
+                label_hovered = None;
+                battle_map = BattleMap::open(&world, &mut view, &day, region);
             }
             // The person to start putting on the map, if the player asked to, by an alert or the drop-down of people.
             let mut start_placing = None;

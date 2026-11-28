@@ -195,6 +195,7 @@ struct PropUniforms {
     greyscale: f32,
     surface_scale: Vec2,
     surface_offset: Vec2,
+    only_on: f32,
 }
 
 struct GpuMesh {
@@ -236,6 +237,8 @@ pub struct PropRenderer {
     in_range: Vec<(f32, (i32, i32))>,
     /// While greying, the texture of the regions that keep their color, and where the world is in it (see [`Self::set_greyscale`]).
     grey: Option<(Texture2D, Vec2, Vec2)>,
+    /// While only one region is drawn, the texture with that region in it, and where the world is in it.
+    only: Option<(Texture2D, Vec2, Vec2)>,
     /// A texture with no region in it, which is bound while everything is in color.
     no_regions: Texture2D,
 }
@@ -248,13 +251,19 @@ impl PropRenderer {
         self.grey = grey;
     }
 
+    /// Draws only the props that stand in the region with a color in the texture, which is as for
+    /// [`set_greyscale`](Self::set_greyscale), or all of them with `None`.
+    pub(crate) fn set_only(&mut self, only: Option<(Texture2D, Vec2, Vec2)>) {
+        self.only = only;
+    }
+
     pub fn new(kind: PropKind) -> Self {
         assert_eq!(kind.shapes.len(), kind.far_shapes.len(), "every shape needs a far version");
         let ctx = unsafe { get_internal_gl() }.quad_context;
         let shader = ctx
             .new_shader(
                 miniquad::ShaderSource::Glsl { vertex: PROP_VERTEX, fragment: PROP_FRAGMENT },
-                ShaderMeta { uniforms: uniform_layout(), images: vec!["region_glow".to_owned()] },
+                ShaderMeta { uniforms: uniform_layout(), images: vec!["region_glow".to_owned(), "region_only".to_owned()] },
             )
             .expect("prop shader failed to compile");
         let pipeline = ctx.new_pipeline(
@@ -284,7 +293,7 @@ impl PropRenderer {
         let (near, far) = (upload(&kind.shapes), upload(&kind.far_shapes));
         let indices = ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&counting));
         let no_regions = Texture2D::from_rgba8(1, 1, &[0, 0, 0, 0]);
-        Self { kind, pipeline, near, far, indices, tiles: HashMap::new(), world_id: None, in_range: Vec::new(), grey: None, no_regions }
+        Self { kind, pipeline, near, far, indices, tiles: HashMap::new(), world_id: None, in_range: Vec::new(), grey: None, only: None, no_regions }
     }
 
     /// Draws the props of `world` around the camera at `cam`, as seen by `camera`: only those in
@@ -328,17 +337,20 @@ impl PropRenderer {
             fade: vec2(self.kind.fade.0, self.kind.fade.1),
             wind: self.kind.wind,
             greyscale: if self.grey.is_some() { 1.0 } else { 0.0 },
-            surface_scale: self.grey.as_ref().map_or(Vec2::ZERO, |g| g.1),
-            surface_offset: self.grey.as_ref().map_or(Vec2::ZERO, |g| g.2),
+            // Both textures have a texel for each heightmap sample, so one mapping does for either.
+            surface_scale: self.grey.as_ref().or(self.only.as_ref()).map_or(Vec2::ZERO, |g| g.1),
+            surface_offset: self.grey.as_ref().or(self.only.as_ref()).map_or(Vec2::ZERO, |g| g.2),
+            only_on: if self.only.is_some() { 1.0 } else { 0.0 },
         };
         let regions = self.grey.as_ref().map_or(&self.no_regions, |g| &g.0).raw_miniquad_id();
+        let only = self.only.as_ref().map_or(&self.no_regions, |g| &g.0).raw_miniquad_id();
         let (width, height) = miniquad::window::screen_size();
         ctx.begin_default_pass(miniquad::PassAction::Nothing);
         ctx.apply_pipeline(&self.pipeline);
         ctx.apply_viewport(0, 0, width as i32, height as i32);
         ctx.apply_scissor_rect(0, 0, width as i32, height as i32);
         for (vertices, count, buffer, instances) in draws {
-            ctx.apply_bindings(&Bindings { vertex_buffers: vec![vertices, buffer], index_buffer: self.indices, images: vec![regions] });
+            ctx.apply_bindings(&Bindings { vertex_buffers: vec![vertices, buffer], index_buffer: self.indices, images: vec![regions, only] });
             ctx.apply_uniforms(UniformsSource::table(&uniforms));
             ctx.draw(0, count, instances as i32);
         }
@@ -476,6 +488,7 @@ fn uniform_layout() -> UniformBlockLayout {
             U::new("greyscale", Float1),
             U::new("surface_scale", Float2),
             U::new("surface_offset", Float2),
+            U::new("only_on", Float1),
         ],
     }
 }
@@ -539,6 +552,8 @@ varying vec2 v_foot;
 
 uniform float greyscale;
 uniform sampler2D region_glow;
+uniform sampler2D region_only;
+uniform float only_on;
 uniform vec2 surface_scale;
 uniform vec2 surface_offset;
 uniform vec3 cam_pos;
@@ -549,6 +564,9 @@ uniform vec3 fog_color;
 uniform vec2 fog_range;
 
 void main() {
+    if (only_on > 0.5 && texture2D(region_only, v_foot * surface_scale + surface_offset).a < 0.5) {
+        discard;
+    }
     vec3 n = normalize(v_normal);
     float diffuse = max(dot(n, normalize(sun_dir)), 0.0);
     vec3 col = v_color * (ambient + sun_color * diffuse);

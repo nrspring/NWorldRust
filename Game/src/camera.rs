@@ -33,6 +33,9 @@ pub struct GameCamera {
     goal: Option<(Vec2, f32)>,
     /// The compass direction and the tilt the camera is turning to, until the player steers it somewhere else.
     facing_goal: Option<(f32, f32)>,
+    /// The part of the map it can look at, as its corner with the least x and z and the one with the most, if it is kept to a
+    /// part.
+    within: Option<(Vec2, Vec2)>,
 }
 
 impl GameCamera {
@@ -52,6 +55,23 @@ impl GameCamera {
             looking: false,
             goal: None,
             facing_goal: None,
+            within: None,
+        }
+    }
+
+    /// A camera over one part of `world`, from `within.0` to `within.1`, which it is kept to: tilted, with north away from the
+    /// player, and far enough off to see the whole part.
+    pub fn over(world: &World, within: (Vec2, Vec2)) -> Self {
+        let focus = (within.0 + within.1) * 0.5;
+        let distance = ((within.1 - within.0).max_element() * 0.7 + 30.0).max(MIN_DISTANCE);
+        Self {
+            focus,
+            focus_height: world.surface_height(focus.x, focus.y),
+            distance,
+            pitch: 0.95,
+            max_distance: distance * 1.8,
+            within: Some(within),
+            ..Self::new(world)
         }
     }
 
@@ -149,7 +169,8 @@ impl GameCamera {
 
         self.distance = self.distance.clamp(MIN_DISTANCE, self.max_distance);
         let half = world.half_extents();
-        self.focus = self.focus.clamp(-half, half);
+        let (least, most) = self.within.unwrap_or((-half, half));
+        self.focus = self.focus.clamp(least, most);
         let ground = world.surface_height(self.focus.x, self.focus.y);
         self.focus_height += (ground - self.focus_height) * (1.0 - (-8.0 * dt).exp());
     }

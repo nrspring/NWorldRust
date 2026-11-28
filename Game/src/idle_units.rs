@@ -70,6 +70,11 @@ impl IdleUnitsUi {
         self.rect.contains(mouse)
     }
 
+    /// How far down the window it reaches, as it was drawn last, for what goes under it.
+    pub fn bottom(&self) -> f32 {
+        self.rect.bottom()
+    }
+
     /// Draws it, and opens or closes it when the player clicks it. Returns the unit the player clicked, if they clicked one. When there
     /// are more units than fit, the mouse wheel over the panel scrolls through them. `covered` says that something is drawn over the
     /// mouse's place, which then isn't for this.
