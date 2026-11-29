@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::calendar::Date;
 use crate::city::{self, City};
 use crate::city_layout;
-use crate::ids::{CityId, CountryId, FortId, MilitiaId, ShipId};
+use crate::ids::{ArmyId, CityId, CountryId, FortId, MilitiaId, ShipId};
 use crate::movement::DAILY_POINTS;
 use crate::text;
 
@@ -108,6 +108,9 @@ pub struct InFort {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Militia {
+    /// The army it marches in, if it is in one (see [`crate::army`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub army: Option<ArmyId>,
     /// Tells it apart from the other militia, and stays with it whatever else changes.
     pub id: MilitiaId,
     /// What it is called, which can be changed. It starts as the name of its city and the day it was raised.

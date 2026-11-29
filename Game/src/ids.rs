@@ -148,6 +148,10 @@ id_type!(
     FortId
 );
 id_type!(
+    /// The id of an army: units that march together.
+    ArmyId
+);
+id_type!(
     /// The id of a ship.
     ShipId
 );

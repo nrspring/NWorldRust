@@ -4,6 +4,7 @@
 
 mod advance_popup;
 mod alerts;
+mod army;
 mod idle_units;
 mod upkeep;
 mod upkeep_popup;
@@ -1008,7 +1009,10 @@ async fn main() {
                             Ok(()) => {
                                 day = updated;
                                 move_error = None;
-                                walks.start(id, &way);
+                                // All that march together walk together.
+                                for unit in day.army_of(id) {
+                                    walks.start(unit.id, &way);
+                                }
                             }
                             Err(message) => move_error = Some(message),
                         }
@@ -1077,6 +1081,7 @@ async fn main() {
         }
         // A bubble over each unit, in its country's color, while the map is seen at an angle.
         unit_bubbles::draw(&world, &day, &walks, &eye, camera.pitch());
+        militia_view::draw_army_labels(&style, &world, &day, &walks, &eye);
         // A flashing red warning over whatever an alert is about, under the interface.
         alerts::draw_marks(&day, &day_failures, &region_map, &world, &eye, time);
         // While "Population" is hovered, a circle over each city for the number of its people.
@@ -1318,7 +1323,7 @@ async fn main() {
             }
             if let Some(militia) = selected_militia.and_then(|id| day.militia(id)) {
                 let id = militia.id;
-                match movement_view::panel(&style, militia.title(), militia.points, militia.daily_points(), move_error.as_deref()) {
+                match movement_view::panel(&style, &day.marching_title(id), day.marching_points(id), day.marching_daily_points(id), move_error.as_deref()) {
                     Some(PanelAction::Details) => militia_popup.open(id),
                     Some(PanelAction::Deselect) => {
                         selected_militia = None;
@@ -1628,7 +1633,7 @@ async fn main() {
             // Only keep the change if it is saved too. A militia that is still marching to where it was moved can't be
             // combined or split until it has got there.
             let mut updated = day.clone();
-            let marching = change.militia().into_iter().find(|id| walks.is_walking(*id));
+            let marching = change.militia().into_iter().flat_map(|id| day.army_of(id).into_iter().map(|m| m.id).collect::<Vec<_>>()).find(|id| walks.is_walking(*id));
             let result = match marching {
                 Some(id) if !matches!(change, militia_popup::Change::Country(..) | militia_popup::Change::Siege(..) | militia_popup::Change::EndMoves(..) | militia_popup::Change::Garrison(..)) => Err(format!("{} is still marching.", day.militia(id).map_or("A militia", |m| m.title()))),
                 _ => change.apply(&mut updated).and_then(|()| autosave.save_now(&saves, &updated)),

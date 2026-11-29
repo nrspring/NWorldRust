@@ -10,6 +10,7 @@
 use macroquad::prelude::*;
 use nworld_map::world::World;
 
+use crate::army;
 use crate::day::DaySave;
 use crate::movement::DAILY_POINTS;
 use crate::pieces::{self, Token};
@@ -70,13 +71,14 @@ fn over(token: &Token) -> Vec3 {
 /// and sail.
 pub fn bubbles(world: &World, day: &DaySave, walks: &Walks, eye: Vec3) -> Vec<Bubble> {
     let country = |id| day.country(id).map_or(NO_COUNTRY, |c| c.color.color());
-    let militias = day.militias.iter().filter(|m| !m.is_inside()).filter_map(|militia| {
+    let militias = day.militias.iter().filter(|m| !m.is_inside() && !army::is_follower(&day.militias, m)).filter_map(|militia| {
         let at = walks.position(militia);
         pieces::within_view(eye, at.x, at.y).then(|| Bubble {
             over: over(&Token::at(world, militia_view::look(militia), at.x, at.y, eye)),
             country: country(militia.country),
-            moves: share(militia.points, militia.daily_points()),
-            under_siege: militia.under_siege,
+            // An army has the one bubble, for how far it can march, and says it is under siege if any of it is.
+            moves: share(day.marching_points(militia.id), day.marching_daily_points(militia.id)),
+            under_siege: day.army_of(militia.id).iter().any(|m| m.under_siege),
         })
     });
     let ships = day.ships.iter().filter_map(|ship| {
@@ -200,7 +202,7 @@ mod tests {
         let at = test_support::inland_spot(&world, 50.0);
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
         let country = CountryId::new();
-        day.militias.push(Militia { id: MilitiaId::new(), name: "Test Militia".to_owned(), country, city: CityId::new(), raised: Date::FIRST, members: 300, x: at.x, z: at.y, points: 0, under_siege: true, trained: false, archers: false, cavalry: false, pay_first: false, garrison: false, in_fort: None, aboard: None });
+        day.militias.push(Militia { id: MilitiaId::new(), name: "Test Militia".to_owned(), country, city: CityId::new(), raised: Date::FIRST, members: 300, x: at.x, z: at.y, points: 0, under_siege: true, trained: false, archers: false, cavalry: false, pay_first: false, garrison: false, in_fort: None, aboard: None, army: None });
         let eye = vec3(at.x + 200.0, world.surface_height(at.x, at.y) + 150.0, at.y);
         let bubbles = bubbles(&world, &day, &Walks::default(), eye);
         assert_eq!(bubbles.len(), 1);

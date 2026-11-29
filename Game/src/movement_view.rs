@@ -56,7 +56,7 @@ impl MovementView {
             *self = Self::default();
             return;
         };
-        self.update_on_land(world, day, paths, roads, (militia.id.into(), vec2(militia.x, militia.z), militia.points));
+        self.update_on_land(world, day, paths, roads, (militia.id.into(), vec2(militia.x, militia.z), day.marching_points(militia.id)));
     }
 
     /// Makes sure the overlay is for the person `selected`, which is nothing at all if it is `None`, or not in `day`, or not on the map. A

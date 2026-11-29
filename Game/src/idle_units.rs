@@ -8,6 +8,7 @@
 use macroquad::prelude::*;
 use nworld_view::style::{self, Style, Weight};
 
+use crate::army;
 use crate::day::DaySave;
 use crate::hud;
 use crate::ids::{MilitiaId, PersonId, ShipId};
@@ -47,7 +48,12 @@ pub fn current(day: &DaySave) -> Vec<Entry> {
     let Some(country) = day.player_country().map(|c| c.id) else {
         return Vec::new();
     };
-    let militia = day.militias.iter().filter(|m| m.country == country && m.points > 0).map(|m| Entry { unit: Unit::Militia(m.id), name: m.title().to_owned(), kind: m.kind_label(), points: m.points });
+    // An army is listed once, with what it can march with.
+    let militia = day.militias.iter().filter(|m| m.country == country && !army::is_follower(&day.militias, m) && day.marching_points(m.id) > 0).map(|m| {
+        let kind = if day.in_army(m.id) { "Army" } else { m.kind_label() };
+        let name = if day.in_army(m.id) { day.marching_title(m.id) } else { m.title().to_owned() };
+        Entry { unit: Unit::Militia(m.id), name, kind, points: day.marching_points(m.id) }
+    });
     let ships = day.ships.iter().filter(|s| s.country == country && s.points > 0).map(|s| Entry { unit: Unit::Ship(s.id), name: s.title().to_owned(), kind: s.kind.label(), points: s.points });
     // The people on the map, who have the movement points the army has.
     let people = day.people.iter().filter(|p| p.country == Some(country) && p.at.is_some() && p.points > 0).map(|p| Entry { unit: Unit::Person(p.id), name: p.name.clone(), kind: "Person", points: p.points });

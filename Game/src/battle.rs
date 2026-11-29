@@ -12,11 +12,13 @@ use nworld_map::world::{World, CELL_SIZE};
 use nworld_view::style::{self, Style, Weight};
 use nworld_view::{mouse_ray, MapView};
 
+use crate::army;
 use crate::camera::GameCamera;
 use crate::city_view::CityRenderer;
 use crate::day::DaySave;
 use crate::format::{capitalized, thousands};
-use crate::ids::CountryId;
+use crate::ids::{CountryId, MilitiaId};
+use crate::militia;
 use crate::path::Kind;
 use crate::path_view::PathRenderer;
 use crate::bridge_view::BridgeRenderer;
@@ -76,7 +78,35 @@ pub fn only_region(world: &World, day: &DaySave, region: u16) -> DaySave {
     shown.bridge_links.retain(|l| l.region == region);
     shown.road_links.retain(|l| l.region == region);
     shown.bridges.retain(|b| b.regions.contains(&Some(region)) || here(b.first.x, b.first.z) || here(b.second.x, b.second.z));
+    break_out(world, &mut shown, region);
     shown
+}
+
+/// How near two militia can stand, in meters, before one is moved so that both can be seen.
+const TOO_CLOSE: f32 = 20.0;
+
+/// Has each unit stand for itself, as it does on a battle map: no army is shown as one, and any militia that stands where
+/// another does, as those of an army do, moves a little way off, to dry ground in the region numbered `region` that no other
+/// militia is on, if there is any. The one that stood for its army on the map keeps the place.
+fn break_out(world: &World, shown: &mut DaySave, region: u16) {
+    // Those that stand for themselves on the map are placed first, and then those that marched behind them.
+    let mut order: Vec<MilitiaId> = shown.militias.iter().filter(|m| !m.is_inside()).map(|m| m.id).collect();
+    order.sort_by_key(|id| shown.militia(*id).is_some_and(|m| army::is_follower(&shown.militias, m)));
+    for militia in &mut shown.militias {
+        militia.army = None;
+    }
+    let mut taken: Vec<Vec2> = Vec::new();
+    for (n, id) in order.into_iter().enumerate() {
+        let Some(militia) = shown.militias.iter_mut().find(|m| m.id == id) else { continue };
+        let mut at = vec2(militia.x, militia.z);
+        if taken.iter().any(|other| other.distance(at) < TOO_CLOSE) {
+            // With no ground to spare, they still stand a little apart.
+            at = militia::split_spot(world, at, &taken, &|p| number_at(world, p.x, p.y).filter(|&r| r == region))
+                .unwrap_or_else(|| at + Vec2::from_angle(n as f32 * 2.4) * 12.0);
+            (militia.x, militia.z) = (at.x, at.y);
+        }
+        taken.push(at);
+    }
 }
 
 /// The corners of the smallest box, along x and z, that holds the region: the one with the least of each, and the most.
@@ -314,6 +344,29 @@ mod tests {
     use super::*;
     use crate::calendar::Date;
     use crate::test_support;
+
+    #[test]
+    fn each_unit_of_an_army_stands_for_itself_on_the_battle_map() {
+        let world = test_support::regioned_continent();
+        let (mut day, near, _) = day_with_two_armies(&world);
+        day.select_country(day.countries[0].id).unwrap();
+        let region = world.region_at(near.x, near.y).unwrap();
+        day.found_city("Second", near.x + 300.0, near.y, None).unwrap();
+        let city = day.cities[2].id;
+        day.cities[2].population = 2_000;
+        day.raise_militia(city, 40, near).unwrap();
+        let (a, c) = (day.militias[0].id, day.militias[2].id);
+        day.join_army(a, c, (Some(region.raw()), Some(region.raw()))).unwrap();
+        assert_eq!(day.militia(a).map(|m| (m.x, m.z)), day.militia(c).map(|m| (m.x, m.z)), "together on the map");
+
+        let before = day.clone();
+        let shown = only_region(&world, &day, region.raw());
+        assert_eq!(day, before, "the army is still an army");
+        assert!(shown.militias.iter().all(|m| m.army.is_none()));
+        let (first, second) = (shown.militia(a).unwrap(), shown.militia(c).unwrap());
+        assert!(vec2(first.x, first.z).distance(vec2(second.x, second.z)) >= 12.0, "apart on the battle map");
+        assert_eq!(roster(&shown).iter().filter(|l| l.text.contains("militia")).count(), 2);
+    }
 
     /// A day with Aldoria and Brevon, and a militia of 50 of each, camped in two of the first spots of `world`.
     fn day_with_two_armies(world: &World) -> (DaySave, Vec2, Vec2) {

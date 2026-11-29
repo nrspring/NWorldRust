@@ -90,7 +90,7 @@ impl DaySave {
         }
         let id = MilitiaId::new();
         let name = militia::default_name(&name, id);
-        self.militias.push(Militia { id, name: name.clone(), country, city, raised: self.date, members, x: camp.x, z: camp.y, points: DAILY_POINTS, under_siege: false, trained: false, archers: false, cavalry: false, pay_first: false, garrison: false, in_fort: None, aboard: None });
+        self.militias.push(Militia { id, name: name.clone(), country, city, raised: self.date, members, x: camp.x, z: camp.y, points: DAILY_POINTS, under_siege: false, trained: false, archers: false, cavalry: false, pay_first: false, garrison: false, in_fort: None, aboard: None, army: None });
         self.newsreel.push(News::about(id, Event::MilitiaRaised { name, country, city, members, cost: vec![Cost::coins(cost)] }));
         Ok(())
     }
@@ -114,20 +114,29 @@ impl DaySave {
         if !to.x.is_finite() || !to.y.is_finite() {
             return Err("That is not a place on the map.".to_owned());
         }
-        let militia = self.militias.iter_mut().find(|m| m.id == id).ok_or("There is no such militia.")?;
+        let militia = self.militia(id).ok_or("There is no such militia.")?;
         if militia.in_fort.is_some() {
             return Err(format!("{} is in a fort, and has to march out before it can move.", militia.title()));
         }
         if militia.aboard.is_some() {
             return Err(format!("{} is aboard a ship, and has to be landed before it can move.", militia.title()));
         }
-        if cost > militia.points {
-            return Err(format!("{} has only {} movement points left, and that takes {cost}.", militia.title(), militia.points));
+        // Those in an army move together, as far as the one with the fewest points left.
+        let points = self.marching_points(id);
+        if cost > points {
+            return Err(format!("{} has only {points} movement points left, and that takes {cost}.", self.marching_title(id)));
         }
-        militia.points -= cost;
-        (militia.x, militia.z) = (to.x, to.y);
+        let units: Vec<MilitiaId> = self.army_of(id).iter().map(|m| m.id).collect();
         let name = militia.title().to_owned();
-        self.newsreel.push(News::about(id, Event::MilitiaMoved { name, points: cost, region }));
+        for militia in self.militias.iter_mut().filter(|m| units.contains(&m.id)) {
+            militia.points -= cost;
+            (militia.x, militia.z) = (to.x, to.y);
+        }
+        let event = match units.len() {
+            1 => Event::MilitiaMoved { name, points: cost, region },
+            many => Event::ArmyMoved { units: many as u32, points: cost, region },
+        };
+        self.newsreel.push(News::about(id, event));
         Ok(())
     }
 
@@ -221,7 +230,7 @@ impl DaySave {
         // A group split off in a fort or aboard a ship is there too. One in a fort comes out to `at` when it marches out.
         let (x, z) = if unit.is_inside() { (unit.x, unit.z) } else { (at.x, at.y) };
         let in_fort = unit.in_fort.map(|inside| InFort { from_x: at.x, from_z: at.y, ..inside });
-        let new = Militia { id: new_id, name: new_name.clone(), x, z, members, in_fort, ..unit.clone() };
+        let new = Militia { id: new_id, name: new_name.clone(), x, z, members, in_fort, army: None, ..unit.clone() };
         self.militias.push(new);
         self.newsreel.push(News::about(id, Event::MilitiaSplit { name, new_name, members, remaining }));
         Ok(())
@@ -303,6 +312,8 @@ impl DaySave {
         }
         let (from, members) = (std::mem::replace(&mut militia.country, country), militia.members);
         if from != country {
+            // It marches in no army of the country it has left.
+            militia.army = None;
             self.newsreel.push(News::about(id, Event::MilitiaTransferred { from, to: country, members }));
             // It can't stay in the fort of the country it has left.
             self.turn_out_strangers();

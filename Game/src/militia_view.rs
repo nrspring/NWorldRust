@@ -10,7 +10,9 @@ use macroquad::prelude::*;
 use nworld_map::world::World;
 use nworld_view::style::{self, Style, Weight};
 
+use crate::army;
 use crate::day::DaySave;
+use crate::region_labels;
 use crate::format::{money, thousands};
 use crate::hud;
 use crate::ids::MilitiaId;
@@ -53,11 +55,31 @@ fn token(world: &World, militia: &Militia, at: Vec2, marching: Option<f32>, eye:
     token.lifted(step)
 }
 
+/// The most units of an army its tooltip lists.
+const MOST_UNITS_TOLD: usize = 6;
+
+/// Draws a label under each army that is on the map, saying how many units march in it, as `camera` sees them.
+pub fn draw_army_labels(style: &Style, world: &World, day: &DaySave, walks: &Walks, camera: &Camera3D) {
+    for militia in day.militias.iter().filter(|m| !m.is_inside() && !army::is_follower(&day.militias, m)) {
+        let units = day.army_of(militia.id).len();
+        let at = walks.position(militia);
+        if units < 2 || !pieces::within_view(camera.position, at.x, at.y) {
+            continue;
+        }
+        let Some(on_screen) = region_labels::to_screen(camera, vec3(at.x, world.surface_height(at.x, at.y), at.y)) else { continue };
+        let text = format!("Army · {units}");
+        let width = style.measure(&text, 11, Weight::Semibold).width + 14.0;
+        let label = Rect::new(on_screen.x - width * 0.5, on_screen.y + 12.0, width, 18.0);
+        style::card(label, 6.0, style::GLASS);
+        style.text_centered(&text, label, 11, Weight::Semibold, style::TEXT);
+    }
+}
+
 /// Draws the militia of `day`, as seen by the camera that is set, which must still be the one the map was drawn with, and
 /// is at `eye`.
 pub fn draw(world: &World, day: &DaySave, walks: &Walks, time: f32, eye: Vec3) {
-    // A militia in a fort or aboard a ship is not seen for itself.
-    let models = day.militias.iter().filter(|m| !m.is_inside()).filter_map(|militia| {
+    // A militia in a fort or aboard a ship is not seen for itself, and of an army only the one that stands for it is.
+    let models = day.militias.iter().filter(|m| !m.is_inside() && !army::is_follower(&day.militias, m)).filter_map(|militia| {
         let at = walks.position(militia);
         if !pieces::within_view(eye, at.x, at.y) {
             return None;
@@ -75,7 +97,7 @@ pub fn draw(world: &World, day: &DaySave, walks: &Walks, time: f32, eye: Vec3) {
 pub fn under_ray(ray: (Vec3, Vec3), world: &World, militias: &[Militia], walks: &Walks) -> Option<MilitiaId> {
     militias
         .iter()
-        .filter(|m| !m.is_inside())
+        .filter(|m| !m.is_inside() && !army::is_follower(militias, m))
         .filter_map(|militia| Some((token(world, militia, walks.position(militia), None, ray.0).hit(ray)?, militia.id)))
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, id)| id)
@@ -83,6 +105,10 @@ pub fn under_ray(ray: (Vec3, Vec3), world: &World, militias: &[Militia], walks: 
 
 /// Draws the tooltip for `militia`, beside the mouse.
 pub fn tooltip(style: &Style, day: &DaySave, militia: &Militia) {
+    let units = day.army_of(militia.id);
+    if units.len() > 1 {
+        return army_tooltip(style, day, militia, &units);
+    }
     let origin = day.city(militia.city).map_or("a city", |city| city.name.as_str());
     let rows = [
         ("Country", day.country_name(militia.country).to_owned()),
@@ -95,9 +121,24 @@ pub fn tooltip(style: &Style, day: &DaySave, militia: &Militia) {
     if militia.under_siege {
         rows.push(("Status", "Under siege".to_owned()));
     }
+    draw_tip(style, militia.title(), &rows);
+}
+
+/// The tooltip for an army: whose it is, each unit in it, and how far it can march.
+fn army_tooltip(style: &Style, day: &DaySave, militia: &Militia, units: &[&Militia]) {
+    let mut rows = vec![("Country", day.country_name(militia.country).to_owned())];
+    rows.extend(units.iter().take(MOST_UNITS_TOLD).map(|m| (m.kind_label(), format!("{} · {}", thousands(m.members), m.title()))));
+    if units.len() > MOST_UNITS_TOLD {
+        rows.push(("And", format!("{} more units", units.len() - MOST_UNITS_TOLD)));
+    }
+    rows.push(("Movement", format!("{} of {} points", day.marching_points(militia.id), day.marching_daily_points(militia.id))));
+    draw_tip(style, &day.marching_title(militia.id), &rows);
+}
+
+/// Draws a tooltip beside the mouse, with `title` over a line for each of `rows`.
+fn draw_tip(style: &Style, title: &str, rows: &[(&str, String)]) {
     let label_w = rows.iter().map(|(label, _)| style.measure(label, 13, Weight::Regular).width).fold(0.0, f32::max);
     let value_w = rows.iter().map(|(_, value)| style.measure(value, 14, Weight::Semibold).width).fold(0.0, f32::max);
-    let title = militia.title();
     let width = style.measure(title, 17, Weight::Semibold).width.max(label_w + 18.0 + value_w) + 32.0;
     let height = 16.0 + 24.0 + 12.0 + rows.len() as f32 * 22.0 + 6.0;
 
@@ -122,7 +163,7 @@ mod tests {
     use crate::test_support;
 
     fn militia(members: u32, at: Vec2) -> Militia {
-        Militia { id: MilitiaId::new(), name: "Test Militia".to_owned(), country: CountryId::new(), city: CityId::new(), raised: Date::FIRST, members, x: at.x, z: at.y, points: 100, under_siege: false, trained: false, archers: false, cavalry: false, pay_first: false, garrison: false, in_fort: None, aboard: None }
+        Militia { id: MilitiaId::new(), name: "Test Militia".to_owned(), country: CountryId::new(), city: CityId::new(), raised: Date::FIRST, members, x: at.x, z: at.y, points: 100, under_siege: false, trained: false, archers: false, cavalry: false, pay_first: false, garrison: false, in_fort: None, aboard: None, army: None }
     }
 
     fn eye_over(at: Vec2, world: &World, distance: f32) -> Vec3 {

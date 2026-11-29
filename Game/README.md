@@ -297,9 +297,21 @@ The reach is found by `movement::reach` (Dijkstra's way over the map's cells, wi
 
 When **militia or ships of two or more countries stand in the same region** (those in forts count), a panel at the top left, under the units list, lists the region: **"Face to face: open battle map"**, with the region and the countries. Click a row to open that region's battle map. People and buildings are shown on it, but people alone, or a city or fort with no army of its country there, make no battle.
 
-The battle map shows **only that region**, with its ground, water, trees and rocks, cities, buildings, forts, paths, roads, bridges and units, against a dark background. A list at the right says what each country has there, and the unit under the mouse says who it is. The camera works as on the main map (W A S D, Q / E, wheel, right-drag, N), kept to the region. **Back to the map**, or Esc, closes it.
+The battle map shows **only that region**, with its ground, water, trees and rocks, cities, buildings, forts, paths, roads, bridges and units, against a dark background. Each unit of an [army](#armies) stands for itself there, and units standing on one another are moved a little apart. A list at the right says what each country has there, and the unit under the mouse says who it is. The camera works as on the main map (W A S D, Q / E, wheel, right-drag, N), kept to the region. **Back to the map**, or Esc, closes it.
 
 It stands **outside the days of the game**: it is a look at the day as it was when it was opened, nothing on it changes the game, and the day can't be ended from it. It is where turn-based battles are to be fought; there are none yet. The code is in `battle.rs`, and `MapView::set_only_region` does the drawing of one region.
+
+## Armies
+
+Militia, soldiers, archers and cavalry of one country can be put together **for a while, to move as one**. Open one's popup and click the **Army** row: the list adds another unit of its country standing in the same region (on the map, not in a fort or aboard a ship), shows the others already with it (click one to open it), takes this unit out, or breaks the army up.
+
+- **Moving** any of them moves them all, as far as the one with the **fewest movement points** left, so an army marches at the speed of its slowest. Cavalry keeps what it didn't use, and can ride on after leaving.
+- **On the map** an army is one piece, that of its biggest unit, labelled "Army · 3". Its tooltip lists the units.
+- Each stays the unit it was, with its own members, kind, upkeep, siege and pay. Nothing is combined (that is still *Combine with*, for units of one kind).
+- A unit that goes into a fort or aboard a ship, is given to another country, or is split off, is not in the army. One unit left alone is no army. An army lasts from day to day until it is broken up.
+- **On the battle map** each unit stands for itself.
+
+The rules are in `army.rs`.
 
 ## Pieces on the map
 

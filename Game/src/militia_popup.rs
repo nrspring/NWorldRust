@@ -7,6 +7,7 @@ use nworld_map::world::World;
 use nworld_view::style::{self, Style, Weight};
 
 use crate::city_popup::members_at;
+use crate::army;
 use crate::day::DaySave;
 use crate::format::{money, thousands};
 use crate::ids::{CountryId, MilitiaId};
@@ -29,7 +30,7 @@ const FADE_IN: f64 = 0.22;
 const SPLIT_HEIGHT: f32 = 36.0 + SLIDER_HEIGHT + 6.0 + BUTTON_HEIGHT;
 const SLIDER_HEIGHT: f32 = 30.0;
 /// How many rows the information has.
-const ROW_COUNT: usize = 9;
+const ROW_COUNT: usize = 10;
 
 /// What the player changed about the militia in the popup.
 #[derive(Debug, PartialEq)]
@@ -48,6 +49,12 @@ pub enum Change {
     Garrison(MilitiaId, bool),
     /// The militia is disbanded.
     Disband(MilitiaId),
+    /// The militia `other` joins the militia `unit` in an army; the map regions they stand in are given.
+    JoinArmy { unit: MilitiaId, other: MilitiaId, regions: (Option<u16>, Option<u16>) },
+    /// The militia leaves its army, to stand at this place.
+    LeaveArmy { unit: MilitiaId, at: Vec2 },
+    /// The army the militia is in is broken up, with these units standing at these places.
+    BreakUpArmy { unit: MilitiaId, spots: Vec<(MilitiaId, Vec2)> },
 }
 
 impl Change {
@@ -61,6 +68,9 @@ impl Change {
             Self::EndMoves(id) => day.end_militia_moves(*id),
             Self::Garrison(id, garrison) => day.set_militia_garrison(*id, *garrison),
             Self::Disband(id) => day.disband_militia(*id),
+            Self::JoinArmy { unit, other, regions } => day.join_army(*unit, *other, *regions),
+            Self::LeaveArmy { unit, at } => day.leave_army(*unit, *at),
+            Self::BreakUpArmy { unit, spots } => day.break_up_army(*unit, spots),
         }
     }
 
@@ -69,8 +79,54 @@ impl Change {
         match self {
             Self::Country(id, _) | Self::Split { id, .. } | Self::Siege(id, _) | Self::EndMoves(id) | Self::Garrison(id, _) | Self::Disband(id) => vec![*id],
             Self::Merge { keep, absorb, .. } => vec![*keep, *absorb],
+            Self::JoinArmy { unit, other, .. } => vec![*unit, *other],
+            Self::LeaveArmy { unit, .. } | Self::BreakUpArmy { unit, .. } => vec![*unit],
         }
     }
+}
+
+/// A line of the list under "Army".
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum ArmyEntry {
+    /// Another unit in the army, to look at.
+    Member(MilitiaId),
+    /// A unit that could join.
+    Join(MilitiaId),
+    /// This unit leaves the army.
+    Leave,
+    /// The army is broken up.
+    BreakUp,
+}
+
+impl ArmyEntry {
+    /// What the line says, and in what color.
+    fn words(&self, day: &DaySave) -> (String, Color) {
+        let unit = |id| day.militia(id).map_or_else(String::new, |m: &Militia| format!("{} · {} {}", m.title(), thousands(m.members), m.kind_label().to_lowercase()));
+        match *self {
+            Self::Member(id) => (format!("With {}", unit(id)), style::TEXT),
+            Self::Join(id) => (format!("+ Add {}", unit(id)), style::ACCENT_HOVER),
+            Self::Leave => ("Take this unit out of the army".to_owned(), style::TEXT_MUTED),
+            Self::BreakUp => ("Break up the army".to_owned(), style::ERROR),
+        }
+    }
+}
+
+/// What the list under "Army" has for `unit`: the others in its army, those that could join, which stand in the same map region
+/// (`region` says which that is), each army among them once, and for one in an army, the ways out of it.
+pub fn army_entries(day: &DaySave, unit: &Militia, region: &dyn Fn(&Militia) -> Option<u16>) -> Vec<ArmyEntry> {
+    let army = day.army_of(unit.id);
+    let mut entries: Vec<ArmyEntry> = army.iter().filter(|m| m.id != unit.id).map(|m| ArmyEntry::Member(m.id)).collect();
+    entries.extend(day.militias.iter().filter(|m| !army::is_follower(&day.militias, m) && day.join_problem(unit.id, m.id, (region(unit), region(m))).is_none()).map(|m| ArmyEntry::Join(m.id)));
+    if army.len() > 1 {
+        entries.extend([ArmyEntry::Leave, ArmyEntry::BreakUp]);
+    }
+    entries
+}
+
+/// Where a unit leaving an army that stands at `from` can stand: apart from the militia and from the places in `taken`.
+fn spot_apart(world: &World, day: &DaySave, from: Vec2, taken: &[Vec2]) -> Option<Vec2> {
+    let occupied: Vec<Vec2> = day.militias.iter().map(|m| vec2(m.x, m.z)).chain(taken.iter().copied()).collect();
+    militia::split_spot(world, from, &occupied, &|at| world.region_at(at.x, at.y).map(|r| r.raw()))
 }
 
 /// The map region a militia is in, as its number.
@@ -91,6 +147,9 @@ pub struct MilitiaPopup {
     /// Whether the list of militia to combine with is showing, and how far down it is scrolled.
     combining: bool,
     combine_scroll: usize,
+    /// Whether the list of what can be done about its army is showing, and how far down it is scrolled.
+    marshalling: bool,
+    army_scroll: usize,
     /// How many members the slider is set to for the group to split off, or `None` for half (until it is moved), and
     /// whether it is being dragged.
     split: Option<u32>,
@@ -114,8 +173,9 @@ impl MilitiaPopup {
 
     /// What Esc does: closes the list of countries or of militia if one is showing, and otherwise the popup.
     pub fn escape(&mut self) {
-        if self.choosing || self.combining || self.disbanding {
+        if self.choosing || self.combining || self.marshalling || self.disbanding {
             self.choosing = false;
+            self.marshalling = false;
             self.combining = false;
             self.disbanding = false;
         } else {
@@ -131,6 +191,7 @@ impl MilitiaPopup {
 
     /// Shows why the change that `show` gave couldn't be made.
     pub fn fail(&mut self, message: String) {
+        self.marshalling = false;
         self.choosing = false;
         self.combining = false;
         self.disbanding = false;
@@ -157,7 +218,7 @@ impl MilitiaPopup {
         let country = day.country(unit.country);
         let error_height = if self.error.is_some() { 24.0 } else { 0.0 };
         let height = ROWS_TOP + ROW_HEIGHT * ROW_COUNT as f32 + 8.0 + SPLIT_HEIGHT + 16.0 + error_height + BUTTON_HEIGHT + PADDING;
-        let listing = self.choosing || self.combining;
+        let listing = self.choosing || self.combining || self.marshalling;
         let card = Rect::new((screen_w - CARD_WIDTH) * 0.5, (screen_h - height) * 0.5 + (1.0 - ease) * 18.0, CARD_WIDTH, height);
         style::card(card, 18.0, style::PANEL);
 
@@ -178,8 +239,8 @@ impl MilitiaPopup {
         let inner_x = card.x + PADDING;
         let inner_w = card.w - PADDING * 2.0;
         let rows: Vec<Rect> = (0..ROW_COUNT).map(|k| Rect::new(inner_x, card.y + ROWS_TOP + ROW_HEIGHT * k as f32, inner_w, ROW_HEIGHT)).collect();
-        let [name_row, country_row, members_row, raised_row, upkeep_row, moves_row, siege_row, garrison_row, combine_row] = [rows[0], rows[1], rows[2], rows[3], rows[4], rows[5], rows[6], rows[7], rows[8]];
-        for y in [name_row.y, country_row.y, members_row.y, raised_row.y, upkeep_row.y, moves_row.y, siege_row.y, garrison_row.y, combine_row.y, combine_row.bottom()] {
+        let [name_row, country_row, members_row, raised_row, upkeep_row, moves_row, siege_row, garrison_row, army_row, combine_row] = [rows[0], rows[1], rows[2], rows[3], rows[4], rows[5], rows[6], rows[7], rows[8], rows[9]];
+        for y in [name_row.y, country_row.y, members_row.y, raised_row.y, upkeep_row.y, moves_row.y, siege_row.y, garrison_row.y, army_row.y, combine_row.y, combine_row.bottom()] {
             draw_line(inner_x, y, inner_x + inner_w, y, 1.0, style::BORDER);
         }
 
@@ -202,7 +263,7 @@ impl MilitiaPopup {
         let name_x = edit_x - 12.0 - style.measure(&name, 14, Weight::Semibold).width;
         style.text_mid(&name, name_x, name_row.center().y, 14, Weight::Semibold, style::TEXT);
 
-        let over_country = country_row.contains(mouse) && !self.combining;
+        let over_country = country_row.contains(mouse) && !self.combining && !self.marshalling;
         if over_country || self.choosing {
             style::rounded_rect(Rect::new(country_row.x - 8.0, country_row.y + 1.0, country_row.w + 16.0, country_row.h - 2.0), 8.0, style::HOVER);
         }
@@ -261,9 +322,35 @@ impl MilitiaPopup {
             change = Some(Change::Garrison(unit.id, garrison));
         }
 
+        // Its army: a row that opens the list of what can be done about it, which is to look at another unit in it, to have
+        // another join it, to take this one out and to break it up.
+        let entries = army_entries(day, unit, &|m| region_of(world, m));
+        let over_army = army_row.contains(mouse) && !self.choosing && !self.combining && !entries.is_empty();
+        if over_army || self.marshalling {
+            style::rounded_rect(Rect::new(army_row.x - 8.0, army_row.y + 1.0, army_row.w + 16.0, army_row.h - 2.0), 8.0, style::HOVER);
+        }
+        let middle = army_row.center().y;
+        style.text_mid("Army", inner_x, middle, 13, Weight::Regular, style::TEXT_MUTED);
+        let army = day.army_of(unit.id);
+        let said = if army.len() > 1 {
+            format!("{} units, {} points to march", army.len(), day.marching_points(unit.id))
+        } else if entries.is_empty() {
+            "None here to march with".to_owned()
+        } else {
+            format!("{} here to march with", entries.len())
+        };
+        let said_color = if entries.is_empty() { style::TEXT_MUTED } else { style::TEXT };
+        let said_right = if entries.is_empty() { army_row.right() } else { army_row.right() - 18.0 };
+        style.text_mid(&said, said_right - style.measure(&said, 14, Weight::Semibold).width, middle, 14, Weight::Semibold, said_color);
+        if !entries.is_empty() {
+            let arrow = vec2(army_row.right() - 4.0, middle);
+            let tip = if self.marshalling { -3.0 } else { 3.0 };
+            draw_triangle(vec2(arrow.x - 4.0, arrow.y - tip * 0.66), vec2(arrow.x + 4.0, arrow.y - tip * 0.66), vec2(arrow.x, arrow.y + tip), style::TEXT_MUTED);
+        }
+
         // Combining with another militia of the country that stands in the same region: a row that opens the list of them.
         let partners = day.merge_partners(unit.id, &|m| region_of(world, m));
-        let over_combine = combine_row.contains(mouse) && !self.choosing && !partners.is_empty();
+        let over_combine = combine_row.contains(mouse) && !self.choosing && !self.marshalling && !partners.is_empty();
         if over_combine || self.combining {
             style::rounded_rect(Rect::new(combine_row.x - 8.0, combine_row.y + 1.0, combine_row.w + 16.0, combine_row.h - 2.0), 8.0, style::HOVER);
         }
@@ -444,6 +531,77 @@ impl MilitiaPopup {
                 self.combining = false;
                 used_click = true;
             }
+        } else if self.marshalling {
+            let count = entries.len();
+            let rows = count.min(MAX_LIST_ROWS);
+            let list = Rect::new(inner_x, army_row.bottom() + 2.0, inner_w, rows as f32 * LIST_ROW + LIST_PADDING * 2.0);
+            if list.contains(mouse) && mouse_wheel().1 != 0.0 {
+                self.army_scroll = if mouse_wheel().1 > 0.0 { self.army_scroll.saturating_sub(1) } else { self.army_scroll + 1 };
+            }
+            self.army_scroll = self.army_scroll.min(count - rows);
+            style::card(list, 10.0, style::SURFACE);
+            style::rounded_rect_lines(list, 10.0, 1.0, style::BORDER_STRONG);
+            let mut open = None;
+            for row in 0..rows {
+                let entry = &entries[self.army_scroll + row];
+                let rect = Rect::new(list.x + LIST_PADDING, list.y + LIST_PADDING + row as f32 * LIST_ROW, list.w - LIST_PADDING * 2.0, LIST_ROW);
+                if rect.contains(mouse) {
+                    style::rounded_rect(rect, 6.0, style::HOVER);
+                }
+                let (mut text, color) = entry.words(day);
+                while text.chars().count() > 4 && style.measure(&text, 13, Weight::Regular).width > rect.w - 20.0 {
+                    text.pop();
+                    text.pop();
+                    text.push('…');
+                }
+                style.text_mid(&text, rect.x + 10.0, rect.center().y, 13, Weight::Regular, color);
+                if clicked && rect.contains(mouse) {
+                    match *entry {
+                        ArmyEntry::Member(id) => open = Some(id),
+                        ArmyEntry::Join(other) => {
+                            if let Some(found) = day.militia(other) {
+                                change = Some(Change::JoinArmy { unit: unit.id, other, regions: (region_of(world, unit), region_of(world, found)) });
+                            }
+                        }
+                        ArmyEntry::Leave => match spot_apart(world, day, vec2(unit.x, unit.z), &[]) {
+                            Some(at) => change = Some(Change::LeaveArmy { unit: unit.id, at }),
+                            None => self.error = Some(format!("There is no room near {} for it to stand apart.", unit.title())),
+                        },
+                        ArmyEntry::BreakUp => {
+                            // All but this one move a little way off, while there is room for them to.
+                            let mut spots: Vec<(MilitiaId, Vec2)> = Vec::new();
+                            for other in army.iter().filter(|m| m.id != unit.id) {
+                                let taken: Vec<Vec2> = spots.iter().map(|(_, at)| *at).collect();
+                                if let Some(at) = spot_apart(world, day, vec2(unit.x, unit.z), &taken) {
+                                    spots.push((other.id, at));
+                                }
+                            }
+                            change = Some(Change::BreakUpArmy { unit: unit.id, spots });
+                        }
+                    }
+                }
+            }
+            if self.army_scroll > 0 {
+                draw_triangle(vec2(list.right() - 18.0, list.y + 9.0), vec2(list.right() - 10.0, list.y + 9.0), vec2(list.right() - 14.0, list.y + 4.0), style::TEXT_MUTED);
+            }
+            if self.army_scroll + rows < count {
+                draw_triangle(vec2(list.right() - 18.0, list.bottom() - 9.0), vec2(list.right() - 10.0, list.bottom() - 9.0), vec2(list.right() - 14.0, list.bottom() - 4.0), style::TEXT_MUTED);
+            }
+            if clicked {
+                self.marshalling = false;
+                used_click = true;
+            }
+            // Another unit of the army takes this one's place in the popup.
+            if let Some(id) = open {
+                self.militia = Some(id);
+                self.split = None;
+                self.error = None;
+            }
+        } else if clicked && over_army {
+            self.marshalling = true;
+            self.army_scroll = 0;
+            self.error = None;
+            used_click = true;
         } else if clicked && over_name {
             // The name is asked for in a popup of its own, which takes this one's place.
             self.rename = Some(unit.id);
@@ -495,6 +653,39 @@ mod tests {
         day.cities[0].population = 1_000;
         day.raise_militia(day.cities[0].id, 50, vec2(30.0, 0.0)).unwrap();
         day
+    }
+
+    #[test]
+    fn the_army_list_has_those_in_it_those_that_could_join_and_the_ways_out() {
+        use crate::calendar::Date;
+        let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
+        day.found_country("Aldoria").unwrap();
+        day.add_money(day.countries[0].id, 100_000).unwrap();
+        for (n, size) in [100, 50, 30].into_iter().enumerate() {
+            day.found_city(&format!("City {n}"), n as f32 * 900.0, 0.0, None).unwrap();
+            day.cities[n].population = 100_000;
+            day.raise_militia(day.cities[n].id, size, vec2(n as f32 * 40.0, 300.0)).unwrap();
+        }
+        let ids: Vec<MilitiaId> = day.militias.iter().map(|m| m.id).collect();
+        let [a, b, c] = ids[..] else { panic!() };
+        let here = |_: &Militia| Some(1);
+        let entries = |day: &DaySave, id| army_entries(day, day.militia(id).unwrap(), &here);
+        assert_eq!(entries(&day, a), [ArmyEntry::Join(b), ArmyEntry::Join(c)]);
+
+        let join = Change::JoinArmy { unit: a, other: b, regions: (Some(1), Some(1)) };
+        assert_eq!(join.militia(), [a, b]);
+        join.apply(&mut day).unwrap();
+        assert_eq!(entries(&day, a), [ArmyEntry::Member(b), ArmyEntry::Join(c), ArmyEntry::Leave, ArmyEntry::BreakUp]);
+        // An army is offered to join once, and not each of its units.
+        assert_eq!(entries(&day, c), [ArmyEntry::Join(a)]);
+
+        Change::LeaveArmy { unit: b, at: vec2(500.0, 500.0) }.apply(&mut day).unwrap();
+        assert!(!day.in_army(a));
+        join.apply(&mut day).unwrap();
+        Change::BreakUpArmy { unit: a, spots: Vec::new() }.apply(&mut day).unwrap();
+        assert!(!day.in_army(a) && !day.in_army(b));
+        // None in another region.
+        assert!(army_entries(&day, day.militia(a).unwrap(), &|m| Some(u16::from(m.id == a))).is_empty());
     }
 
     #[test]

@@ -85,6 +85,10 @@ impl DaySave {
             Occupant::Militia(id) => {
                 if let Some(m) = self.militias.iter_mut().find(|m| m.id == id) {
                     (m.x, m.z, m.in_fort, m.aboard) = (at.x, at.y, in_fort, aboard);
+                    // One that goes into a fort or aboard a ship goes alone.
+                    if in_fort.is_some() || aboard.is_some() {
+                        m.army = None;
+                    }
                     if stop {
                         m.points = 0;
                     }

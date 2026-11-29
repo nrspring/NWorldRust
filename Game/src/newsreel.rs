@@ -137,6 +137,15 @@ pub enum Event {
     PersonBorn { name: String, parent: String, country: Option<CountryId> },
     /// The subject is a newborn, the child of the person called `parent`, who was named `name`.
     ChildNamed { name: String, parent: String },
+    /// The subject is a militia, called `with`, which the units called `name` joined, making an army of `units` units.
+    ArmyJoined { name: String, with: String, units: u32 },
+    /// The subject is a militia, called `name`, which left its army.
+    ArmyLeft { name: String },
+    /// The subject is a militia, called `name`, whose army of `units` units was broken up.
+    ArmyBrokenUp { name: String, units: String },
+    /// The subject is a militia in an army of `units` units, which marched to the region numbered `region`, if there is one,
+    /// spending these points.
+    ArmyMoved { units: u32, points: u32, region: Option<u16> },
     /// The subject is a person, called `name`, who the player marked to have no more children, or with `no_more` false, let
     /// have them again.
     PersonChildrenSet { name: String, no_more: bool },
@@ -822,6 +831,13 @@ impl News {
                     Some(region) => format!("{name} marches to {}, spending {spent}", day.region_label(region)),
                     None => format!("{name} marches, spending {spent}"),
                 }
+            }
+            Event::ArmyJoined { ref name, ref with, units } => format!("{name} joins {with} in an army of {units} units"),
+            Event::ArmyLeft { ref name } => format!("{name} leaves its army"),
+            Event::ArmyBrokenUp { ref name, ref units } => format!("The army of {units} units that {name} marched in is broken up"),
+            Event::ArmyMoved { units, points, region } => {
+                let to = region.map_or_else(String::new, |r| format!(" to {}", day.region_label(r)));
+                format!("An army of {units} units marches{to}, spending {points} movement points")
             }
             Event::MilitiaSiegeChanged { ref name, under_siege, members } => {
                 let name = if name.is_empty() { "A militia" } else { name };
