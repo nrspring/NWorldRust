@@ -10,7 +10,7 @@ use crate::city_popup::members_at;
 use crate::army;
 use crate::day::DaySave;
 use crate::format::{money, thousands};
-use crate::ids::{CountryId, MilitiaId};
+use crate::ids::{ArmyId, CountryId, MilitiaId};
 use crate::militia::{self, Militia};
 use crate::options;
 
@@ -88,6 +88,8 @@ impl Change {
 /// A line of the list under "Army".
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum ArmyEntry {
+    /// The popup of the army this unit is in.
+    Open,
     /// Another unit in the army, to look at.
     Member(MilitiaId),
     /// A unit that could join.
@@ -103,6 +105,7 @@ impl ArmyEntry {
     fn words(&self, day: &DaySave) -> (String, Color) {
         let unit = |id| day.militia(id).map_or_else(String::new, |m: &Militia| format!("{} · {} {}", m.title(), thousands(m.members), m.kind_label().to_lowercase()));
         match *self {
+            Self::Open => ("Open the army".to_owned(), style::ACCENT_HOVER),
             Self::Member(id) => (format!("With {}", unit(id)), style::TEXT),
             Self::Join(id) => (format!("+ Add {}", unit(id)), style::ACCENT_HOVER),
             Self::Leave => ("Take this unit out of the army".to_owned(), style::TEXT_MUTED),
@@ -111,11 +114,12 @@ impl ArmyEntry {
     }
 }
 
-/// What the list under "Army" has for `unit`: the others in its army, those that could join, which stand in the same map region
+/// What the list under "Army" has for `unit`: for one in an army, the army itself, and then the others in it, those that could join, which stand in the same map region
 /// (`region` says which that is), each army among them once, and for one in an army, the ways out of it.
 pub fn army_entries(day: &DaySave, unit: &Militia, region: &dyn Fn(&Militia) -> Option<u16>) -> Vec<ArmyEntry> {
     let army = day.army_of(unit.id);
-    let mut entries: Vec<ArmyEntry> = army.iter().filter(|m| m.id != unit.id).map(|m| ArmyEntry::Member(m.id)).collect();
+    let mut entries: Vec<ArmyEntry> = if army.len() > 1 { vec![ArmyEntry::Open] } else { Vec::new() };
+    entries.extend(army.iter().filter(|m| m.id != unit.id).map(|m| ArmyEntry::Member(m.id)));
     entries.extend(day.militias.iter().filter(|m| !army::is_follower(&day.militias, m) && day.join_problem(unit.id, m.id, (region(unit), region(m))).is_none()).map(|m| ArmyEntry::Join(m.id)));
     if army.len() > 1 {
         entries.extend([ArmyEntry::Leave, ArmyEntry::BreakUp]);
@@ -124,13 +128,26 @@ pub fn army_entries(day: &DaySave, unit: &Militia, region: &dyn Fn(&Militia) -> 
 }
 
 /// Where a unit leaving an army that stands at `from` can stand: apart from the militia and from the places in `taken`.
-fn spot_apart(world: &World, day: &DaySave, from: Vec2, taken: &[Vec2]) -> Option<Vec2> {
+pub fn spot_apart(world: &World, day: &DaySave, from: Vec2, taken: &[Vec2]) -> Option<Vec2> {
     let occupied: Vec<Vec2> = day.militias.iter().map(|m| vec2(m.x, m.z)).chain(taken.iter().copied()).collect();
     militia::split_spot(world, from, &occupied, &|at| world.region_at(at.x, at.y).map(|r| r.raw()))
 }
 
+/// Where the units of the army of `unit` can stand when it is broken up: all but `unit` a little way off, while there is room
+/// for them to.
+pub fn break_up_spots(world: &World, day: &DaySave, unit: &Militia) -> Vec<(MilitiaId, Vec2)> {
+    let mut spots: Vec<(MilitiaId, Vec2)> = Vec::new();
+    for other in day.army_of(unit.id).into_iter().filter(|m| m.id != unit.id) {
+        let taken: Vec<Vec2> = spots.iter().map(|(_, at)| *at).collect();
+        if let Some(at) = spot_apart(world, day, vec2(unit.x, unit.z), &taken) {
+            spots.push((other.id, at));
+        }
+    }
+    spots
+}
+
 /// The map region a militia is in, as its number.
-fn region_of(world: &World, militia: &Militia) -> Option<u16> {
+pub fn region_of(world: &World, militia: &Militia) -> Option<u16> {
     world.region_at(militia.x, militia.z).map(|r| r.raw())
 }
 
@@ -158,6 +175,8 @@ pub struct MilitiaPopup {
     disbanding: bool,
     /// Set when the name was clicked, to be renamed: the militia whose name it is, until `take_rename` takes it.
     rename: Option<MilitiaId>,
+    /// Set when the army was to be looked at, until `take_army` takes it.
+    open_army: Option<ArmyId>,
     /// Why the last change couldn't be made.
     error: Option<String>,
 }
@@ -187,6 +206,17 @@ impl MilitiaPopup {
     /// to be asked for.
     pub fn take_rename(&mut self) -> Option<MilitiaId> {
         self.rename.take()
+    }
+
+    /// The army that was to be looked at since this was last called, if one was. The popup closes when it is, for the
+    /// army's own.
+    pub fn take_army(&mut self) -> Option<ArmyId> {
+        self.open_army.take()
+    }
+
+    /// Closes it.
+    pub fn close(&mut self) {
+        self.militia = None;
     }
 
     /// Shows why the change that `show` gave couldn't be made.
@@ -567,16 +597,11 @@ impl MilitiaPopup {
                             Some(at) => change = Some(Change::LeaveArmy { unit: unit.id, at }),
                             None => self.error = Some(format!("There is no room near {} for it to stand apart.", unit.title())),
                         },
-                        ArmyEntry::BreakUp => {
-                            // All but this one move a little way off, while there is room for them to.
-                            let mut spots: Vec<(MilitiaId, Vec2)> = Vec::new();
-                            for other in army.iter().filter(|m| m.id != unit.id) {
-                                let taken: Vec<Vec2> = spots.iter().map(|(_, at)| *at).collect();
-                                if let Some(at) = spot_apart(world, day, vec2(unit.x, unit.z), &taken) {
-                                    spots.push((other.id, at));
-                                }
-                            }
-                            change = Some(Change::BreakUpArmy { unit: unit.id, spots });
+                        ArmyEntry::BreakUp => change = Some(Change::BreakUpArmy { unit: unit.id, spots: break_up_spots(world, day, unit) }),
+                        ArmyEntry::Open => {
+                            // The army's popup takes this one's place.
+                            self.open_army = unit.army;
+                            self.militia = None;
                         }
                     }
                 }
@@ -675,7 +700,7 @@ mod tests {
         let join = Change::JoinArmy { unit: a, other: b, regions: (Some(1), Some(1)) };
         assert_eq!(join.militia(), [a, b]);
         join.apply(&mut day).unwrap();
-        assert_eq!(entries(&day, a), [ArmyEntry::Member(b), ArmyEntry::Join(c), ArmyEntry::Leave, ArmyEntry::BreakUp]);
+        assert_eq!(entries(&day, a), [ArmyEntry::Open, ArmyEntry::Member(b), ArmyEntry::Join(c), ArmyEntry::Leave, ArmyEntry::BreakUp]);
         // An army is offered to join once, and not each of its units.
         assert_eq!(entries(&day, c), [ArmyEntry::Join(a)]);
 

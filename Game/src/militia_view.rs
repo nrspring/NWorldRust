@@ -48,9 +48,14 @@ pub fn look(militia: &Militia) -> Look {
     }
 }
 
-/// The token of `militia`, standing at `at` for a camera at `eye`, stepping to the time `marching` if it is walking.
-fn token(world: &World, militia: &Militia, at: Vec2, marching: Option<f32>, eye: Vec3) -> Token {
-    let token = Token::at(world, look(militia), at.x, at.y, eye);
+/// What stands on the map for `militia`, one of `militias`: an army's piece if it marches with others, and else its own.
+pub fn look_on_map(militias: &[Militia], militia: &Militia) -> Look {
+    if army::members_in(militias, militia).len() > 1 { Look::Army } else { look(militia) }
+}
+
+/// The token of `militia`, which looks like `look`, standing at `at` for a camera at `eye`, stepping to the time `marching` if it is walking.
+fn token(world: &World, look: Look, at: Vec2, marching: Option<f32>, eye: Vec3) -> Token {
+    let token = Token::at(world, look, at.x, at.y, eye);
     let step = marching.map_or(0.0, |time| (time * STEP_RATE).sin().abs() * STEP_HEIGHT * token.radius);
     token.lifted(step)
 }
@@ -58,18 +63,22 @@ fn token(world: &World, militia: &Militia, at: Vec2, marching: Option<f32>, eye:
 /// The most units of an army its tooltip lists.
 const MOST_UNITS_TOLD: usize = 6;
 
-/// Draws a label under each army that is on the map, saying how many units march in it, as `camera` sees them.
+/// Draws a label under each army that is on the map, with its name and how many units march in it, as `camera` sees them.
 pub fn draw_army_labels(style: &Style, world: &World, day: &DaySave, walks: &Walks, camera: &Camera3D) {
     for militia in day.militias.iter().filter(|m| !m.is_inside() && !army::is_follower(&day.militias, m)) {
-        let units = day.army_of(militia.id).len();
         let at = walks.position(militia);
+        let units = day.army_of(militia.id).len();
         if units < 2 || !pieces::within_view(camera.position, at.x, at.y) {
             continue;
         }
-        let Some(on_screen) = region_labels::to_screen(camera, vec3(at.x, world.surface_height(at.x, at.y), at.y)) else { continue };
-        let text = format!("Army · {units}");
+        // Under the edge of its base that is nearest the camera, so as not to cover it.
+        let piece = token(world, Look::Army, at, None, camera.position);
+        let toward = (vec2(camera.target.x, camera.target.z) - vec2(camera.position.x, camera.position.z)).try_normalize().map_or_else(|| vec2(camera.up.x, camera.up.z).normalize_or_zero(), |ahead| ahead);
+        let edge = at - toward * piece.radius * piece.look.reach();
+        let Some(on_screen) = region_labels::to_screen(camera, vec3(edge.x, piece.foot.y, edge.y)) else { continue };
+        let text = format!("{} · {units}", day.marching_title(militia.id));
         let width = style.measure(&text, 11, Weight::Semibold).width + 14.0;
-        let label = Rect::new(on_screen.x - width * 0.5, on_screen.y + 12.0, width, 18.0);
+        let label = Rect::new(on_screen.x - width * 0.5, on_screen.y + 4.0, width, 18.0);
         style::card(label, 6.0, style::GLASS);
         style.text_centered(&text, label, 11, Weight::Semibold, style::TEXT);
     }
@@ -87,7 +96,7 @@ pub fn draw(world: &World, day: &DaySave, walks: &Walks, time: f32, eye: Vec3) {
         let country = day.country(militia.country).map_or(NO_COUNTRY, |c| c.color.color());
         let marching = walks.is_walking(militia.id).then_some(time);
         let turn = Mat3::from_rotation_y(walks.facing(militia.id));
-        Some(token(world, militia, at, marching, eye).model(turn, country, Moment { time, busy: true }))
+        Some(token(world, look_on_map(&day.militias, militia), at, marching, eye).model(turn, country, Moment { time, busy: true }))
     });
     pieces::draw_models(eye, Vec4::ZERO, models);
 }
@@ -98,7 +107,7 @@ pub fn under_ray(ray: (Vec3, Vec3), world: &World, militias: &[Militia], walks: 
     militias
         .iter()
         .filter(|m| !m.is_inside() && !army::is_follower(militias, m))
-        .filter_map(|militia| Some((token(world, militia, walks.position(militia), None, ray.0).hit(ray)?, militia.id)))
+        .filter_map(|militia| Some((token(world, look_on_map(militias, militia), walks.position(militia), None, ray.0).hit(ray)?, militia.id)))
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, id)| id)
 }
@@ -195,7 +204,7 @@ mod tests {
     fn it_is_big_enough_to_see_from_far_away() {
         let world = test_support::small_continent();
         let at = test_support::inland_spot(&world, 50.0);
-        let across = |distance: f32| token(&world, &militia(300, at), at, None, eye_over(at, &world, distance)).bounds().1.x;
+        let across = |distance: f32| token(&world, look(&militia(300, at)), at, None, eye_over(at, &world, distance)).bounds().1.x;
         assert!(across(50.0) >= 16.0, "close up: {}", across(50.0));
         assert!(across(3_000.0) > across(1_000.0) && across(1_000.0) > across(300.0));
         assert!(across(3_000.0) > 40.0, "{}", across(3_000.0));
@@ -206,8 +215,8 @@ mod tests {
         let world = test_support::small_continent();
         let at = test_support::inland_spot(&world, 50.0);
         let eye = eye_over(at, &world, 300.0);
-        let standing = token(&world, &militia(300, at), at, None, eye).foot.y;
-        let heights: Vec<f32> = (0..40).map(|k| token(&world, &militia(300, at), at, Some(k as f32 * 0.05), eye).foot.y - standing).collect();
+        let standing = token(&world, look(&militia(300, at)), at, None, eye).foot.y;
+        let heights: Vec<f32> = (0..40).map(|k| token(&world, look(&militia(300, at)), at, Some(k as f32 * 0.05), eye).foot.y - standing).collect();
         assert!(heights.iter().all(|h| *h >= -1e-4), "never into the ground");
         assert!(heights.iter().any(|h| *h > 0.5), "it steps");
     }
@@ -218,7 +227,7 @@ mod tests {
         let at = test_support::inland_spot(&world, 50.0);
         let camp = militia(300, at);
         let ground = world.surface_height(at.x, at.y);
-        assert!(token(&world, &camp, at, None, eye_over(at, &world, 300.0)).foot.y >= ground - 1e-3, "the base is not buried");
+        assert!(token(&world, look(&camp), at, None, eye_over(at, &world, 300.0)).foot.y >= ground - 1e-3, "the base is not buried");
         // A ray straight down at it hits, and one far off to the side doesn't.
         let walks = Walks::default();
         let down = (eye_over(at, &world, 300.0), vec3(0.0, -1.0, 0.0));

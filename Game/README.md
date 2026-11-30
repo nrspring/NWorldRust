@@ -303,10 +303,18 @@ It stands **outside the days of the game**: it is a look at the day as it was wh
 
 ## Armies
 
-Militia, soldiers, archers and cavalry of one country can be put together **for a while, to move as one**. Open one's popup and click the **Army** row: the list adds another unit of its country standing in the same region (on the map, not in a fort or aboard a ship), shows the others already with it (click one to open it), takes this unit out, or breaks the army up.
+Militia, soldiers, archers and cavalry of one country can be put together **for a while, to move as one**. To start one, open a unit's popup, click the **Army** row and add another unit of its country standing in the same region (on the map, not in a fort or aboard a ship). The army's own popup comes up.
+
+**The army popup** opens on a second click on an army (or **Details** while it is selected). It has the army's name (click it, at the top or in its row, and it becomes a textbox to **rename** it in, as does the name on the bar of a selected army: Enter or a click elsewhere keeps it, Esc gives it up; until then it is "Army" and part of an id), its country, members, movement and upkeep, and:
+
+- **Units:** each unit in it. **Remove** takes it out, to stand a little way off; click the rest of its line to open the unit's own popup.
+- **Add from this region:** the units, and other armies, of the country standing in the same region.
+- **Break up the army.** Removing one of the last two units also ends it.
+
+How an army behaves:
 
 - **Moving** any of them moves them all, as far as the one with the **fewest movement points** left, so an army marches at the speed of its slowest. Cavalry keeps what it didn't use, and can ride on after leaving.
-- **On the map** an army is one piece, that of its biggest unit, labelled "Army · 3". Its tooltip lists the units.
+- **On the map** an army is one piece of its own, standing where its biggest unit does: a commander's tent, a war banner and a guard on a bigger base with a crimson rim, labelled with its name and number of units. Its tooltip lists the units.
 - Each stays the unit it was, with its own members, kind, upkeep, siege and pay. Nothing is combined (that is still *Combine with*, for units of one kind).
 - A unit that goes into a fort or aboard a ship, is given to another country, or is split off, is not in the army. One unit left alone is no army. An army lasts from day to day until it is broken up.
 - **On the battle map** each unit stands for itself.

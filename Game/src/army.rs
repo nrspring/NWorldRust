@@ -2,17 +2,37 @@
 //! the unit it was, with its own members, kind, upkeep and movement points; an army only says which of them march together.
 //!
 //! The units of an army stand in one place. Moving any of them moves them all, as far as the one with the fewest movement points
-//! left can go, so an army marches at the speed of its slowest. On the map an army is one piece, that of its biggest unit; on the
+//! left can go, so an army marches at the speed of its slowest. On the map an army is one piece of its own, standing where its
+//! biggest unit does; on the
 //! battle map (see [`crate::battle`]) each unit stands for itself. A unit that goes into a fort or aboard a ship, or is given to
 //! another country, leaves its army. An army is two units or more: one left on its own is no army.
+//!
+//! An army has a name, which the player can change. Until they do it is called by the first part of its id.
 
 use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::day::DaySave;
 use crate::format;
 use crate::ids::{ArmyId, MilitiaId};
 use crate::militia::Militia;
 use crate::newsreel::{Event, News};
+use crate::text;
+
+/// The most characters an army's name can have.
+pub const MAX_NAME_CHARS: usize = crate::militia::MAX_NAME_CHARS;
+
+/// The name the player gave an army. One that isn't here has the name it started with (see [`default_name`]).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ArmyName {
+    pub id: ArmyId,
+    pub name: String,
+}
+
+/// What an army with this id is called until it is renamed, like "Army 3f9a2b1c".
+pub fn default_name(id: ArmyId) -> String {
+    format!("Army {}", id.short())
+}
 
 /// The units of `militias` in the same army as `unit`, `unit` among them, in the order they are there. Just `unit` if it is in
 /// none, or is the only one left of one.
@@ -39,11 +59,54 @@ pub fn is_follower(militias: &[Militia], unit: &Militia) -> bool {
     unit.army.is_some() && leader_of(&members_in(militias, unit)).is_some_and(|leader| leader.id != unit.id)
 }
 
+/// An army name as typed, tidied up. An error says what is wrong with it.
+pub fn clean_name(typed: &str) -> Result<String, String> {
+    text::clean(typed, MAX_NAME_CHARS, "a name for your army")
+}
+
 impl DaySave {
     /// The units that march with the militia with this id, itself among them. Just itself if it is in no army, and nothing if
     /// there is no such militia.
     pub fn army_of(&self, id: MilitiaId) -> Vec<&Militia> {
         self.militia(id).map_or_else(Vec::new, |unit| members_in(&self.militias, unit))
+    }
+
+    /// The army the militia with this id marches in, if it marches with others.
+    pub fn army_id_of(&self, id: MilitiaId) -> Option<ArmyId> {
+        self.militia(id).filter(|_| self.in_army(id)).and_then(|m| m.army)
+    }
+
+    /// The units of the army with this id, in the order they are in the day. Nothing if there is no such army, as when only
+    /// one unit of it is left.
+    pub fn army_units(&self, army: ArmyId) -> Vec<&Militia> {
+        let units: Vec<&Militia> = self.militias.iter().filter(|m| m.army == Some(army)).collect();
+        if units.len() > 1 { units } else { Vec::new() }
+    }
+
+    /// What the army with this id is called.
+    pub fn army_name(&self, army: ArmyId) -> String {
+        self.armies.iter().find(|a| a.id == army).map_or_else(|| default_name(army), |a| a.name.clone())
+    }
+
+    /// Gives the army with this id a new name, which is reported in the newsreel unless it is the name it has. An error says
+    /// why it can't be done.
+    pub fn rename_army(&mut self, army: ArmyId, typed: &str) -> Result<(), String> {
+        let name = clean_name(typed)?;
+        let first = self.army_units(army).first().map(|m| m.id).ok_or("There is no such army.")?;
+        let from = self.army_name(army);
+        if from != name {
+            self.armies.retain(|a| a.id != army);
+            self.armies.push(ArmyName { id: army, name: name.clone() });
+            self.newsreel.push(News::about(first, Event::ArmyRenamed { from, to: name }));
+        }
+        Ok(())
+    }
+
+    /// Forgets the names of the armies that are no more.
+    pub(crate) fn forget_gone_armies(&mut self) {
+        let mut armies = std::mem::take(&mut self.armies);
+        armies.retain(|a| !self.army_units(a.id).is_empty());
+        self.armies = armies;
     }
 
     /// Whether the militia with this id marches with others.
@@ -61,12 +124,11 @@ impl DaySave {
         self.army_of(id).iter().map(|m| m.daily_points()).min().unwrap_or(0)
     }
 
-    /// What to call the militia with this id where it is moved: its name, or in an army, how many units the army has.
+    /// What to call the militia with this id where it is moved: its name, or in an army, the army's.
     pub fn marching_title(&self, id: MilitiaId) -> String {
-        match self.army_of(id).as_slice() {
-            [] => String::new(),
-            [only] => only.title().to_owned(),
-            units => format!("Army of {} units", units.len()),
+        match self.army_id_of(id) {
+            Some(army) => self.army_name(army),
+            None => self.militia(id).map_or_else(String::new, |m| m.title().to_owned()),
         }
     }
 
@@ -98,8 +160,9 @@ impl DaySave {
         let joining: Vec<MilitiaId> = self.army_of(other).iter().map(|m| m.id).collect();
         let name = self.marching_title(other);
         let first = self.militia(unit).ok_or("There is no such militia.")?;
-        // An army that is already there keeps its id. (One a unit was left alone in is as good as none, and may be used again.)
-        let (army, at, with) = (first.army.unwrap_or_else(ArmyId::new), (first.x, first.z), first.title().to_owned());
+        // An army that is already there keeps its id, and so its name: `unit`'s, or else the one that is joining it.
+        let army = self.army_id_of(unit).or_else(|| self.army_id_of(other)).unwrap_or_else(ArmyId::new);
+        let (at, with) = ((first.x, first.z), first.title().to_owned());
         for militia in self.militias.iter_mut() {
             if militia.id == unit {
                 militia.army = Some(army);
@@ -192,7 +255,7 @@ mod tests {
 
         assert_eq!(day.army_of(c).iter().map(|m| m.id).collect::<Vec<_>>(), [a, b, c]);
         assert!(day.militias.iter().all(|m| (m.x, m.z) == (0.0, 0.0)), "they stand where the one joined does");
-        assert_eq!((day.marching_points(c), day.marching_daily_points(c), day.marching_title(c).as_str()), (200, 200, "Army of 3 units"));
+        assert_eq!((day.marching_points(c), day.marching_daily_points(c), day.marching_title(c).as_str()), (200, 200, default_name(day.militias[0].army.unwrap()).as_str()));
         // The biggest stands for them on the map.
         let followers: Vec<bool> = day.militias.iter().map(|m| is_follower(&day.militias, m)).collect();
         assert_eq!(followers, [true, false, true]);
@@ -250,6 +313,35 @@ mod tests {
         assert!(!day.in_army(a) && !day.in_army(b));
         assert_eq!(day.militia(b).map(|m| (m.x, m.z)), Some((30.0, 0.0)));
         assert!(day.break_up_army(a, &[]).is_err());
+    }
+
+    #[test]
+    fn an_army_keeps_the_name_it_is_given_until_it_is_no_more() {
+        let (mut day, ids) = day_with(&[100, 100, 100]);
+        let [a, b, c] = ids[..] else { panic!() };
+        day.join_army(a, b, BOTH).unwrap();
+        let army = day.army_id_of(a).unwrap();
+        assert_eq!(day.army_name(army), default_name(army));
+
+        day.rename_army(army, "  Northern Host ").unwrap();
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), format!("{} is renamed Northern Host", default_name(army)));
+        let before = day.clone();
+        day.rename_army(army, "Northern Host").unwrap();
+        assert!(day.rename_army(army, "  ").is_err() && day.rename_army(ArmyId::new(), "Host").is_err());
+        assert_eq!(day, before);
+
+        // A unit that joins it, or that it is brought to, marches under its name.
+        day.join_army(c, a, BOTH).unwrap();
+        assert_eq!((day.army_id_of(c), day.marching_title(c).as_str()), (Some(army), "Northern Host"));
+        let saved: DaySave = serde_json::from_str(&serde_json::to_string(&day).unwrap()).unwrap();
+        assert_eq!(saved, day);
+        assert_eq!(day.following(day.date.next()).army_name(army), "Northern Host");
+
+        // Broken up, it is gone: the next day forgets its name, and a new army is not called by it.
+        day.break_up_army(a, &[]).unwrap();
+        assert!(day.army_units(army).is_empty() && day.following(day.date.next()).armies.is_empty());
+        day.join_army(a, b, BOTH).unwrap();
+        assert_ne!(day.army_id_of(a), Some(army));
     }
 
     #[test]

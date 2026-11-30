@@ -17,12 +17,14 @@ use crate::movement_mesh;
 use crate::path::{Kind, PathPiece};
 use crate::path_view::PathRenderer;
 
-const PANEL_SIZE: Vec2 = Vec2::new(500.0, 70.0);
+const PANEL_SIZE: Vec2 = Vec2::new(500.0, 94.0);
 const PANEL_MARGIN: f32 = 12.0;
 
 /// What changed in the militia panel.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PanelAction {
+    /// The title was clicked, to change the name.
+    Rename,
     /// The player asked for the militia's popup.
     Details,
     /// The player put the militia away.
@@ -132,28 +134,52 @@ pub fn panel_rect() -> Rect {
     Rect::new((screen_width() - PANEL_SIZE.x) * 0.5, screen_height() - hud::FOOTER_HEIGHT - PANEL_MARGIN - PANEL_SIZE.y, PANEL_SIZE.x, PANEL_SIZE.y)
 }
 
+/// Where the textbox for the name of the selected army goes on the panel.
+pub fn name_rect() -> Rect {
+    let panel = panel_rect();
+    Rect::new(panel.x + 10.0, panel.y + 8.0, panel.w - 18.0 - 74.0 * 2.0 - 8.0 - 20.0, 28.0)
+}
+
 /// Draws the panel for the selected militia or ship called `title`, which has `points` movement points left of the `full` it gets each
-/// day, and says what the player clicked on it, if anything.
-pub fn panel(style: &Style, title: &str, points: u32, full: u32, error: Option<&str>) -> Option<PanelAction> {
+/// day, and says what the player clicked on it, if anything. The title can be clicked only if it is `renamable`.
+pub fn panel(style: &Style, title: &str, renamable: bool, points: u32, full: u32, error: Option<&str>) -> Option<PanelAction> {
     let panel = panel_rect();
     let mouse = Vec2::from(mouse_position());
     style::card(panel, 12.0, style::GLASS);
-    style.text_mid(title, panel.x + 18.0, panel.y + 22.0, 16, Weight::Semibold, style::TEXT);
+    // The title and the buttons are on the top line, and each of what is said about moving is on a line of its own under
+    // them, so that none of it runs into the buttons.
+    let buttons_left = panel.right() - 18.0 - 74.0 * 2.0 - 8.0;
+    // A long title is cut short of the buttons, and of the word that comes up beside one that can be changed.
+    let room = buttons_left - panel.x - 18.0 - 70.0;
+    let mut title = title.to_owned();
+    while title.chars().count() > 4 && style.measure(&title, 16, Weight::Semibold).width > room {
+        title.pop();
+        title.pop();
+        title.push('…');
+    }
+    let title = title.as_str();
+    // A title that can be changed is clicked to change it, and says so under the mouse.
+    let name = Rect::new(panel.x + 12.0, panel.y + 9.0, style.measure(title, 16, Weight::Semibold).width + 12.0, 26.0);
+    let over_name = renamable && name.contains(mouse);
+    if over_name {
+        style::rounded_rect(name, 6.0, style::HOVER);
+        style.text_mid("Rename", name.right() + 8.0, panel.y + 22.0, 12, Weight::Regular, style::ACCENT);
+    }
+    style.text_mid(title, panel.x + 18.0, panel.y + 22.0, 16, Weight::Semibold, if over_name { style::ACCENT_HOVER } else { style::TEXT });
     let status = format!("{points} of {full} movement points left");
     let color = if points == 0 { style::ERROR } else { style::TEXT_MUTED };
-    style.text_mid(&status, panel.x + 18.0, panel.y + 46.0, 13, Weight::Regular, color);
+    style.text_mid(&status, panel.x + 18.0, panel.y + 52.0, 13, Weight::Regular, color);
     let hint = match (error, points) {
         (Some(error), _) => error,
         (None, 0) => "It can't move again today",
         _ => "Click a tinted spot to move there",
     };
-    let hint_x = panel.x + 18.0 + style.measure(&status, 13, Weight::Regular).width + 14.0;
-    style.text_mid(hint, hint_x, panel.y + 46.0, 13, Weight::Regular, if error.is_some() { style::ERROR } else { style::TEXT_MUTED });
+    style.text_mid(hint, panel.x + 18.0, panel.y + 74.0, 13, Weight::Regular, if error.is_some() { style::ERROR } else { style::TEXT_MUTED });
 
-    let mut action = None;
     let clicked = is_mouse_button_pressed(MouseButton::Left);
+    let mut action = (clicked && over_name).then_some(PanelAction::Rename);
     for (n, (label, what)) in [("Details", PanelAction::Details), ("Close", PanelAction::Deselect)].into_iter().enumerate() {
-        let button = Rect::new(panel.right() - 18.0 - 74.0 * (2 - n) as f32 - 8.0 * (1 - n) as f32, panel.y + 20.0, 74.0, 30.0);
+        let button = Rect::new(buttons_left + 82.0 * n as f32, panel.y + 8.0, 74.0, 28.0);
         let over = button.contains(mouse);
         style::rounded_rect(button, 8.0, if over { style::BORDER_STRONG } else { style::HOVER });
         style.text_centered(label, button, 13, Weight::Semibold, style::TEXT);

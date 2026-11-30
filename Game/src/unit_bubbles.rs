@@ -74,7 +74,7 @@ pub fn bubbles(world: &World, day: &DaySave, walks: &Walks, eye: Vec3) -> Vec<Bu
     let militias = day.militias.iter().filter(|m| !m.is_inside() && !army::is_follower(&day.militias, m)).filter_map(|militia| {
         let at = walks.position(militia);
         pieces::within_view(eye, at.x, at.y).then(|| Bubble {
-            over: over(&Token::at(world, militia_view::look(militia), at.x, at.y, eye)),
+            over: over(&Token::at(world, militia_view::look_on_map(&day.militias, militia), at.x, at.y, eye)),
             country: country(militia.country),
             // An army has the one bubble, for how far it can march, and says it is under siege if any of it is.
             moves: share(day.marching_points(militia.id), day.marching_daily_points(militia.id)),

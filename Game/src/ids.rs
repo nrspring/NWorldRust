@@ -172,6 +172,13 @@ impl MilitiaId {
     }
 }
 
+impl ArmyId {
+    /// The first part of the id, up to its first hyphen: eight hexadecimal digits, like "3f9a2b1c".
+    pub fn short(self) -> String {
+        self.0.hyphenated().to_string().chars().take(8).collect()
+    }
+}
+
 impl ShipId {
     /// The first part of the id, up to its first hyphen: eight hexadecimal digits, like "3f9a2b1c".
     pub fn short(self) -> String {

@@ -26,6 +26,7 @@ use crate::saves::DAY_VERSION;
 use crate::title_type::TitleType;
 use crate::gatherer::Gatherer;
 use crate::militia::Militia;
+use crate::army::ArmyName;
 use crate::ship::Ship;
 use crate::barracks::Barracks;
 use crate::shipyard::Shipyard;
@@ -143,6 +144,9 @@ pub struct DaySave {
     /// The militia that have been raised, each owned by a country. Carried forward from day to day.
     #[serde(default)]
     pub militias: Vec<Militia>,
+    /// The names the player has given armies (see [`crate::army`]). Carried forward from day to day while the army lasts.
+    #[serde(default)]
+    pub armies: Vec<ArmyName>,
     /// The shipyards that have been built, each owned by a country. Carried forward from day to day.
     #[serde(default)]
     pub shipyards: Vec<Shipyard>,
@@ -162,13 +166,15 @@ pub struct DaySave {
 
 impl DaySave {
     pub fn new(date: Date, map: &str) -> Self {
-        Self { version: DAY_VERSION, date, map: map.to_owned(), title_types: Vec::new(), countries: Vec::new(), former_countries: Vec::new(), player: None, people: Vec::new(), cities: Vec::new(), region_owners: Vec::new(), paths: Vec::new(), roads: Vec::new(), region_names: Vec::new(), river_names: Vec::new(), lake_names: Vec::new(), places: Vec::new(), failed: Vec::new(), bridges: Vec::new(), bridge_links: Vec::new(), road_links: Vec::new(), gatherers: Vec::new(), militias: Vec::new(), shipyards: Vec::new(), ships: Vec::new(), barracks: Vec::new(), forts: Vec::new(), newsreel: Vec::new() }
+        Self { version: DAY_VERSION, date, map: map.to_owned(), title_types: Vec::new(), countries: Vec::new(), former_countries: Vec::new(), player: None, people: Vec::new(), cities: Vec::new(), region_owners: Vec::new(), paths: Vec::new(), roads: Vec::new(), region_names: Vec::new(), river_names: Vec::new(), lake_names: Vec::new(), places: Vec::new(), failed: Vec::new(), bridges: Vec::new(), bridge_links: Vec::new(), road_links: Vec::new(), gatherers: Vec::new(), militias: Vec::new(), armies: Vec::new(), shipyards: Vec::new(), ships: Vec::new(), barracks: Vec::new(), forts: Vec::new(), newsreel: Vec::new() }
     }
 
     /// The save of the day after this one, as it starts: with everything that is still there, an empty newsreel, and no
     /// deleted countries, both of which are only about the day they happened on.
     pub fn following(&self, date: Date) -> Self {
-        Self { date, newsreel: Vec::new(), former_countries: Vec::new(), ..self.clone() }
+        let mut next = Self { date, newsreel: Vec::new(), former_countries: Vec::new(), ..self.clone() };
+        next.forget_gone_armies();
+        next
     }
 
     /// The day after this one, as it starts: everything that carries forward (see [`following`](Self::following)),

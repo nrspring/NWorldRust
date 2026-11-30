@@ -139,6 +139,8 @@ pub enum Event {
     ChildNamed { name: String, parent: String },
     /// The subject is a militia, called `with`, which the units called `name` joined, making an army of `units` units.
     ArmyJoined { name: String, with: String, units: u32 },
+    /// The subject is a militia in an army that was called `from`, and is now called `to`.
+    ArmyRenamed { from: String, to: String },
     /// The subject is a militia, called `name`, which left its army.
     ArmyLeft { name: String },
     /// The subject is a militia, called `name`, whose army of `units` units was broken up.
@@ -833,6 +835,7 @@ impl News {
                 }
             }
             Event::ArmyJoined { ref name, ref with, units } => format!("{name} joins {with} in an army of {units} units"),
+            Event::ArmyRenamed { ref from, ref to } => format!("{from} is renamed {to}"),
             Event::ArmyLeft { ref name } => format!("{name} leaves its army"),
             Event::ArmyBrokenUp { ref name, ref units } => format!("The army of {units} units that {name} marched in is broken up"),
             Event::ArmyMoved { units, points, region } => {

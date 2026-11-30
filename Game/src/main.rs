@@ -5,6 +5,8 @@
 mod advance_popup;
 mod alerts;
 mod army;
+mod army_popup;
+mod name_box;
 mod idle_units;
 mod upkeep;
 mod upkeep_popup;
@@ -130,6 +132,8 @@ use destroy_tool::DestroyTool;
 use gatherer::GathererKind;
 use gatherer_popup::GathererPopup;
 use militia_popup::MilitiaPopup;
+use army_popup::ArmyPopup;
+use name_box::NameBox;
 use movement_view::{MovementView, PanelAction};
 use people_dropdown::{PeopleDropdown, PeoplePick};
 use person_popup::PersonPopup;
@@ -367,6 +371,9 @@ async fn main() {
     let mut shipyard_popup = ShipyardPopup::default();
     // The popup for the militia that was clicked.
     let mut militia_popup = MilitiaPopup::default();
+    // The popup of an army, and the textbox over its name, while it is being renamed.
+    let mut army_popup = ArmyPopup::default();
+    let mut renaming: Option<NameBox> = None;
     // The popup for a new name for a militia: its id, and the popup.
     let mut naming_militia: Option<(ids::MilitiaId, Popup)> = None;
     // The popup for a new name for a fort: its id, and the popup.
@@ -421,7 +428,9 @@ async fn main() {
         if is_key_pressed(KeyCode::Escape) {
             // Esc first backs out of the countries menu, or closes the options, or gives up on naming a
             // city, and only then quits.
-            if claim_prompt.is_open() {
+            if renaming.is_some() {
+                renaming = None;
+            } else if claim_prompt.is_open() {
                 claim_prompt.escape();
             } else if treasury.is_open() {
                 treasury.escape();
@@ -441,6 +450,8 @@ async fn main() {
                 person_popup.escape();
             } else if militia_popup.is_open() {
                 militia_popup.escape();
+            } else if army_popup.is_open() {
+                army_popup.escape();
             } else if ship_popup.is_open() {
                 ship_popup.escape();
             } else if upkeep_popup.is_open() {
@@ -529,7 +540,7 @@ async fn main() {
         }
 
         // While a popup is up, typing is for it and not for the camera.
-        let modal = asking.is_some() || naming_city.is_some() || naming_region.is_some() || naming_water.is_some() || naming_place.is_some() || naming_militia.is_some() || naming_fort.is_some() || naming_ship.is_some() || noting.is_some() || introducing.is_some() || editing_person.is_some() || claim_prompt.is_open() || treasury.is_open() || country_menu.is_open() || city_popup.is_open() || gatherer_popup.is_open() || shipyard_popup.is_open() || barracks_popup.is_open() || fort_popup.is_open() || person_popup.is_open() || militia_popup.is_open() || ship_popup.is_open() || upkeep_popup.is_open() || advance_popup.is_open();
+        let modal = asking.is_some() || naming_city.is_some() || naming_region.is_some() || naming_water.is_some() || naming_place.is_some() || naming_militia.is_some() || naming_fort.is_some() || naming_ship.is_some() || noting.is_some() || introducing.is_some() || editing_person.is_some() || claim_prompt.is_open() || treasury.is_open() || country_menu.is_open() || city_popup.is_open() || gatherer_popup.is_open() || shipyard_popup.is_open() || barracks_popup.is_open() || fort_popup.is_open() || person_popup.is_open() || militia_popup.is_open() || army_popup.is_open() || ship_popup.is_open() || upkeep_popup.is_open() || advance_popup.is_open();
         if modal {
             toolbar.close();
         }
@@ -537,7 +548,9 @@ async fn main() {
         // options (which has the footer).
         let mouse = Vec2::from(mouse_position());
         let over_interface = hud::header_rect().contains(mouse) || options_ui.has_mouse(mouse) || overlays_ui.has_mouse(mouse) || toolbar.has_mouse(mouse) || alerts_ui.has_mouse(mouse) || idle_units_ui.has_mouse(mouse) || battle_panel.has_mouse(mouse) || country_dropdown.has_mouse(mouse) || people_dropdown.has_mouse(mouse) || newsreel_panel.has_mouse(mouse) || path_tool.has_mouse(mouse) || road_tool.has_mouse(mouse) || bridge_tool.has_mouse(mouse) || destroy_tool.has_mouse(mouse) || gatherer_tools.iter().any(|tool| tool.has_mouse(mouse)) || shipyard_tools.iter().any(|tool| tool.has_mouse(mouse)) || barracks_tools.iter().any(|tool| tool.has_mouse(mouse)) || fort_tool.has_mouse(mouse) || ((selected_militia.is_some() || selected_ship.is_some() || selected_person.is_some()) && movement_view::panel_rect().contains(mouse));
-        if modal {
+        // While a name is being typed, the keys and the map are not for anything else, though what is on the screen stays.
+        let typing = renaming.is_some();
+        if modal || typing {
             camera.skip_frame();
         } else {
             camera.update(&world, dt, !over_interface);
@@ -732,7 +745,7 @@ async fn main() {
 
         // A click on the map (a drag is for the camera) places the first city, and after that opens the
         // popup of the city clicked.
-        let clicked = clicks.update(!modal && !over_interface);
+        let clicked = clicks.update(!modal && !typing && !over_interface);
         // A click on the map puts away a menu of tools that was left open.
         if clicked {
             toolbar.close();
@@ -904,7 +917,11 @@ async fn main() {
                 selected_ship = None;
                 selected_person = None;
                 if selected_militia == Some(id) {
-                    militia_popup.open(id);
+                    // An army has a popup of its own.
+                    match day.army_id_of(id) {
+                        Some(army) => army_popup.open(army),
+                        None => militia_popup.open(id),
+                    }
                 } else {
                     selected_militia = Some(id);
                 }
@@ -1323,8 +1340,14 @@ async fn main() {
             }
             if let Some(militia) = selected_militia.and_then(|id| day.militia(id)) {
                 let id = militia.id;
-                match movement_view::panel(&style, &day.marching_title(id), day.marching_points(id), day.marching_daily_points(id), move_error.as_deref()) {
-                    Some(PanelAction::Details) => militia_popup.open(id),
+                // An army can be renamed from here, by its name.
+                let army = day.army_id_of(id);
+                match movement_view::panel(&style, &day.marching_title(id), army.is_some(), day.marching_points(id), day.marching_daily_points(id), move_error.as_deref()) {
+                    Some(PanelAction::Rename) => renaming = army.map(|army| NameBox::new(army, name_box::Place::Bar, &day.army_name(army))),
+                    Some(PanelAction::Details) => match day.army_id_of(id) {
+                        Some(army) => army_popup.open(army),
+                        None => militia_popup.open(id),
+                    },
                     Some(PanelAction::Deselect) => {
                         selected_militia = None;
                         move_error = None;
@@ -1334,24 +1357,24 @@ async fn main() {
             }
             if let Some(person) = selected_person.and_then(|id| day.person(id)) {
                 let id = person.id;
-                match movement_view::panel(&style, &person.name, person.points, movement::DAILY_POINTS, move_error.as_deref()) {
+                match movement_view::panel(&style, &person.name, false, person.points, movement::DAILY_POINTS, move_error.as_deref()) {
                     Some(PanelAction::Details) => person_popup.open(id),
                     Some(PanelAction::Deselect) => {
                         selected_person = None;
                         move_error = None;
                     }
-                    None => {}
+                    Some(PanelAction::Rename) | None => {}
                 }
             }
             if let Some(ship) = selected_ship.and_then(|id| day.ship(id)) {
                 let id = ship.id;
-                match movement_view::panel(&style, ship.title(), ship.points, movement::DAILY_POINTS, move_error.as_deref()) {
+                match movement_view::panel(&style, ship.title(), false, ship.points, movement::DAILY_POINTS, move_error.as_deref()) {
                     Some(PanelAction::Details) => ship_popup.open(id),
                     Some(PanelAction::Deselect) => {
                         selected_ship = None;
                         move_error = None;
                     }
-                    None => {}
+                    Some(PanelAction::Rename) | None => {}
                 }
             }
             if let Some(city) = hovered.and_then(|id| day.city(id)) {
@@ -1629,7 +1652,11 @@ async fn main() {
             }
         }
 
-        if let Some(change) = militia_popup.show(&style, &day, &world) {
+        // A militia popup that comes up from the army's is drawn from the next frame on.
+        let army_change = army_popup.show(&style, &day, &world, militia_popup.is_open(), renaming.is_some());
+        let militia_change = militia_popup.show(&style, &day, &world);
+        let from_army = army_change.is_some();
+        if let Some(change) = army_change.or(militia_change) {
             // Only keep the change if it is saved too. A militia that is still marching to where it was moved can't be
             // combined or split until it has got there.
             let mut updated = day.clone();
@@ -1645,9 +1672,58 @@ async fn main() {
                         selected_militia = None;
                     }
                     day = updated;
+                    // Units that have just been put together are shown as the army they now are.
+                    if let militia_popup::Change::JoinArmy { unit, .. } = change {
+                        if let Some(army) = day.army_id_of(unit).filter(|_| !from_army) {
+                            militia_popup.close();
+                            army_popup.open(army);
+                        }
+                    }
                 }
+                Err(message) if from_army => army_popup.fail(message),
                 Err(message) => militia_popup.fail(message),
             }
+        }
+        if let Some(army) = militia_popup.take_army() {
+            army_popup.open(army);
+        }
+        if let Some(id) = army_popup.take_details() {
+            militia_popup.open(id);
+        }
+        if let Some((army, place)) = army_popup.take_rename() {
+            renaming = Some(NameBox::new(army, place, &day.army_name(army)));
+        }
+        // The textbox goes over the name, wherever that is, once what it is on has been drawn.
+        let mut renamed = false;
+        if let Some(name_box) = renaming.as_mut() {
+            let on_bar = name_box.place == name_box::Place::Bar;
+            let (rect, size) = match name_box.place {
+                name_box::Place::Bar => (movement_view::name_rect(), 16),
+                name_box::Place::Title => (army_popup.name_rect(name_box.place), 20),
+                name_box::Place::Row => (army_popup.name_rect(name_box.place), 14),
+            };
+            // It goes if what it was on has: the army, its popup, or the bar.
+            let there = !day.army_units(name_box.army).is_empty()
+                && if on_bar { !modal && selected_militia.and_then(|id| day.army_id_of(id)) == Some(name_box.army) } else { army_popup.is_open() };
+            let done = if there { name_box.show(&style, rect, size) } else { None };
+            match done {
+                Some(name_box::Done::Save(typed)) => {
+                    // Only keep the name if it is saved too.
+                    let mut updated = day.clone();
+                    match updated.rename_army(name_box.army, &typed).and_then(|()| autosave.save_now(&saves, &updated)) {
+                        Ok(()) => {
+                            day = updated;
+                            renamed = true;
+                        }
+                        Err(message) => name_box.fail(message),
+                    }
+                }
+                Some(name_box::Done::GiveUp) => renamed = true,
+                None => renamed = !there,
+            }
+        }
+        if renamed {
+            renaming = None;
         }
 
         if let Some(change) = ship_popup.show(&style, &day, &world) {

@@ -20,6 +20,8 @@
 //! - **Cavalry** are militia that have been trained at a stable: up to three horsemen, each a rider in steel with a lance on a bay,
 //!   dark or grey horse with a saddle cloth of the country's color, on a copper rim, with a pennant. A stable is a long barn with a
 //!   red roof beside a fenced paddock with a horse in it.
+//! - **An army**, units that march together, is a command post on a bigger base with a crimson rim: a tent with a pennant, a tall
+//!   war banner and a guard of soldiers.
 //! - **A town** stands for a whole city on a battle map: three houses and a church with a spire on a square plot.
 //! - **People** are one figure on a round silver rim: in the country's colors, with a gold cap and a staff.
 //! - **Warships** are hulls with sails, in a gold ring on the water: a small one has one mast and a striped sail, and a large one is
@@ -45,6 +47,8 @@ pub enum Look {
     Archers { figures: usize },
     /// A militia of `figures` horsemen (1 to 3) that has been trained as cavalry.
     Cavalry { figures: usize },
+    /// An army: units that march together, whatever they are.
+    Army,
     /// A person of a country: one figure with a staff.
     Person,
     /// A warship, small or large.
@@ -76,6 +80,7 @@ impl Look {
     pub fn reach(self) -> f32 {
         match self {
             Look::Militia { .. } | Look::Archers { .. } | Look::Cavalry { .. } | Look::Person => UNIT,
+            Look::Army => ARMY,
             Look::Ship { large } => if large { 1.3 } else { 1.0 },
             Look::Transport { size } => 0.85 + 0.15 * size as f32,
             Look::Woodcutter | Look::Stonecutter => 1.0,
@@ -99,6 +104,7 @@ impl Look {
             Look::Militia { trained, .. } => UNIT * if trained { 1.75 } else { 1.6 },
             Look::Archers { .. } => UNIT * 1.6,
             Look::Person => UNIT * 1.65,
+            Look::Army => ARMY * 2.0,
             Look::Cavalry { .. } => UNIT * 1.7,
             Look::Ship { large } => if large { 1.95 } else { 1.45 },
             Look::Transport { size } => 1.1 + 0.2 * size as f32,
@@ -126,6 +132,8 @@ impl Look {
 
 /// How big a militia is drawn, against the radius of a token: a little bigger, so that it is as easy to see as a building.
 const UNIT: f32 = 1.15;
+/// How big an army is drawn, against the radius of a token: bigger than any one unit.
+const ARMY: f32 = 1.45;
 
 /// The time, in seconds, that things that move go by, and whether a gatherer is working (its wheels turn and its fires smoke
 /// only then).
@@ -142,6 +150,7 @@ pub fn build(m: &mut Model, look: Look, country: Color, moment: Moment) {
         Look::Archers { figures } => m.scaled(Vec3::ZERO, UNIT, |m| archers(m, figures, country, moment.time)),
         Look::Cavalry { figures } => m.scaled(Vec3::ZERO, UNIT, |m| cavalry(m, figures, country, moment.time)),
         Look::Person => m.scaled(Vec3::ZERO, UNIT, |m| a_person(m, country, moment.time)),
+        Look::Army => m.scaled(Vec3::ZERO, ARMY, |m| an_army(m, country, moment.time)),
         Look::Ship { large } => ship(m, large, country, moment.time),
         Look::Transport { size } => transport(m, size, country, moment.time),
         Look::Woodcutter => woodcutter(m, country),
@@ -187,6 +196,16 @@ pub fn build_simple(m: &mut Model, look: Look, country: Color) {
             }
             m.rod(v(-0.62, floor, -0.5), v(-0.62, floor + 1.38, -0.5), 0.03, WOOD_DARK);
             m.cuboid(v(-0.62, floor + 1.24, -0.5 + 0.2), v(0.02, 0.26, 0.4), country, Finish::Matte);
+        }),
+        Look::Army => m.scaled(Vec3::ZERO, ARMY, |m| {
+            let floor = unit_base(m, ARMY_RIM, country);
+            m.column(v(-0.32, floor, 0.24), 0.42, 0.0, 0.7, 8, CLOTH, Finish::Matte);
+            for z in [-0.36, 0.0, 0.36] {
+                m.column(v(0.46, floor, z), 0.16, 0.1, 0.7, 6, country, Finish::Matte);
+                m.ball(v(0.46, floor + 0.82, z), v(0.13, 0.13, 0.13), 6, STEEL, Finish::Metal);
+            }
+            m.rod(v(-0.1, floor, -0.38), v(-0.1, floor + 1.84, -0.38), 0.045, WOOD_DARK);
+            m.cuboid(v(-0.1 - 0.34, floor + 1.55, -0.38), v(0.68, 0.46, 0.03), country, Finish::Matte);
         }),
         Look::Person => m.scaled(Vec3::ZERO, UNIT, |m| {
             let floor = unit_base(m, SILVER, country);
@@ -374,6 +393,7 @@ const ARCHER_GREEN: Color = c(0.26, 0.40, 0.22);
 /// The copper of the rim of cavalry's base, and the coats a horse can have: bay, dark brown and grey.
 /// The silver of the rim of a person's base.
 const SILVER: Color = c(0.84, 0.86, 0.90);
+const ARMY_RIM: Color = c(0.70, 0.10, 0.14);
 const CAVALRY_RIM: Color = c(0.72, 0.40, 0.24);
 const HORSE_COATS: [Color; 3] = [c(0.48, 0.29, 0.16), c(0.20, 0.16, 0.14), c(0.74, 0.72, 0.66)];
 
@@ -632,6 +652,25 @@ fn militia(m: &mut Model, figures: usize, trained: bool, country: Color, time: f
         m.scaled(v(x * 1.1, floor, z * 1.1), FIGURE, |m| person(m, Vec3::ZERO, face, kit));
     }
     flag(m, v(-0.62, floor, -0.5), if trained { 1.5 } else { 1.38 }, country, time, trained, 1.0);
+}
+
+/// An army, standing on a crimson rim: the commander's tent with a pennant, a tall war banner, and a guard of three soldiers.
+fn an_army(m: &mut Model, country: Color, time: f32) {
+    let floor = unit_base(m, ARMY_RIM, country);
+    // The tent, of pale cloth with a band of the country's color round its foot and a dark way in, and a pennant on its point.
+    let tent = v(-0.32, floor, 0.24);
+    m.column(tent, 0.42, 0.42, 0.2, 12, country, Finish::Matte);
+    m.column(tent + Vec3::Y * 0.2, 0.46, 0.02, 0.52, 12, CLOTH, Finish::Matte);
+    m.cuboid(tent + v(0.42, 0.1, 0.0), v(0.03, 0.2, 0.18), WOOD_DARK, Finish::Matte);
+    flag(m, tent + Vec3::Y * 0.7, 0.34, country, time, false, 0.55);
+    // The guard in front.
+    for (k, z) in [-0.36, 0.0, 0.36].into_iter().enumerate() {
+        let kit = Kit { tunic: country, armor: true, legs: c(0.24, 0.24, 0.26), hat: Hat::Helmet(GOLD), reach: 0.98, shield: Some(country), arms: Arms::Spear };
+        let face = (k as f32 - 1.0) * 0.12;
+        m.scaled(v(0.46, floor, z), 1.05, |m| person(m, Vec3::ZERO, face, kit));
+    }
+    // And the war banner over them all.
+    flag(m, v(-0.1, floor, -0.38), 1.8, country, time, true, 1.4);
 }
 
 /// A person of a country, standing on a silver rim: in the country's colors, with a gold cap and a staff.
@@ -1544,7 +1583,7 @@ mod tests {
     use super::*;
 
     const COUNTRY: Color = Color::new(0.2, 0.4, 0.9, 1.0);
-    const ALL: [Look; 30] = [
+    const ALL: [Look; 31] = [
         Look::Militia { figures: 1, trained: false },
         Look::Militia { figures: 5, trained: false },
         Look::Militia { figures: 3, trained: true },
@@ -1553,6 +1592,7 @@ mod tests {
         Look::Cavalry { figures: 1 },
         Look::Cavalry { figures: 3 },
         Look::Person,
+        Look::Army,
         Look::Ship { large: false },
         Look::Ship { large: true },
         Look::Transport { size: 1 },
