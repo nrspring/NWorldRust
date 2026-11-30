@@ -16,6 +16,7 @@ use crate::country::resource_name;
 use crate::format::{money, thousands, thousands_u64};
 use crate::hud;
 use crate::ids::CountryId;
+use crate::name_box::{self, At, Done, NameBox, Subject};
 use crate::popup::{self, Icon, Popup};
 use crate::rgb::Rgb;
 
@@ -75,7 +76,6 @@ enum Screen {
     Info(CountryId),
     List,
     Adding(Popup),
-    Renaming(CountryId, Popup),
     Coloring(ColorPicker),
     /// Asking whether to really delete this country.
     Deleting(CountryId),
@@ -99,6 +99,9 @@ pub struct CountryMenu {
     /// scrolled.
     heir: Option<CountryId>,
     heir_scroll: usize,
+    /// The textbox over the name of a country that is being renamed, on its card or in the list, and where it goes.
+    renaming: Option<NameBox>,
+    name_rect: Rect,
 }
 
 impl CountryMenu {
@@ -119,6 +122,7 @@ impl CountryMenu {
             self.fresh = true;
             self.error = None;
             self.from_card = None;
+            self.renaming = None;
             self.opened_at = now;
         }
     }
@@ -148,6 +152,7 @@ impl CountryMenu {
 
     fn show_list(&mut self, highlight: usize) {
         self.from_card = None;
+        self.renaming = None;
         self.screen = Screen::List;
         self.fresh = true;
         self.error = None;
@@ -157,16 +162,24 @@ impl CountryMenu {
 
     /// What Esc does: back from a popup to the list, and from the list to the game.
     pub fn escape(&mut self) {
+        // A name being typed is given up first.
+        if self.renaming.take().is_some() {
+            return;
+        }
         match self.screen {
-            Screen::Adding(_) | Screen::Renaming(..) | Screen::Coloring(_) | Screen::Deleting(_) => self.back(),
+            Screen::Adding(_) | Screen::Coloring(_) | Screen::Deleting(_) => self.back(),
             Screen::Info(_) | Screen::List | Screen::Closed => self.screen = Screen::Closed,
         }
     }
 
     /// Shows why `choice`, which `show` gave, couldn't be done.
     pub fn fail(&mut self, message: String) {
+        if let Some(name_box) = &mut self.renaming {
+            name_box.fail(message);
+            return;
+        }
         match &mut self.screen {
-            Screen::Adding(popup) | Screen::Renaming(_, popup) => popup.fail(message),
+            Screen::Adding(popup) => popup.fail(message),
             Screen::Coloring(_) | Screen::Deleting(_) => {
                 self.back();
                 self.error = Some(message);
@@ -186,7 +199,12 @@ impl CountryMenu {
             Choice::Add(_) => self.show_list(day.countries.len().saturating_sub(1)),
             // Stays on what the country has, which now shows nothing broken.
             Choice::RepairWays(_) => self.error = None,
-            Choice::Rename(id, _) | Choice::Recolor(id, _) => {
+            // The name was changed where it is, so that is where it stays.
+            Choice::Rename(..) => {
+                self.renaming = None;
+                self.error = None;
+            }
+            Choice::Recolor(id, _) => {
                 self.highlight = day.countries.iter().position(|c| c.id == *id).unwrap_or(0);
                 self.back();
             }
@@ -199,10 +217,6 @@ impl CountryMenu {
         match &mut self.screen {
             Screen::Closed => None,
             Screen::Adding(popup) => popup.show(style).map(|typed| Choice::Add(typed.into_iter().next().unwrap_or_default())),
-            Screen::Renaming(id, popup) => {
-                let id = *id;
-                popup.show(style).map(|typed| Choice::Rename(id, typed.into_iter().next().unwrap_or_default()))
-            }
             Screen::Coloring(picker) => match picker.show(style) {
                 Some(Outcome::Save(color)) => Some(Choice::Recolor(picker.country(), color)),
                 Some(Outcome::Cancel) => {
@@ -217,9 +231,28 @@ impl CountryMenu {
             }
             Screen::Info(id) => {
                 let id = *id;
-                self.info(style, day, id)
+                let choice = self.info(style, day, id);
+                self.type_name(style, 20).or(choice)
             }
-            Screen::List => self.list(style, day),
+            Screen::List => {
+                let choice = self.list(style, day);
+                self.type_name(style, 15).or(choice)
+            }
+        }
+    }
+
+    /// Draws the textbox over the name being changed, if one is, with letters of `size`, and returns the renaming asked for
+    /// when the player is done with it.
+    fn type_name(&mut self, style: &Style, size: u16) -> Option<Choice> {
+        let name_box = self.renaming.as_mut()?;
+        let Subject::Country(id) = name_box.subject else { return None };
+        match name_box.show(style, self.name_rect, size) {
+            Some(Done::Save(typed)) => Some(Choice::Rename(id, typed)),
+            Some(Done::GiveUp) => {
+                self.renaming = None;
+                None
+            }
+            None => None,
         }
     }
 
@@ -229,8 +262,10 @@ impl CountryMenu {
             self.screen = Screen::Closed;
             return None;
         };
-        let mouse = Vec2::from(mouse_position());
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !std::mem::take(&mut self.fresh);
+        // While a name is being typed the mouse is for the textbox.
+        let typing = self.renaming.is_some();
+        let mouse = if typing { vec2(f32::MIN, f32::MIN) } else { Vec2::from(mouse_position()) };
+        let clicked = !std::mem::take(&mut self.fresh) && is_mouse_button_pressed(MouseButton::Left) && !typing;
 
         let t = (((get_time() - self.opened_at) / FADE_IN).clamp(0.0, 1.0)) as f32;
         let ease = 1.0 - (1.0 - t) * (1.0 - t);
@@ -272,8 +307,8 @@ impl CountryMenu {
         let over_rename = rename.contains(mouse);
         style::rounded_rect(rename, 6.0, if over_rename { style::BORDER_STRONG } else { style::HOVER });
         style.text_centered("Rename", rename, 12, Weight::Semibold, if over_rename { style::TEXT } else { style::TEXT_MUTED });
-        let name = fit(style, &country.name, 20, Weight::Semibold, rename.x - 12.0 - text_x);
-        style.text(&name, text_x, card.y + PADDING + 17.0, 20, Weight::Semibold, style::TEXT);
+        let (title, over_title) = name_box::popup_title(style, &country.name, text_x, card.y + PADDING, rename.x - 12.0, mouse);
+        self.name_rect = Rect::new(title.x, title.y, card.right() - PADDING - title.x, title.h);
         style.text("The country you play", text_x, card.y + PADDING + 36.0, 12, Weight::Regular, style::TEXT_MUTED);
 
         // What it has: a label at the left and the amount at the right of each line.
@@ -347,9 +382,9 @@ impl CountryMenu {
 
         if clicked && over_switch {
             self.switch_country(day, id);
-        } else if clicked && over_rename {
-            self.from_card = Some(id);
-            self.screen = Screen::Renaming(id, Popup::rename_country(&country.name));
+        } else if clicked && (over_rename || over_title) {
+            self.renaming = NameBox::new(day, Subject::Country(id), At::Title);
+            self.error = None;
         } else if clicked && over_swatch {
             self.from_card = Some(id);
             self.screen = Screen::Coloring(ColorPicker::new(id, &country.name, country.color));
@@ -366,7 +401,7 @@ impl CountryMenu {
             return None;
         };
         let mouse = Vec2::from(mouse_position());
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !std::mem::take(&mut self.fresh);
+        let clicked = !std::mem::take(&mut self.fresh) && is_mouse_button_pressed(MouseButton::Left);
 
         let t = (((get_time() - self.opened_at) / FADE_IN).clamp(0.0, 1.0)) as f32;
         let ease = 1.0 - (1.0 - t) * (1.0 - t);
@@ -470,8 +505,10 @@ impl CountryMenu {
     }
 
     fn list(&mut self, style: &Style, day: &DaySave) -> Option<Choice> {
-        let mouse = Vec2::from(mouse_position());
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !std::mem::take(&mut self.fresh);
+        // While a name is being typed the mouse and the keys are for the textbox.
+        let typing = self.renaming.is_some();
+        let mouse = if typing { vec2(f32::MIN, f32::MIN) } else { Vec2::from(mouse_position()) };
+        let clicked = !std::mem::take(&mut self.fresh) && is_mouse_button_pressed(MouseButton::Left) && !typing;
         let current = day.player_country().map(|c| c.id);
         let count = day.countries.len();
         let rows = count.min(MAX_ROWS);
@@ -507,11 +544,11 @@ impl CountryMenu {
         self.scroll = self.scroll.min(count - rows);
 
         // The arrow keys move the pick, the mouse picks what it is over, and Enter chooses it.
-        let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
-        if is_key_pressed(KeyCode::Down) {
+        let enter = !typing && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter));
+        if !typing && is_key_pressed(KeyCode::Down) {
             self.highlight = (self.highlight + 1).min(count.saturating_sub(1));
         }
-        if is_key_pressed(KeyCode::Up) {
+        if !typing && is_key_pressed(KeyCode::Up) {
             self.highlight = self.highlight.saturating_sub(1);
         }
         self.scroll = self.scroll.clamp((self.highlight + 1).saturating_sub(rows), self.highlight);
@@ -524,11 +561,11 @@ impl CountryMenu {
             let place = self.scroll + row;
             let country = &day.countries[place];
             let rect = Rect::new(list.x + LIST_PADDING, list.y + LIST_PADDING + row as f32 * ROW_HEIGHT, list.w - LIST_PADDING * 2.0, ROW_HEIGHT);
-            let edit = Rect::new(rect.right() - 8.0 - 46.0, rect.center().y - 12.0, 46.0, 24.0);
+            let edit = Rect::new(rect.right() - 8.0 - 56.0, rect.center().y - 12.0, 56.0, 24.0);
             let delete = Rect::new(edit.x - 4.0 - 24.0, edit.y, 24.0, 24.0);
             let can_delete = day.delete_problem(country.id).is_none();
             let over_row = rect.contains(mouse);
-            if over_row && mouse_delta_position() != Vec2::ZERO {
+            if over_row && !typing && mouse_delta_position() != Vec2::ZERO {
                 self.highlight = place;
             }
             if self.highlight == place {
@@ -561,9 +598,13 @@ impl CountryMenu {
             let name = fit(style, &country.name, 15, weight, name_end - 8.0 - (rect.x + 62.0));
             style.text_mid(&name, rect.x + 62.0, rect.center().y, 15, weight, style::TEXT);
 
+            // The textbox goes over the name and the money of the one being renamed.
+            if self.renaming.as_ref().is_some_and(|b| b.subject == Subject::Country(country.id)) {
+                self.name_rect = Rect::new(rect.x + 56.0, rect.center().y - 14.0, delete.x - 8.0 - (rect.x + 56.0), 28.0);
+            }
             let over_edit = edit.contains(mouse);
             style::rounded_rect(edit, 6.0, if over_edit { style::BORDER_STRONG } else { style::HOVER });
-            style.text_centered("Edit", edit, 12, Weight::Semibold, if over_edit { style::TEXT } else { style::TEXT_MUTED });
+            style.text_centered("Rename", edit, 12, Weight::Semibold, if over_edit { style::TEXT } else { style::TEXT_MUTED });
             // Delete, a cross, only for a country that owns nothing.
             let over_delete = can_delete && delete.contains(mouse);
             if can_delete {
@@ -579,7 +620,7 @@ impl CountryMenu {
             if clicked && over_delete {
                 deleting = Some((country.id, place));
             } else if clicked && over_edit {
-                renaming = Some((country.id, country.name.clone(), place));
+                renaming = Some((country.id, place));
             } else if clicked && over_swatch {
                 coloring = Some((country.id, country.name.clone(), country.color, place));
             } else if clicked && over_row {
@@ -619,9 +660,12 @@ impl CountryMenu {
             self.screen = Screen::Deleting(id);
             return None;
         }
-        if let Some((id, name, place)) = renaming {
+        if let Some((id, place)) = renaming {
             self.highlight = place;
-            self.screen = Screen::Renaming(id, Popup::rename_country(&name));
+            self.renaming = NameBox::new(day, Subject::Country(id), At::Row);
+            // (Where it goes is found as the row is next drawn; until then it is off the screen.)
+            self.name_rect = Rect::new(-1000.0, -1000.0, 200.0, 28.0);
+            self.error = None;
             return None;
         }
         if let Some((id, name, color, place)) = coloring {
@@ -717,10 +761,13 @@ mod tests {
         // the screens here are ones that don't.)
         menu.from_card = Some(brevon);
         menu.screen = Screen::Deleting(brevon);
-        let choice = Choice::Rename(brevon, "New Brevon".to_owned());
-        choice.apply(&mut day).unwrap();
+        let choice = Choice::Recolor(brevon, day.countries[0].color);
+        let _ = choice.apply(&mut day);
         menu.done(&choice, &day);
         assert!(matches!(menu.screen, Screen::Info(id) if id == brevon));
+        // A name is changed on the screen it is shown on, which stays.
+        menu.done(&Choice::Rename(brevon, "New Brevon".to_owned()), &day);
+        assert!(matches!(menu.screen, Screen::Info(id) if id == brevon) && menu.renaming.is_none());
         menu.from_card = Some(brevon);
         menu.screen = Screen::Deleting(brevon);
         menu.escape();

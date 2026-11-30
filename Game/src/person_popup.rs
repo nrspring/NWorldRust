@@ -1,7 +1,7 @@
 //! The person popup, opened by clicking a person who is already picked: what there is to know of them (their name, their title, the
 //! country they belong to, and the movement points they have left today), a switch for them to have no more children, and a
 //! button to end their moves for the day. Clicking their country lists the countries, and "Nomad" for none, to move them to,
-//! and "Rename" edits their name and title. Switching off the children of one who has children asks whether to switch those
+//! their name is changed by clicking it, and "Change title" edits their title. Switching off the children of one who has children asks whether to switch those
 //! off too.
 
 use macroquad::prelude::*;
@@ -11,6 +11,7 @@ use crate::day::DaySave;
 use crate::hud;
 use crate::ids::{CountryId, PersonId};
 use crate::movement::DAILY_POINTS;
+use crate::name_box;
 use crate::options;
 use crate::person;
 
@@ -61,8 +62,14 @@ pub struct PersonPopup {
     fresh: bool,
     /// Why the last change couldn't be made.
     error: Option<String>,
-    /// Set when "Rename" was clicked, to edit the name and title: whose, until `take_rename` takes it.
+    /// Set when "Change title" was clicked, to edit the title: whose, until `take_edit` takes it.
+    edit: Option<PersonId>,
+    /// Set when the name was clicked, to be renamed where it is, until `take_rename` takes it.
     rename: Option<PersonId>,
+    /// Where the name is at the top, as last drawn, for the box that changes it to go.
+    title_box: Rect,
+    /// Set while a name is being typed over it, when it takes nothing.
+    pub typing: bool,
     /// Whether the list of countries is showing, and how far down it is scrolled.
     choosing: bool,
     scroll: usize,
@@ -87,9 +94,24 @@ impl PersonPopup {
         }
     }
 
-    /// The person whose name and title the player asked to edit, which also closed the popup, told once.
+    /// The person whose title the player asked to edit, which also closed the popup, told once.
+    pub fn take_edit(&mut self) -> Option<PersonId> {
+        self.edit.take()
+    }
+
+    /// The person whose name was clicked since this was last called, if one was.
     pub fn take_rename(&mut self) -> Option<PersonId> {
         self.rename.take()
+    }
+
+    /// The person it is showing, if it is up.
+    pub fn showing(&self) -> Option<PersonId> {
+        self.person
+    }
+
+    /// Where the textbox for their name goes.
+    pub fn name_rect(&self) -> Rect {
+        self.title_box
     }
 
     /// Shows why the change that `show` gave couldn't be made.
@@ -106,8 +128,9 @@ impl PersonPopup {
             self.person = None;
             return None;
         };
-        let mouse = Vec2::from(mouse_position());
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !std::mem::take(&mut self.fresh);
+        // While a name is being typed the mouse and Enter are for the textbox.
+        let mouse = if self.typing { vec2(f32::MIN, f32::MIN) } else { Vec2::from(mouse_position()) };
+        let clicked = !std::mem::take(&mut self.fresh) && is_mouse_button_pressed(MouseButton::Left) && !self.typing;
         let mut change = None;
 
         let t = (((get_time() - self.opened_at) / FADE_IN).clamp(0.0, 1.0)) as f32;
@@ -134,7 +157,12 @@ impl PersonPopup {
         let badge = Rect::new(card.x + PADDING, card.y + PADDING, 40.0, 40.0);
         style::rounded_rect(badge, 10.0, country.map_or(style::ACCENT_SOFT, |c| c.color.color()));
         let text_x = badge.right() + 14.0;
-        style.text(&person.name, text_x, card.y + PADDING + 17.0, 20, Weight::Semibold, style::TEXT);
+        let (title_box, over_title) = name_box::popup_title(style, &person.name, text_x, card.y + PADDING, card.right() - PADDING, mouse);
+        self.title_box = title_box;
+        if clicked && over_title && !self.choosing {
+            self.error = None;
+            self.rename = Some(person.id);
+        }
         let inside = if person.in_fort.is_some() { ", in a fort" } else if person.aboard.is_some() { ", aboard a ship" } else { "" };
         style.text(&format!("{}{inside}", person.title), text_x, card.y + PADDING + 36.0, 12, Weight::Regular, style::TEXT_MUTED);
 
@@ -177,7 +205,7 @@ impl PersonPopup {
         // The switch for them to have no more children. The click that brought the popup up isn't one on it.
         let mut no_more = person.no_more_children;
         options::toggle(style, Rect::new(rows[4].x - 12.0, rows[4].y, rows[4].w + 24.0, rows[4].h), "No more children", None, &mut no_more, !self.choosing);
-        if clicked && no_more != person.no_more_children {
+        if clicked && no_more != person.no_more_children && !self.typing {
             self.error = None;
             change = Some(Change::NoMoreChildren(person.id, no_more));
             self.asking = no_more && !day.descendants_still_having(person.id).is_empty();
@@ -198,11 +226,11 @@ impl PersonPopup {
             change = Some(Change::EndMoves(person.id));
         }
 
-        // The button that edits their name and title, in a popup of its own.
+        // The button that edits their title, in a popup of its own. (Their name is changed by clicking it.)
         let rename = Rect::new(inner_x, end.bottom() + 10.0, inner_w, BUTTON_HEIGHT);
         let over_rename = rename.contains(mouse) && !self.choosing;
         style::rounded_rect(rename, 8.0, if over_rename { style::BORDER_STRONG } else { style::HOVER });
-        style.text_centered("Rename", rename, 14, Weight::Semibold, style::TEXT);
+        style.text_centered("Change title", rename, 14, Weight::Semibold, style::TEXT);
 
         // The button that closes it.
         let close = Rect::new(inner_x, card.bottom() - PADDING - BUTTON_HEIGHT, inner_w, BUTTON_HEIGHT);
@@ -266,14 +294,14 @@ impl PersonPopup {
         }
 
         if clicked && over_rename {
-            self.rename = Some(person.id);
+            self.edit = Some(person.id);
             self.person = None;
             return change;
         }
 
         // A click on Close, or on the dimmed window outside the card, or Enter, closes the popup.
-        let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
-        if change.is_none() && !used_click && (enter || (clicked && (over_close || !card.contains(mouse)))) {
+        let enter = !self.typing && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter));
+        if change.is_none() && !used_click && self.rename.is_none() && (enter || (clicked && (over_close || !card.contains(mouse)))) {
             self.person = None;
         }
         change

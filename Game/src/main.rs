@@ -133,7 +133,7 @@ use gatherer::GathererKind;
 use gatherer_popup::GathererPopup;
 use militia_popup::MilitiaPopup;
 use army_popup::ArmyPopup;
-use name_box::NameBox;
+use name_box::{At, NameBox, Subject};
 use movement_view::{MovementView, PanelAction};
 use people_dropdown::{PeopleDropdown, PeoplePick};
 use person_popup::PersonPopup;
@@ -323,10 +323,6 @@ async fn main() {
     let mut placing_error: Option<String> = None;
     // The popup for the name of the region that was clicked while the region names are showing, and its number.
     let mut naming_region: Option<(u16, Popup)> = None;
-    // The same for a river or a lake: its number, whether it is a lake, and the popup.
-    let mut naming_water: Option<(u32, bool, Popup)> = None;
-    // The same for a place: its number if it is already there, where it goes if it is new, and the popup.
-    let mut naming_place: Option<(Option<u32>, Vec2, Popup)> = None;
     // The popup for a note to add to the newsreel.
     let mut noting: Option<Popup> = None;
     // The popup for another person to introduce to the country played, while it is up.
@@ -371,13 +367,9 @@ async fn main() {
     let mut shipyard_popup = ShipyardPopup::default();
     // The popup for the militia that was clicked.
     let mut militia_popup = MilitiaPopup::default();
-    // The popup of an army, and the textbox over its name, while it is being renamed.
     let mut army_popup = ArmyPopup::default();
+    // The textbox over the name of whatever is being renamed.
     let mut renaming: Option<NameBox> = None;
-    // The popup for a new name for a militia: its id, and the popup.
-    let mut naming_militia: Option<(ids::MilitiaId, Popup)> = None;
-    // The popup for a new name for a fort: its id, and the popup.
-    let mut naming_fort: Option<(ids::FortId, Popup)> = None;
     // The popup for a person's name and title, while they are being edited.
     let mut editing_person: Option<(ids::PersonId, Popup)> = None;
     // The militia that was clicked, which shows where it can go, and why the last move couldn't be made.
@@ -386,7 +378,6 @@ async fn main() {
     // can go. (Only one militia or ship is selected at a time.)
     let mut ship_popup = ShipPopup::default();
     let mut upkeep_popup = UpkeepPopup::default();
-    let mut naming_ship: Option<(ids::ShipId, Popup)> = None;
     let mut selected_ship: Option<ids::ShipId> = None;
     let mut selected_person: Option<ids::PersonId> = None;
     let mut person_popup = PersonPopup::default();
@@ -474,16 +465,6 @@ async fn main() {
                 naming_city = None;
             } else if naming_region.is_some() {
                 naming_region = None;
-            } else if naming_water.is_some() {
-                naming_water = None;
-            } else if naming_place.is_some() {
-                naming_place = None;
-            } else if naming_militia.is_some() {
-                naming_militia = None;
-            } else if naming_fort.is_some() {
-                naming_fort = None;
-            } else if naming_ship.is_some() {
-                naming_ship = None;
             } else if placing_person.is_some() {
                 placing_person = None;
             } else if settling_from.is_some() {
@@ -540,7 +521,7 @@ async fn main() {
         }
 
         // While a popup is up, typing is for it and not for the camera.
-        let modal = asking.is_some() || naming_city.is_some() || naming_region.is_some() || naming_water.is_some() || naming_place.is_some() || naming_militia.is_some() || naming_fort.is_some() || naming_ship.is_some() || noting.is_some() || introducing.is_some() || editing_person.is_some() || claim_prompt.is_open() || treasury.is_open() || country_menu.is_open() || city_popup.is_open() || gatherer_popup.is_open() || shipyard_popup.is_open() || barracks_popup.is_open() || fort_popup.is_open() || person_popup.is_open() || militia_popup.is_open() || army_popup.is_open() || ship_popup.is_open() || upkeep_popup.is_open() || advance_popup.is_open();
+        let modal = asking.is_some() || naming_city.is_some() || naming_region.is_some() || noting.is_some() || introducing.is_some() || editing_person.is_some() || claim_prompt.is_open() || treasury.is_open() || country_menu.is_open() || city_popup.is_open() || gatherer_popup.is_open() || shipyard_popup.is_open() || barracks_popup.is_open() || fort_popup.is_open() || person_popup.is_open() || militia_popup.is_open() || army_popup.is_open() || ship_popup.is_open() || upkeep_popup.is_open() || advance_popup.is_open();
         if modal {
             toolbar.close();
         }
@@ -1043,15 +1024,20 @@ async fn main() {
                 // With the named places showing, a click on the label of a place is for changing it.
                 options_ui.close();
                 overlays_ui.close();
-                let at = day.place(id).map_or(Vec2::ZERO, |p| vec2(p.x, p.z));
-                naming_place = Some((Some(id), at, Popup::place(day.place(id).map(|p| p.name.as_str()))));
+                if let Some(at) = day.place(id).map(|p| vec2(p.x, p.z)) {
+                    renaming = NameBox::new(&day, Subject::Place(id), At::Map(at));
+                }
             } else if let Some(id) = water_hover {
                 // With the names of rivers or lakes showing, a click on one is for naming it.
                 options_ui.close();
                 overlays_ui.close();
-                let lake = water_bodies.body(id).is_some_and(|b| b.lake);
-                let current = if lake { day.lake_name(id.0) } else { day.river_name(id.0) };
-                naming_water = Some((id.0, lake, Popup::river(current.unwrap_or(""), lake)));
+                if let Some(body) = water_bodies.body(id) {
+                    let subject = if body.lake { Subject::Lake(id.0) } else { Subject::River(id.0) };
+                    // A name that is there is changed on its label, and a new one is typed where the click was.
+                    let named = subject.name(&day).is_some_and(|name| !name.is_empty());
+                    let at = if named { body.label } else { ground_at().unwrap_or(body.label) };
+                    renaming = NameBox::new(&day, subject, At::Map(at));
+                }
             } else if options.show_region_names {
                 // With the region names showing, a click on a region is for naming it.
                 if let Some(region) = ground_at().and_then(|at| world.region_at(at.x, at.y)) {
@@ -1066,7 +1052,7 @@ async fn main() {
                 if let Some(at) = ground_at() {
                     options_ui.close();
                     overlays_ui.close();
-                    naming_place = Some((None, at, Popup::place(None)));
+                    renaming = NameBox::new(&day, Subject::NewPlace(at), At::Map(at));
                 }
             }
         }
@@ -1340,10 +1326,10 @@ async fn main() {
             }
             if let Some(militia) = selected_militia.and_then(|id| day.militia(id)) {
                 let id = militia.id;
-                // An army can be renamed from here, by its name.
+                // What is selected can be renamed from here, by its name.
                 let army = day.army_id_of(id);
-                match movement_view::panel(&style, &day.marching_title(id), army.is_some(), day.marching_points(id), day.marching_daily_points(id), move_error.as_deref()) {
-                    Some(PanelAction::Rename) => renaming = army.map(|army| NameBox::new(army, name_box::Place::Bar, &day.army_name(army))),
+                match movement_view::panel(&style, &day.marching_title(id), true, day.marching_points(id), day.marching_daily_points(id), move_error.as_deref()) {
+                    Some(PanelAction::Rename) => renaming = NameBox::new(&day, army.map_or(Subject::Militia(id), Subject::Army), At::Bar),
                     Some(PanelAction::Details) => match day.army_id_of(id) {
                         Some(army) => army_popup.open(army),
                         None => militia_popup.open(id),
@@ -1357,24 +1343,26 @@ async fn main() {
             }
             if let Some(person) = selected_person.and_then(|id| day.person(id)) {
                 let id = person.id;
-                match movement_view::panel(&style, &person.name, false, person.points, movement::DAILY_POINTS, move_error.as_deref()) {
+                match movement_view::panel(&style, &person.name, true, person.points, movement::DAILY_POINTS, move_error.as_deref()) {
                     Some(PanelAction::Details) => person_popup.open(id),
                     Some(PanelAction::Deselect) => {
                         selected_person = None;
                         move_error = None;
                     }
-                    Some(PanelAction::Rename) | None => {}
+                    Some(PanelAction::Rename) => renaming = NameBox::new(&day, Subject::Person(id), At::Bar),
+                    None => {}
                 }
             }
             if let Some(ship) = selected_ship.and_then(|id| day.ship(id)) {
                 let id = ship.id;
-                match movement_view::panel(&style, ship.title(), false, ship.points, movement::DAILY_POINTS, move_error.as_deref()) {
+                match movement_view::panel(&style, ship.title(), true, ship.points, movement::DAILY_POINTS, move_error.as_deref()) {
                     Some(PanelAction::Details) => ship_popup.open(id),
                     Some(PanelAction::Deselect) => {
                         selected_ship = None;
                         move_error = None;
                     }
-                    Some(PanelAction::Rename) | None => {}
+                    Some(PanelAction::Rename) => renaming = NameBox::new(&day, Subject::Ship(id), At::Bar),
+                    None => {}
                 }
             }
             if let Some(city) = hovered.and_then(|id| day.city(id)) {
@@ -1615,6 +1603,7 @@ async fn main() {
             }
         }
 
+        fort_popup.typing = renaming.is_some();
         if let Some(change) = fort_popup.show(&style, &day, &world) {
             // Only keep the change if it is saved too. A militia that is still marching can't go into the fort until it has got there.
             let mut updated = day.clone();
@@ -1643,6 +1632,7 @@ async fn main() {
             }
         }
 
+        person_popup.typing = renaming.is_some();
         if let Some(change) = person_popup.show(&style, &day) {
             // Only keep the change if it is saved too.
             let mut updated = day.clone();
@@ -1653,7 +1643,9 @@ async fn main() {
         }
 
         // A militia popup that comes up from the army's is drawn from the next frame on.
-        let army_change = army_popup.show(&style, &day, &world, militia_popup.is_open(), renaming.is_some());
+        army_popup.typing = renaming.is_some();
+        let army_change = army_popup.show(&style, &day, &world, militia_popup.is_open());
+        militia_popup.typing = renaming.is_some();
         let militia_change = militia_popup.show(&style, &day, &world);
         let from_army = army_change.is_some();
         if let Some(change) = army_change.or(militia_change) {
@@ -1690,42 +1682,8 @@ async fn main() {
         if let Some(id) = army_popup.take_details() {
             militia_popup.open(id);
         }
-        if let Some((army, place)) = army_popup.take_rename() {
-            renaming = Some(NameBox::new(army, place, &day.army_name(army)));
-        }
-        // The textbox goes over the name, wherever that is, once what it is on has been drawn.
-        let mut renamed = false;
-        if let Some(name_box) = renaming.as_mut() {
-            let on_bar = name_box.place == name_box::Place::Bar;
-            let (rect, size) = match name_box.place {
-                name_box::Place::Bar => (movement_view::name_rect(), 16),
-                name_box::Place::Title => (army_popup.name_rect(name_box.place), 20),
-                name_box::Place::Row => (army_popup.name_rect(name_box.place), 14),
-            };
-            // It goes if what it was on has: the army, its popup, or the bar.
-            let there = !day.army_units(name_box.army).is_empty()
-                && if on_bar { !modal && selected_militia.and_then(|id| day.army_id_of(id)) == Some(name_box.army) } else { army_popup.is_open() };
-            let done = if there { name_box.show(&style, rect, size) } else { None };
-            match done {
-                Some(name_box::Done::Save(typed)) => {
-                    // Only keep the name if it is saved too.
-                    let mut updated = day.clone();
-                    match updated.rename_army(name_box.army, &typed).and_then(|()| autosave.save_now(&saves, &updated)) {
-                        Ok(()) => {
-                            day = updated;
-                            renamed = true;
-                        }
-                        Err(message) => name_box.fail(message),
-                    }
-                }
-                Some(name_box::Done::GiveUp) => renamed = true,
-                None => renamed = !there,
-            }
-        }
-        if renamed {
-            renaming = None;
-        }
 
+        ship_popup.typing = renaming.is_some();
         if let Some(change) = ship_popup.show(&style, &day, &world) {
             // Only keep the change if it is saved too. A ship that is still sailing to where it was moved can't be scrapped until it
             // has got there.
@@ -1764,73 +1722,65 @@ async fn main() {
             Some(occupant::Occupant::Person(id)) => person_popup.open(id),
             None => {}
         }
-        if let Some(id) = ship_popup.take_rename() {
-            if let Some(ship) = day.ship(id) {
-                naming_ship = Some((id, Popup::ship(ship.title())));
-            }
+        // A name clicked in a popup is changed where it is.
+        let clicked_name = army_popup.take_rename().map(|(id, at)| (Subject::Army(id), at))
+            .or_else(|| militia_popup.take_rename().map(|(id, at)| (Subject::Militia(id), at)))
+            .or_else(|| ship_popup.take_rename().map(|(id, at)| (Subject::Ship(id), at)))
+            .or_else(|| fort_popup.take_rename().map(|(id, at)| (Subject::Fort(id), at)))
+            .or_else(|| person_popup.take_rename().map(|id| (Subject::Person(id), At::Title)));
+        if let Some((subject, at)) = clicked_name {
+            renaming = NameBox::new(&day, subject, at);
         }
-        let mut ship_named = false;
-        if let Some((id, popup)) = naming_ship.as_mut() {
-            if let Some(typed) = popup.show(&style) {
-                // Only keep the name if it is saved too.
-                let mut updated = day.clone();
-                match updated.rename_ship(*id, &typed[0]).and_then(|()| autosave.save_now(&saves, &updated)) {
-                    Ok(()) => {
-                        day = updated;
-                        ship_named = true;
-                    }
-                    Err(message) => popup.fail(message),
+        // The textbox goes over the name, wherever that is, once what it is on has been drawn.
+        let mut renamed = false;
+        if let Some(name_box) = renaming.as_mut() {
+            let subject = name_box.subject;
+            // Where it goes, and the size of its letters, unless what it was on is gone.
+            let place = match name_box.at {
+                At::Bar => {
+                    let selected = match subject {
+                        Subject::Army(id) => selected_militia.and_then(|m| day.army_id_of(m)) == Some(id),
+                        Subject::Militia(id) => selected_militia == Some(id) && !day.in_army(id),
+                        Subject::Ship(id) => selected_ship == Some(id),
+                        Subject::Person(id) => selected_person == Some(id),
+                        _ => false,
+                    };
+                    (selected && !modal).then(|| (movement_view::name_rect(), 16))
                 }
-            }
-        }
-        if ship_named {
-            naming_ship = None;
-        }
-
-        if let Some(id) = fort_popup.take_rename() {
-            if let Some(fort) = day.fort(id) {
-                naming_fort = Some((id, Popup::fort(&fort.name)));
-            }
-        }
-        let mut fort_named = false;
-        if let Some((id, popup)) = naming_fort.as_mut() {
-            if let Some(typed) = popup.show(&style) {
-                // Only keep the name if it is saved too.
-                let mut updated = day.clone();
-                match updated.rename_fort(*id, &typed[0]).and_then(|()| autosave.save_now(&saves, &updated)) {
-                    Ok(()) => {
-                        day = updated;
-                        fort_named = true;
-                    }
-                    Err(message) => popup.fail(message),
+                at @ (At::Title | At::Row) => {
+                    let rect = match subject {
+                        Subject::Army(id) => (army_popup.showing() == Some(id)).then(|| army_popup.name_rect(at)),
+                        Subject::Militia(id) => (militia_popup.showing() == Some(id)).then(|| militia_popup.name_rect(at)),
+                        Subject::Ship(id) => (ship_popup.showing() == Some(id)).then(|| ship_popup.name_rect(at)),
+                        Subject::Fort(id) => (fort_popup.showing() == Some(id)).then(|| fort_popup.name_rect(at)),
+                        Subject::Person(id) => (person_popup.showing() == Some(id)).then(|| person_popup.name_rect()),
+                        _ => None,
+                    };
+                    rect.map(|rect| (rect, if at == At::Title { 20 } else { 14 }))
                 }
-            }
-        }
-        if fort_named {
-            naming_fort = None;
-        }
-
-        if let Some(id) = militia_popup.take_rename() {
-            if let Some(militia) = day.militia(id) {
-                naming_militia = Some((id, Popup::militia(militia.title())));
-            }
-        }
-        let mut named = false;
-        if let Some((id, popup)) = naming_militia.as_mut() {
-            if let Some(typed) = popup.show(&style) {
-                // Only keep the name if it is saved too.
-                let mut updated = day.clone();
-                match updated.rename_militia(*id, &typed[0]).and_then(|()| autosave.save_now(&saves, &updated)) {
-                    Ok(()) => {
-                        day = updated;
-                        named = true;
+                At::Map(point) => region_labels::label_at(&world, &eye, point).filter(|_| !modal && options.show_named_places).map(|on| (Rect::new(on.x - 110.0, on.y - 14.0, 220.0, 28.0), 15)),
+            };
+            match place.filter(|_| subject.name(&day).is_some()) {
+                Some((rect, size)) => match name_box.show(&style, rect, size) {
+                    Some(name_box::Done::Save(typed)) => {
+                        // Only keep the name if it is saved too.
+                        let mut updated = day.clone();
+                        match subject.rename(&mut updated, &typed).and_then(|()| autosave.save_now(&saves, &updated)) {
+                            Ok(()) => {
+                                day = updated;
+                                renamed = true;
+                            }
+                            Err(message) => name_box.fail(message),
+                        }
                     }
-                    Err(message) => popup.fail(message),
-                }
+                    Some(name_box::Done::GiveUp) => renamed = true,
+                    None => {}
+                },
+                None => renamed = true,
             }
         }
-        if named {
-            naming_militia = None;
+        if renamed {
+            renaming = None;
         }
 
         let mut founded = false;
@@ -1876,47 +1826,6 @@ async fn main() {
             naming_region = None;
         }
 
-        let mut named = false;
-        if let Some((water, lake, popup)) = naming_water.as_mut() {
-            if let Some(typed) = popup.show(&style) {
-                // Only keep the name if it is saved too.
-                let mut updated = day.clone();
-                let set = if *lake { updated.set_lake_name(*water, &typed[0]) } else { updated.set_river_name(*water, &typed[0]) };
-                match set.and_then(|()| autosave.save_now(&saves, &updated)) {
-                    Ok(()) => {
-                        day = updated;
-                        named = true;
-                    }
-                    Err(message) => popup.fail(message),
-                }
-            }
-        }
-        if named {
-            naming_water = None;
-        }
-
-        let mut named = false;
-        if let Some((existing, at, popup)) = naming_place.as_mut() {
-            if let Some(typed) = popup.show(&style) {
-                // Only keep the place if it is saved too.
-                let mut updated = day.clone();
-                let set = match existing {
-                    Some(id) => updated.set_place_name(*id, &typed[0]),
-                    None => updated.add_place(*at, &typed[0]).map(|_| ()),
-                };
-                match set.and_then(|()| autosave.save_now(&saves, &updated)) {
-                    Ok(()) => {
-                        day = updated;
-                        named = true;
-                    }
-                    Err(message) => popup.fail(message),
-                }
-            }
-        }
-        if named {
-            naming_place = None;
-        }
-
         let mut noted = false;
         if let Some(popup) = noting.as_mut() {
             if let Some(typed) = popup.show(&style) {
@@ -1935,8 +1844,8 @@ async fn main() {
             noting = None;
         }
 
-        // "Rename" in the person popup closes it and opens the popup for their name and title.
-        if let Some(person) = person_popup.take_rename().and_then(|id| day.person(id)) {
+        // "Change title" in the person popup closes it and opens the popup for their title and name.
+        if let Some(person) = person_popup.take_edit().and_then(|id| day.person(id)) {
             let title_type = day.title_type(person.title_type).map_or("", |t| t.name.as_str());
             editing_person = Some((person.id, Popup::edit_person(&person.name, &person.title, title_type, day.title_types.iter().map(|t| t.name.clone()).collect())));
         }

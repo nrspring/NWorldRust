@@ -11,6 +11,7 @@ use crate::day::DaySave;
 use crate::format::{money, thousands};
 use crate::ids::{CountryId, ShipId};
 use crate::occupant::{Occupant, Standing};
+use crate::name_box::{self, At};
 use crate::ship::Ship;
 use crate::transport::{landing_spot, LOAD_REACH};
 use crate::movement::DAILY_POINTS;
@@ -110,7 +111,12 @@ pub struct ShipPopup {
     /// Whether Scrap has been clicked once, and is waiting for a second click to be sure.
     scrapping: bool,
     /// Set when the name was clicked, to be renamed: the ship whose name it is, until `take_rename` takes it.
-    rename: Option<ShipId>,
+    rename: Option<(ShipId, At)>,
+    /// Where the name is at the top and in its row, as last drawn, for the box that changes it to go.
+    title_box: Rect,
+    row_box: Rect,
+    /// Set while a name is being typed over it, when it takes nothing.
+    pub typing: bool,
     /// Why the last change couldn't be made.
     error: Option<String>,
     /// How far down a transport's list of militia is scrolled.
@@ -140,8 +146,18 @@ impl ShipPopup {
 
     /// The ship whose name was clicked since this was last called, if one was. The popup closes when it is, for the name to be asked
     /// for.
-    pub fn take_rename(&mut self) -> Option<ShipId> {
+    pub fn take_rename(&mut self) -> Option<(ShipId, At)> {
         self.rename.take()
+    }
+
+    /// The ship it is showing, if it is up.
+    pub fn showing(&self) -> Option<ShipId> {
+        self.ship
+    }
+
+    /// Where the textbox for the name goes, at `at`.
+    pub fn name_rect(&self, at: At) -> Rect {
+        if at == At::Row { self.row_box } else { self.title_box }
     }
 
     /// The militia whose name was clicked since this was last called, if one was. The popup closes when it is, for the militia's
@@ -164,8 +180,9 @@ impl ShipPopup {
             self.ship = None;
             return None;
         };
-        let mouse = Vec2::from(mouse_position());
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !std::mem::take(&mut self.fresh);
+        // While a name is being typed the mouse and Enter are for the textbox.
+        let mouse = if self.typing { vec2(f32::MIN, f32::MIN) } else { Vec2::from(mouse_position()) };
+        let clicked = !std::mem::take(&mut self.fresh) && is_mouse_button_pressed(MouseButton::Left) && !self.typing;
         let mut change = None;
 
         let t = (((get_time() - self.opened_at) / FADE_IN).clamp(0.0, 1.0)) as f32;
@@ -188,7 +205,8 @@ impl ShipPopup {
         let flag = country.map_or(style::TEXT_MUTED, |c| c.color.color());
         crate::shipyard::ShipyardKind::Small.draw_icon(badge.center(), 1.5, flag, style::ACCENT_SOFT);
         let text_x = badge.right() + 14.0;
-        style.text(unit.title(), text_x, card.y + PADDING + 17.0, 20, Weight::Semibold, style::TEXT);
+        let (title_box, over_title) = name_box::popup_title(style, unit.title(), text_x, card.y + PADDING, card.right() - PADDING, mouse);
+        self.title_box = title_box;
         style.text(&format!("{} built on {}", unit.kind.label(), unit.built), text_x, card.y + PADDING + 36.0, 12, Weight::Regular, style::TEXT_MUTED);
 
         // What there is to know, a row each. The name and the country can be clicked, to change them.
@@ -201,6 +219,7 @@ impl ShipPopup {
         }
 
         let over_name = name_row.contains(mouse) && !self.choosing;
+        self.row_box = Rect::new(name_row.x + 70.0, name_row.y + 2.0, name_row.w - 70.0, name_row.h - 4.0);
         if over_name {
             style::rounded_rect(Rect::new(name_row.x - 8.0, name_row.y + 1.0, name_row.w + 16.0, name_row.h - 2.0), 8.0, style::HOVER);
         }
@@ -264,7 +283,7 @@ impl ShipPopup {
         // Whether it is at anchor, which stays put: it has no movement points today, and gets none on any day after.
         let mut garrison = unit.garrison;
         options::toggle(style, Rect::new(anchor_row.x - 12.0, anchor_row.y, anchor_row.w + 24.0, anchor_row.h), "At anchor", None, &mut garrison, !self.choosing);
-        if garrison != unit.garrison && change.is_none() {
+        if !self.typing && garrison != unit.garrison && change.is_none() {
             change = Some(Change::Garrison(unit.id, garrison));
         }
 
@@ -415,10 +434,9 @@ impl ShipPopup {
                 self.choosing = false;
                 used_click = true;
             }
-        } else if clicked && over_name {
-            // The name is asked for in a popup of its own, which takes this one's place.
-            self.rename = Some(unit.id);
-            self.ship = None;
+        } else if clicked && (over_name || over_title) {
+            self.rename = Some((unit.id, if over_title { At::Title } else { At::Row }));
+            self.error = None;
             used_click = true;
         } else if clicked && over_country {
             self.choosing = true;
@@ -439,7 +457,7 @@ impl ShipPopup {
         }
 
         // A click on Close, or on the dimmed window outside the card, or Enter, closes the popup.
-        let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
+        let enter = !self.typing && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter));
         if self.details.is_some() || (change.is_none() && !used_click && ((enter && !self.choosing) || (clicked && (over_close || !card.contains(mouse))))) {
             self.ship = None;
         }
@@ -474,8 +492,8 @@ mod tests {
         let mut popup = ShipPopup { ship: Some(ShipId::new()), ..ShipPopup::default() };
         assert_eq!(popup.take_rename(), None);
         let id = ShipId::new();
-        popup.rename = Some(id);
-        assert_eq!(popup.take_rename(), Some(id));
+        popup.rename = Some((id, At::Row));
+        assert_eq!(popup.take_rename(), Some((id, At::Row)));
         assert_eq!(popup.take_rename(), None, "it is taken");
     }
 

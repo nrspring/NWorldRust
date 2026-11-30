@@ -25,6 +25,12 @@ pub fn to_screen(camera: &Camera3D, at: Vec3) -> Option<Vec2> {
     Some(vec2((ndc.x + 1.0) * 0.5 * screen_width(), (1.0 - ndc.y) * 0.5 * screen_height()))
 }
 
+/// Where the middle of a label at the point `at` of the map (world x and z) is on the screen, as `camera` sees it, if it is in
+/// front of it.
+pub fn label_at(world: &World, camera: &Camera3D, at: Vec2) -> Option<Vec2> {
+    to_screen(camera, vec3(at.x, world.surface_height(at.x, at.y) + HOLD, at.y))
+}
+
 /// Draws the name of each region of `day` that has one, centered on the region as `camera` sees it.
 pub fn draw(style: &Style, day: &DaySave, map: &RegionMap, world: &World, camera: &Camera3D) {
     for named in &day.region_names {

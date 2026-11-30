@@ -11,7 +11,7 @@ use crate::format::{money, thousands};
 use crate::ids::{ArmyId, MilitiaId};
 use crate::militia::Militia;
 use crate::militia_popup::{self, Change};
-use crate::name_box::Place;
+use crate::name_box::{self, At};
 
 const CARD_WIDTH: f32 = 420.0;
 const PADDING: f32 = 24.0;
@@ -56,10 +56,12 @@ pub struct ArmyPopup {
     scroll: usize,
     add_scroll: usize,
     /// Set when the name was clicked, to be renamed where it was, until `take_rename` takes it.
-    rename: Option<(ArmyId, Place)>,
+    rename: Option<(ArmyId, At)>,
     /// Where the name is at the top and in its row, as last drawn, for the box that changes it to go.
     title_box: Rect,
     row_box: Rect,
+    /// Set while a name is being typed over it, when it takes nothing.
+    pub typing: bool,
     /// Set when one of its units was clicked, to be looked at, until `take_details` takes it.
     details: Option<MilitiaId>,
     /// Why the last change couldn't be made.
@@ -81,13 +83,18 @@ impl ArmyPopup {
     }
 
     /// The army whose name was clicked since this was last called, and which of the places it is shown in, if one was.
-    pub fn take_rename(&mut self) -> Option<(ArmyId, Place)> {
+    pub fn take_rename(&mut self) -> Option<(ArmyId, At)> {
         self.rename.take()
     }
 
-    /// Where the textbox for the name goes, in `place`.
-    pub fn name_rect(&self, place: Place) -> Rect {
-        if place == Place::Row { self.row_box } else { self.title_box }
+    /// The army it is showing, if it is up.
+    pub fn showing(&self) -> Option<ArmyId> {
+        self.army
+    }
+
+    /// Where the textbox for the name goes, at `at`.
+    pub fn name_rect(&self, at: At) -> Rect {
+        if at == At::Row { self.row_box } else { self.title_box }
     }
 
     /// The unit that was clicked since this was last called, if one was. The popup closes when it is, for the unit's own.
@@ -102,9 +109,8 @@ impl ArmyPopup {
 
     /// Takes the mouse for this frame and draws the popup over everything. An army that is no more is not shown. `world` is
     /// the ground a unit taken out can stand on, and the regions the militia are in. It is not drawn, and takes nothing,
-    /// while it is `covered` by another popup, and while the player is `typing` a name over it, it is drawn but takes nothing.
-    /// Returns what the player changed, if they did.
-    pub fn show(&mut self, style: &Style, day: &DaySave, world: &World, covered: bool, typing: bool) -> Option<Change> {
+    /// while it is `covered` by another popup. Returns what the player changed, if they did.
+    pub fn show(&mut self, style: &Style, day: &DaySave, world: &World, covered: bool) -> Option<Change> {
         let id = self.army?;
         let units = day.army_units(id);
         let Some(&first) = units.first() else {
@@ -115,8 +121,9 @@ impl ArmyPopup {
             return None;
         }
         // While a name is being typed the mouse is for the textbox.
+        let typing = self.typing;
         let mouse = if typing { vec2(f32::MIN, f32::MIN) } else { Vec2::from(mouse_position()) };
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !std::mem::take(&mut self.fresh) && !typing;
+        let clicked = !std::mem::take(&mut self.fresh) && is_mouse_button_pressed(MouseButton::Left) && !typing;
         let mut change = None;
         let region = |m: &Militia| militia_popup::region_of(world, m);
         let adds = additions(day, id, &region);
@@ -144,13 +151,8 @@ impl ArmyPopup {
         draw_rectangle(c.x - 7.0, c.y - 13.0, 19.0, 17.0, country.map_or(style::TEXT_MUTED, |c| c.color.color()));
         // The name at the top can be clicked to change it, as the row for it can.
         let name = day.army_name(id);
-        let title = Rect::new(badge.right() + 8.0, card.y + PADDING - 2.0, style.measure(&name, 20, Weight::Semibold).width + 12.0, 26.0);
-        self.title_box = Rect::new(title.x, title.y, card.right() - PADDING - title.x, title.h);
-        let over_title = title.contains(mouse);
-        if over_title {
-            style::rounded_rect(title, 6.0, style::HOVER);
-        }
-        style.text(&name, badge.right() + 14.0, card.y + PADDING + 17.0, 20, Weight::Semibold, if over_title { style::ACCENT_HOVER } else { style::TEXT });
+        let (title_box, over_title) = name_box::popup_title(style, &name, badge.right() + 14.0, card.y + PADDING, card.right() - PADDING, mouse);
+        self.title_box = title_box;
         style.text(&format!("Army of {} units", units.len()), badge.right() + 14.0, card.y + PADDING + 36.0, 12, Weight::Regular, style::TEXT_MUTED);
 
         // What there is to know, a row each.
@@ -182,7 +184,7 @@ impl ArmyPopup {
         let short = shortened(style, &name, 14, Weight::Semibold, edit_x - inner_x - 70.0);
         style.text_mid(&short, edit_x - 12.0 - style.measure(&short, 14, Weight::Semibold).width, name_row.center().y, 14, Weight::Semibold, style::TEXT);
         if clicked && (over_name || over_title) {
-            self.rename = Some((id, if over_title { Place::Title } else { Place::Row }));
+            self.rename = Some((id, if over_title { At::Title } else { At::Row }));
         }
 
         // The units in it, each with a button that takes it out. The rest of its row looks at it.
@@ -347,7 +349,7 @@ mod tests {
         popup.escape();
         assert!(!popup.is_open());
         let id = ArmyId::new();
-        popup.rename = Some((id, Place::Row));
-        assert_eq!((popup.take_rename(), popup.take_rename()), (Some((id, Place::Row)), None));
+        popup.rename = Some((id, At::Row));
+        assert_eq!((popup.take_rename(), popup.take_rename()), (Some((id, At::Row)), None));
     }
 }

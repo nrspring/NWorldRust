@@ -8,9 +8,8 @@
 use macroquad::prelude::*;
 use nworld_view::style::{self, Style, Weight};
 
-use crate::fort;
 use crate::transfer::Asset;
-use crate::{city, country, militia, newsreel, person, place, region_name, ship, text, title_type};
+use crate::{city, country, newsreel, person, region_name, text, title_type};
 
 const CARD_WIDTH: f32 = 520.0;
 const PADDING: f32 = 32.0;
@@ -38,7 +37,6 @@ pub enum Icon {
     Person,
     City,
     Region,
-    River,
     Note,
     Coin,
 }
@@ -140,14 +138,6 @@ fn check_region(typed: &[String]) -> Result<Vec<String>, String> {
     Ok(vec![region_name::clean_name(&typed[0])?, owner])
 }
 
-fn check_water(typed: &[String]) -> Result<Vec<String>, String> {
-    Ok(vec![region_name::clean_name(&typed[0])?])
-}
-
-fn check_place(typed: &[String]) -> Result<Vec<String>, String> {
-    Ok(vec![place::clean_name(&typed[0])?])
-}
-
 fn check_note(typed: &[String]) -> Result<Vec<String>, String> {
     Ok(vec![newsreel::clean_note(&typed[0])?])
 }
@@ -160,18 +150,6 @@ fn check_transfer(typed: &[String]) -> Result<Vec<String>, String> {
     }
     let amount = typed[2].trim().parse::<u64>().ok().filter(|n| *n > 0).ok_or("Enter how much to send, as a whole number.")?;
     Ok(vec![asset.label(), to, amount.to_string()])
-}
-
-fn check_militia(typed: &[String]) -> Result<Vec<String>, String> {
-    Ok(vec![militia::clean_name(&typed[0])?])
-}
-
-fn check_ship(typed: &[String]) -> Result<Vec<String>, String> {
-    Ok(vec![ship::clean_name(&typed[0])?])
-}
-
-fn check_fort(typed: &[String]) -> Result<Vec<String>, String> {
-    Ok(vec![fort::clean_name(&typed[0])?])
 }
 
 fn check_city(typed: &[String]) -> Result<Vec<String>, String> {
@@ -199,20 +177,6 @@ impl Popup {
         )
     }
 
-    /// Asks for a new name for the country now called `current`, which is what the name starts as.
-    pub fn rename_country(current: &str) -> Self {
-        let mut popup = Self::new(
-            "Edit country",
-            format!("Change the name of {current}."),
-            Icon::Flag,
-            "Save name",
-            vec![Field::new("COUNTRY NAME", "e.g. Aldoria", country::MAX_NAME_CHARS)],
-            check_country,
-        );
-        popup.fields[0].value = current.to_owned();
-        popup
-    }
-
     /// Asks for the name of a region of `kind` (land, shallow water and so on), which starts as `current`, and can be
     /// left blank, for no name, and which of the countries `countries` it belongs to, which starts as `owner`: one of
     /// them or `NO_COUNTRY`. `note` is something to know about giving it to another, such as why it can't be.
@@ -236,82 +200,6 @@ impl Popup {
         );
         popup.fields[0].value = current.to_owned();
         popup.fields[1].value = if owner.is_empty() { NO_COUNTRY.to_owned() } else { owner.to_owned() };
-        popup
-    }
-
-    /// Asks for the name of a river, or of a lake if `lake`, which starts as `current`, and can be left blank, for no
-    /// name.
-    pub fn river(current: &str, lake: bool) -> Self {
-        let mut popup = Self::new(
-            if lake { "Name this lake" } else { "Name this river" },
-            if lake { "A lake. Leave the name blank for none." } else { "A river. Leave the name blank for none." }.to_owned(),
-            Icon::River,
-            "Save name",
-            vec![Field::new(if lake { "LAKE NAME" } else { "RIVER NAME" }, "Leave blank for no name", region_name::MAX_NAME_CHARS)],
-            check_water,
-        );
-        popup.fields[0].value = current.to_owned();
-        popup
-    }
-
-    /// Asks for the name of a place: a new one if `current` is `None`, and otherwise the place called that, which can
-    /// be renamed or, with a blank name, removed.
-    pub fn place(current: Option<&str>) -> Self {
-        let (title, about, button) = match current {
-            None => ("Name this place", "A strait, a plain, a bay: anything the map doesn't name.", "Add place"),
-            Some(_) => ("Edit this place", "Change its name, or leave the name blank to remove it.", "Save name"),
-        };
-        let mut popup = Self::new(
-            title,
-            about.to_owned(),
-            Icon::Region,
-            button,
-            vec![Field::new("PLACE NAME", "e.g. The Gallus Strait", place::MAX_NAME_CHARS)],
-            check_place,
-        );
-        popup.fields[0].value = current.unwrap_or("").to_owned();
-        popup
-    }
-
-    /// Asks for a new name for a militia that is called `current`.
-    pub fn militia(current: &str) -> Self {
-        let mut popup = Self::new(
-            "Rename this militia",
-            "Choose a name for it.".to_owned(),
-            Icon::Person,
-            "Save name",
-            vec![Field::new("MILITIA NAME", "e.g. Harbour Guard", militia::MAX_NAME_CHARS)],
-            check_militia,
-        );
-        popup.fields[0].value = current.to_owned();
-        popup
-    }
-
-    /// Asks for a new name for a ship that is called `current`.
-    pub fn ship(current: &str) -> Self {
-        let mut popup = Self::new(
-            "Rename this ship",
-            "Choose a name for it.".to_owned(),
-            Icon::Person,
-            "Save name",
-            vec![Field::new("SHIP NAME", "e.g. Sea Wolf", ship::MAX_NAME_CHARS)],
-            check_ship,
-        );
-        popup.fields[0].value = current.to_owned();
-        popup
-    }
-
-    /// Asks for a name for a fort that is called `current`, which is nothing if it has no name yet.
-    pub fn fort(current: &str) -> Self {
-        let mut popup = Self::new(
-            "Name this fort",
-            "Choose a name for it.".to_owned(),
-            Icon::Person,
-            "Save name",
-            vec![Field::new("FORT NAME", "e.g. Highwatch", fort::MAX_NAME_CHARS)],
-            check_fort,
-        );
-        popup.fields[0].value = current.to_owned();
         popup
     }
 
@@ -400,8 +288,8 @@ impl Popup {
     /// Asks for another name, title and kind of title for the person who has these, which it starts as.
     pub fn edit_person(name: &str, title: &str, title_type: &str, title_types: Vec<String>) -> Self {
         let mut popup = Self::person("", title_types);
-        popup.heading = "Rename this person";
-        popup.subtitle = "Change their name, their title, or both.".to_owned();
+        popup.heading = "Edit this person";
+        popup.subtitle = "Change their title, their name, or both.".to_owned();
         popup.button = "Save";
         for (field, value) in popup.fields.iter_mut().zip([name, title, title_type]) {
             field.value = value.to_owned();
@@ -721,16 +609,6 @@ pub fn draw_icon(icon: Icon, badge: Rect) {
                 style::rounded_rect(Rect::new(c.x + dx, c.y + 13.0 - h, w, h), 1.5, style::ACCENT);
             }
         }
-        Icon::River => {
-            // A winding stream: a wavy line.
-            let mut last = vec2(c.x - 13.0, c.y - 8.0);
-            for k in 1..=12 {
-                let t = k as f32 / 12.0;
-                let next = vec2(c.x - 13.0 + 26.0 * t, c.y - 8.0 + 16.0 * t + 4.5 * (t * std::f32::consts::TAU * 1.5).sin());
-                draw_line(last.x, last.y, next.x, next.y, 3.0, style::ACCENT);
-                last = next;
-            }
-        }
         Icon::Region => {
             // A map pin: a ring on a point.
             draw_circle(c.x, c.y - 4.0, 8.0, style::ACCENT);
@@ -772,7 +650,6 @@ mod tests {
         assert_eq!(check_region(&typed(&["  ", " Aldoria "])).unwrap(), typed(&["", "Aldoria"]), "blank means no name");
         assert!(check_region(&typed(&["Bad!", "Aldoria"])).is_err());
         assert!(check_region(&typed(&["The Marches", "  "])).is_err(), "a country, or No country, has to be chosen");
-        assert_eq!(check_water(&typed(&["  The   Marches "])).unwrap(), typed(&["The Marches"]));
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::day::DaySave;
 use crate::format::{money, thousands};
 use crate::ids::{ArmyId, CountryId, MilitiaId};
 use crate::militia::{self, Militia};
+use crate::name_box::{self, At};
 use crate::options;
 
 const CARD_WIDTH: f32 = 380.0;
@@ -173,8 +174,13 @@ pub struct MilitiaPopup {
     dragging: bool,
     /// Whether Disband has been clicked once, and is waiting for a second click to be sure.
     disbanding: bool,
-    /// Set when the name was clicked, to be renamed: the militia whose name it is, until `take_rename` takes it.
-    rename: Option<MilitiaId>,
+    /// Set when the name was clicked, to be renamed where it was, until `take_rename` takes it.
+    rename: Option<(MilitiaId, At)>,
+    /// Where the name is at the top and in its row, as last drawn, for the box that changes it to go.
+    title_box: Rect,
+    row_box: Rect,
+    /// Set while a name is being typed over it, when it takes nothing.
+    pub typing: bool,
     /// Set when the army was to be looked at, until `take_army` takes it.
     open_army: Option<ArmyId>,
     /// Why the last change couldn't be made.
@@ -202,10 +208,19 @@ impl MilitiaPopup {
         }
     }
 
-    /// The militia whose name was clicked since this was last called, if one was. The popup closes when it is, for the name
-    /// to be asked for.
-    pub fn take_rename(&mut self) -> Option<MilitiaId> {
+    /// The militia whose name was clicked since this was last called, and which of the places it is shown in, if one was.
+    pub fn take_rename(&mut self) -> Option<(MilitiaId, At)> {
         self.rename.take()
+    }
+
+    /// The militia it is showing, if it is up.
+    pub fn showing(&self) -> Option<MilitiaId> {
+        self.militia
+    }
+
+    /// Where the textbox for the name goes, at `at`.
+    pub fn name_rect(&self, at: At) -> Rect {
+        if at == At::Row { self.row_box } else { self.title_box }
     }
 
     /// The army that was to be looked at since this was last called, if one was. The popup closes when it is, for the
@@ -236,8 +251,9 @@ impl MilitiaPopup {
             self.militia = None;
             return None;
         };
-        let mouse = Vec2::from(mouse_position());
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !std::mem::take(&mut self.fresh);
+        // While a name is being typed the mouse and Enter are for the textbox.
+        let mouse = if self.typing { vec2(f32::MIN, f32::MIN) } else { Vec2::from(mouse_position()) };
+        let clicked = !std::mem::take(&mut self.fresh) && is_mouse_button_pressed(MouseButton::Left) && !self.typing;
         let mut change = None;
 
         let t = (((get_time() - self.opened_at) / FADE_IN).clamp(0.0, 1.0)) as f32;
@@ -260,7 +276,8 @@ impl MilitiaPopup {
         let flag = country.map_or(style::TEXT_MUTED, |c| c.color.color());
         draw_rectangle(c.x - 6.0, c.y - 12.0, 17.0, 11.0, flag);
         let text_x = badge.right() + 14.0;
-        style.text(unit.title(), text_x, card.y + PADDING + 17.0, 20, Weight::Semibold, style::TEXT);
+        let (title_box, over_title) = name_box::popup_title(style, unit.title(), text_x, card.y + PADDING, card.right() - PADDING, mouse);
+        self.title_box = title_box;
         let origin = day.city(unit.city).map_or("a city", |c| c.name.as_str());
         let inside = if unit.in_fort.is_some() { ", in a fort" } else if unit.aboard.is_some() { ", aboard a ship" } else { "" };
         style.text(&format!("{} raised in {origin}{inside}", unit.kind_label()), text_x, card.y + PADDING + 36.0, 12, Weight::Regular, style::TEXT_MUTED);
@@ -276,6 +293,7 @@ impl MilitiaPopup {
 
         // The name, which can be clicked to change it.
         let over_name = name_row.contains(mouse) && !listing;
+        self.row_box = Rect::new(name_row.x + 70.0, name_row.y + 2.0, name_row.w - 70.0, name_row.h - 4.0);
         if over_name {
             style::rounded_rect(Rect::new(name_row.x - 8.0, name_row.y + 1.0, name_row.w + 16.0, name_row.h - 2.0), 8.0, style::HOVER);
         }
@@ -341,14 +359,14 @@ impl MilitiaPopup {
         let mut under_siege = day.is_besieged(unit);
         let was = under_siege;
         options::toggle(style, Rect::new(siege_row.x - 12.0, siege_row.y, siege_row.w + 24.0, siege_row.h), "Under siege", None, &mut under_siege, !listing && !unit.is_inside());
-        if under_siege != was {
+        if under_siege != was && !self.typing {
             change = Some(Change::Siege(unit.id, under_siege));
         }
 
         // Whether it is a garrison, which stays put: it has no movement points today, and gets none on any day after.
         let mut garrison = unit.garrison;
         options::toggle(style, Rect::new(garrison_row.x - 12.0, garrison_row.y, garrison_row.w + 24.0, garrison_row.h), "Garrison", None, &mut garrison, !listing);
-        if garrison != unit.garrison && change.is_none() {
+        if garrison != unit.garrison && change.is_none() && !self.typing {
             change = Some(Change::Garrison(unit.id, garrison));
         }
 
@@ -627,10 +645,9 @@ impl MilitiaPopup {
             self.army_scroll = 0;
             self.error = None;
             used_click = true;
-        } else if clicked && over_name {
-            // The name is asked for in a popup of its own, which takes this one's place.
-            self.rename = Some(unit.id);
-            self.militia = None;
+        } else if clicked && (over_name || over_title) {
+            self.rename = Some((unit.id, if over_title { At::Title } else { At::Row }));
+            self.error = None;
             used_click = true;
         } else if clicked && over_country {
             self.choosing = true;
@@ -656,7 +673,7 @@ impl MilitiaPopup {
         }
 
         // A click on Close, or on the dimmed window outside the card, or Enter, closes the popup.
-        let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
+        let enter = !self.typing && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter));
         if change.is_none() && !used_click && ((enter && !listing) || (clicked && (over_close || !card.contains(mouse)))) {
             self.militia = None;
         }
@@ -718,8 +735,8 @@ mod tests {
         let mut popup = MilitiaPopup { militia: Some(MilitiaId::new()), ..MilitiaPopup::default() };
         assert_eq!(popup.take_rename(), None);
         let id = MilitiaId::new();
-        popup.rename = Some(id);
-        assert_eq!(popup.take_rename(), Some(id));
+        popup.rename = Some((id, At::Row));
+        assert_eq!(popup.take_rename(), Some((id, At::Row)));
         assert_eq!(popup.take_rename(), None, "it is taken");
     }
 

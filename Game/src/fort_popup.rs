@@ -9,6 +9,7 @@ use nworld_view::style::{self, Style, Weight};
 use crate::day::DaySave;
 use crate::failure::Thing;
 use crate::mend_ui;
+use crate::name_box::{self, At};
 use crate::format::thousands;
 use crate::fort::Fort;
 use crate::ids::FortId;
@@ -95,7 +96,12 @@ pub struct FortPopup {
     /// The militia or person whose name was clicked, until `take_details` takes it.
     details: Option<Occupant>,
     /// Set when the fort's name was clicked, to be renamed: the fort, until `take_rename` takes it.
-    rename: Option<FortId>,
+    rename: Option<(FortId, At)>,
+    /// Where the name is at the top and in its row, as last drawn, for the box that changes it to go.
+    title_box: Rect,
+    row_box: Rect,
+    /// Set while a name is being typed over it, when it takes nothing.
+    pub typing: bool,
 }
 
 impl FortPopup {
@@ -120,8 +126,18 @@ impl FortPopup {
 
     /// The fort whose name was clicked since this was last called, if one was. The popup closes when it is, for the name to be
     /// asked for.
-    pub fn take_rename(&mut self) -> Option<FortId> {
+    pub fn take_rename(&mut self) -> Option<(FortId, At)> {
         self.rename.take()
+    }
+
+    /// The fort it is showing, if it is up.
+    pub fn showing(&self) -> Option<FortId> {
+        self.fort
+    }
+
+    /// Where the textbox for the name goes, at `at`.
+    pub fn name_rect(&self, at: At) -> Rect {
+        if at == At::Row { self.row_box } else { self.title_box }
     }
 
     /// Shows why the change that `show` gave couldn't be made.
@@ -136,8 +152,9 @@ impl FortPopup {
             self.fort = None;
             return None;
         };
-        let mouse = Vec2::from(mouse_position());
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !std::mem::take(&mut self.fresh);
+        // While a name is being typed the mouse and Enter are for the textbox.
+        let mouse = if self.typing { vec2(f32::MIN, f32::MIN) } else { Vec2::from(mouse_position()) };
+        let clicked = !std::mem::take(&mut self.fresh) && is_mouse_button_pressed(MouseButton::Left) && !self.typing;
         let mut change = None;
 
         let t = (((get_time() - self.opened_at) / FADE_IN).clamp(0.0, 1.0)) as f32;
@@ -163,7 +180,8 @@ impl FortPopup {
         style::rounded_rect(badge, 10.0, style::ACCENT_SOFT);
         fort.size.draw_icon(badge.center(), 1.5, style::ACCENT_HOVER, style::ACCENT_SOFT);
         let text_x = badge.right() + 14.0;
-        style.text(fort.title(), text_x, card.y + PADDING + 17.0, 20, Weight::Semibold, style::TEXT);
+        let (title_box, over_title) = name_box::popup_title(style, fort.title(), text_x, card.y + PADDING, card.right() - PADDING, mouse);
+        self.title_box = title_box;
         style.text(fort.size.label(), text_x, card.y + PADDING + 36.0, 12, Weight::Regular, style::TEXT_MUTED);
 
         // What there is to know, a row each.
@@ -197,13 +215,14 @@ impl FortPopup {
         value_row("Supplies", &supplies, supplies_row, None);
         let mut under_siege = fort.under_siege;
         options::toggle(style, Rect::new(siege_row.x - 12.0, siege_row.y, siege_row.w + 24.0, siege_row.h), "Under siege", None, &mut under_siege, true);
-        if under_siege != fort.under_siege {
+        if under_siege != fort.under_siege && !self.typing {
             self.error = None;
             change = Some(Change::Siege(fort.id, under_siege));
         }
 
         // The name, which can be clicked to change it.
         let over_name_row = name_row.contains(mouse);
+        self.row_box = Rect::new(name_row.x + 70.0, name_row.y + 2.0, name_row.w - 70.0, name_row.h - 4.0);
         if over_name_row {
             style::rounded_rect(Rect::new(name_row.x - 8.0, name_row.y + 1.0, name_row.w + 16.0, name_row.h - 2.0), 8.0, style::HOVER);
         }
@@ -220,9 +239,9 @@ impl FortPopup {
         let name_x = edit_x - 12.0 - style.measure(&name, 14, Weight::Semibold).width;
         style.text_mid(&name, name_x, name_row.center().y, 14, Weight::Semibold, style::TEXT);
 
-        // The militia in it, and those that could go in, each with a button.
-        let list = Rect::new(inner_x, garrison_row.bottom() + LIST_HEADING, inner_w, LIST_ROW * shown as f32);
-        style.text_mid("Militia and people here", inner_x, garrison_row.bottom() + LIST_HEADING * 0.6, 13, Weight::Semibold, style::TEXT);
+        // The militia in it, and those that could go in, each with a button, under all of the rows.
+        let list = Rect::new(inner_x, siege_row.bottom() + LIST_HEADING, inner_w, LIST_ROW * shown as f32);
+        style.text_mid("Militia and people here", inner_x, siege_row.bottom() + LIST_HEADING * 0.6, 13, Weight::Semibold, style::TEXT);
         if list.contains(mouse) && mouse_wheel().1 != 0.0 {
             self.scroll = if mouse_wheel().1 > 0.0 { self.scroll.saturating_sub(1) } else { self.scroll + 1 };
         }
@@ -311,8 +330,9 @@ impl FortPopup {
             change = Some(Change::Upgrade(fort.id));
         }
 
-        if clicked && over_name_row {
-            self.rename = Some(fort.id);
+        if clicked && (over_name_row || over_title) {
+            self.rename = Some((fort.id, if over_title { At::Title } else { At::Row }));
+            self.error = None;
         }
 
         if let Some(error) = &self.error {
@@ -332,8 +352,8 @@ impl FortPopup {
         }
 
         // A click on Close, or on the dimmed window outside the card, or Enter, closes the popup.
-        let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
-        if self.details.is_some() || self.rename.is_some() || (change.is_none() && !used_click && (enter || (clicked && (over_close || !card.contains(mouse))))) {
+        let enter = !self.typing && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter));
+        if self.details.is_some() || (change.is_none() && !used_click && self.rename.is_none() && (enter || (clicked && (over_close || !card.contains(mouse))))) {
             self.fort = None;
         }
         change
