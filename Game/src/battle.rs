@@ -14,12 +14,13 @@ use nworld_view::{mouse_ray, MapView};
 
 use crate::army;
 use crate::camera::GameCamera;
-use crate::city_view::CityRenderer;
 use crate::day::DaySave;
 use crate::format::{capitalized, thousands};
 use crate::ids::{CountryId, MilitiaId};
+use crate::miniatures::{Look, Moment};
 use crate::militia;
 use crate::path::Kind;
+use crate::pieces::{self, Token};
 use crate::path_view::PathRenderer;
 use crate::bridge_view::BridgeRenderer;
 use crate::walk::Walks;
@@ -83,7 +84,7 @@ pub fn only_region(world: &World, day: &DaySave, region: u16) -> DaySave {
 }
 
 /// How near two militia can stand, in meters, before one is moved so that both can be seen.
-const TOO_CLOSE: f32 = 20.0;
+const TOO_CLOSE: f32 = 10.0;
 
 /// Has each unit stand for itself, as it does on a battle map: no army is shown as one, and any militia that stands where
 /// another does, as those of an army do, moves a little way off, to dry ground in the region numbered `region` that no other
@@ -107,6 +108,21 @@ fn break_out(world: &World, shown: &mut DaySave, region: u16) {
         }
         taken.push(at);
     }
+}
+
+/// The piece that stands for the city at (`x`, `z`), for a camera at `eye`. A city's houses would cover much of a region,
+/// so on a battle map it is only this.
+fn town(world: &World, x: f32, z: f32, eye: Vec3) -> Token {
+    Token::at(world, Look::Town, x, z, eye)
+}
+
+/// Draws the cities of `shown` as seen by the camera that is set, which is at `eye`.
+fn draw_towns(world: &World, shown: &DaySave, eye: Vec3, time: f32) {
+    let models = shown.cities.iter().map(|city| {
+        let country = shown.country(city.country).map_or(GRAY, |c| c.color.color());
+        town(world, city.x, city.z, eye).model(Mat3::IDENTITY, country, Moment { time, busy: false })
+    });
+    pieces::draw_models(eye, Vec4::ZERO, models);
 }
 
 /// The corners of the smallest box, along x and z, that holds the region: the one with the least of each, and the most.
@@ -215,7 +231,6 @@ pub struct BattleMap {
     camera: GameCamera,
     /// What is in the region, as it was when the map was opened.
     shown: DaySave,
-    cities: CityRenderer,
     paths: PathRenderer,
     roads: PathRenderer,
     bridges: BridgeRenderer,
@@ -235,7 +250,6 @@ impl BattleMap {
             region,
             camera,
             shown: only_region(world, day, region.raw()),
-            cities: CityRenderer::new(),
             paths: PathRenderer::new(Kind::Path),
             roads: PathRenderer::new(Kind::Road),
             bridges: BridgeRenderer::default(),
@@ -266,11 +280,13 @@ impl BattleMap {
         view.set_show_region_colors(false);
         view.set_greyscale(false);
         greyscale::set(None);
+        // The units and buildings are small here, to leave room between them.
+        pieces::set_board(true);
         view.draw(world, &eye, time);
-        self.cities.draw(world, &self.shown.cities, &eye);
         self.paths.draw(world, region_map, &self.shown);
         self.roads.draw(world, region_map, &self.shown);
         self.bridges.draw(world, &self.shown);
+        draw_towns(world, &self.shown, eye.position, time);
         gatherer_view::draw(world, &self.shown, eye.position, time);
         shipyard_view::draw(world, &self.shown, eye.position, time);
         barracks_view::draw(world, &self.shown, eye.position, time);
@@ -281,12 +297,13 @@ impl BattleMap {
 
         set_default_camera();
         unit_bubbles::draw(world, &self.shown, &self.walks, &eye, self.camera.pitch());
-        // The unit under the mouse says who it is.
+        // The unit or city under the mouse says who it is.
         if !over_interface {
             let ray = mouse_ray(&eye, mouse);
             let militia = militia_view::under_ray(ray, world, &self.shown.militias, &self.walks).and_then(|id| self.shown.militia(id)).map(|m| (m.title().to_owned(), m.country));
             let ship = || ship_view::under_ray(ray, world, &self.shown.ships, &self.walks).and_then(|id| self.shown.ship(id)).map(|s| (s.title().to_owned(), s.country));
-            if let Some((name, country)) = militia.or_else(ship) {
+            let city = || self.shown.cities.iter().find(|c| town(world, c.x, c.z, ray.0).hit(ray).is_some()).map(|c| (c.name.clone(), c.country));
+            if let Some((name, country)) = militia.or_else(ship).or_else(city) {
                 let text = format!("{name} · {}", self.shown.country_name(country));
                 let width = style.measure(&text, 13, Weight::Semibold).width + 24.0;
                 let tip = Rect::new((mouse.x + 18.0).min(screen_width() - width - 8.0), mouse.y + 18.0, width, 30.0);
@@ -334,6 +351,9 @@ impl BattleMap {
                 style.text_mid(&text, x, y, 12, weight, color);
             }
         }
+
+        // The main map's are their usual size again.
+        pieces::set_board(false);
 
         !(is_key_pressed(KeyCode::Escape) || (over_back && is_mouse_button_pressed(MouseButton::Left)))
     }

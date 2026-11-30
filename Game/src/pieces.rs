@@ -3,7 +3,10 @@
 //!
 //! The tokens are not to the scale of the map. A token is sized by how far the camera is from it, so that it takes up
 //! about the same room on the screen however far away it is, and never shrinks below a size that can be seen from close by.
+//! On a battle map they are instead one small size on the ground (see [`set_board`]), to leave room between them.
 //! This is the game's own drawing, and not part of drawing the map.
+
+use std::cell::Cell;
 
 use macroquad::prelude::*;
 use nworld_map::world::World;
@@ -29,6 +32,25 @@ pub const SIMPLE_FROM: f32 = 900.0;
 /// How far from the mouse's ray, as a fraction of how far away it is, a token still counts as pointed at, so that a small one
 /// can be hit from far away.
 const HOVER_SLOP: f32 = 0.006;
+
+/// The radius every token is made with on a battle map, in meters: less than half the least it is on the main map, so that
+/// a region has room to move about in.
+pub const BOARD_RADIUS: f32 = 3.0;
+
+thread_local! {
+    static BOARD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sets whether tokens are those of a battle map: all [`BOARD_RADIUS`] in meters however far the camera is, so that they
+/// grow on the screen only as the ground does. It holds until it is set again, for all that is drawn and pointed at.
+pub fn set_board(on: bool) {
+    BOARD.set(on);
+}
+
+/// Whether tokens are those of a battle map (see [`set_board`]).
+pub fn on_board() -> bool {
+    BOARD.get()
+}
 
 /// A token of some look, standing on the map: the middle of its foot, and the radius it is made with.
 #[derive(Clone, Copy, Debug)]
@@ -135,6 +157,9 @@ pub fn screen_scale(distance: f32) -> f32 {
 
 /// The radius a token at `at` is made with, for a camera at `eye`, in meters.
 pub fn radius_at(eye: Vec3, at: Vec3) -> f32 {
+    if on_board() {
+        return BOARD_RADIUS;
+    }
     let distance = eye.distance(at);
     (distance * SCREEN_SHARE * screen_scale(distance)).clamp(MIN_RADIUS, MAX_RADIUS)
 }
@@ -207,6 +232,15 @@ mod tests {
         assert!(share(5_000.0) < SCREEN_SHARE * 0.35, "from far out it is under a third of the size: {}", share(5_000.0) / SCREEN_SHARE);
         assert_eq!((screen_scale(100.0), screen_scale(NEAR)), (1.0, 1.0));
         assert!(screen_scale(2_000.0) < 0.6 && screen_scale(8_000.0) < screen_scale(2_000.0));
+    }
+
+    #[test]
+    fn on_a_battle_map_tokens_are_one_small_size_however_far_the_camera_is() {
+        let radius = |distance: f32| radius_at(vec3(0.0, distance, 0.0), Vec3::ZERO);
+        set_board(true);
+        assert_eq!((radius(30.0), radius(5_000.0)), (BOARD_RADIUS, BOARD_RADIUS));
+        set_board(false);
+        assert!(BOARD_RADIUS < MIN_RADIUS * 0.5 && radius(30.0) == MIN_RADIUS);
     }
 
     #[test]

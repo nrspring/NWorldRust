@@ -122,7 +122,8 @@ pub fn draw(world: &World, day: &DaySave, walks: &Walks, camera: &Camera3D, pitc
         if tip.x < -reach || tip.x > screen_width() + reach || tip.y < -reach || tip.y > screen_height() + reach * 2.0 {
             continue;
         }
-        let scale = pieces::screen_scale(camera.position.distance(bubble.over)).max(LEAST);
+        // Over the small units of a battle map they are at their least, so as not to cover them.
+        let scale = if pieces::on_board() { LEAST } else { pieces::screen_scale(camera.position.distance(bubble.over)).max(LEAST) };
         draw_bubble(tip, bubble, strength, scale);
     }
 }

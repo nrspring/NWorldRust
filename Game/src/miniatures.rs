@@ -20,6 +20,7 @@
 //! - **Cavalry** are militia that have been trained at a stable: up to three horsemen, each a rider in steel with a lance on a bay,
 //!   dark or grey horse with a saddle cloth of the country's color, on a copper rim, with a pennant. A stable is a long barn with a
 //!   red roof beside a fenced paddock with a horse in it.
+//! - **A town** stands for a whole city on a battle map: three houses and a church with a spire on a square plot.
 //! - **People** are one figure on a round silver rim: in the country's colors, with a gold cap and a staff.
 //! - **Warships** are hulls with sails, in a gold ring on the water: a small one has one mast and a striped sail, and a large one is
 //!   longer and has three masts and a row of gun ports. **Transports** are broad hulls heaped
@@ -65,6 +66,8 @@ pub enum Look {
     Stable,
     /// A fort of one of its three sizes.
     Fort { size: FortSize },
+    /// A city, as it is shown on a battle map: a small piece in place of its houses.
+    Town,
 }
 
 impl Look {
@@ -81,6 +84,7 @@ impl Look {
             Look::Barracks => 1.35,
             Look::ArcheryRange => 1.3,
             Look::Stable => 1.4,
+            Look::Town => 1.25,
             Look::Fort { size } => match size {
                 FortSize::Small => 1.2,
                 FortSize::Medium => 1.45,
@@ -110,6 +114,7 @@ impl Look {
             Look::Barracks => 1.85,
             Look::ArcheryRange => 1.62,
             Look::Stable => 1.7,
+            Look::Town => 1.72,
             Look::Fort { size } => match size {
                 FortSize::Small => 1.65,
                 FortSize::Medium => 1.9,
@@ -152,6 +157,7 @@ pub fn build(m: &mut Model, look: Look, country: Color, moment: Moment) {
         Look::ArcheryRange => archery_range(m, country, moment.time),
         Look::Stable => stable(m, country, moment.time),
         Look::Fort { size } => fort(m, size, country, moment.time),
+        Look::Town => town(m, country),
     }
 }
 
@@ -289,6 +295,13 @@ pub fn build_simple(m: &mut Model, look: Look, country: Color) {
                 m.column(v(x, f, z), 0.17, 0.17, 0.75, 6, STONE_LIGHT, Finish::Matte);
                 m.column(v(x, f + 0.75, z), 0.22, 0.0, 0.3, 6, country, Finish::Gloss);
             }
+        }
+        Look::Town => {
+            let f = plot(m, Look::Town.reach(), GRAVEL, country);
+            m.block(v(0.45, f, 0.35), v(0.6, 0.4, 0.45), ROOF_RED);
+            m.block(v(0.35, f, -0.5), v(0.5, 0.35, 0.45), THATCH);
+            m.block(v(-0.45, f, -0.1), v(0.38, 0.9, 0.38), STONE_LIGHT);
+            m.column(v(-0.45, f + 0.9, -0.1), 0.3, 0.0, 0.6, 4, ROOF_SLATE, Finish::Gloss);
         }
         Look::Stable => {
             let half = Look::Stable.reach();
@@ -1449,6 +1462,21 @@ fn fort(m: &mut Model, size: FortSize, country: Color, time: f32) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
+// Towns.
+
+fn town(m: &mut Model, country: Color) {
+    let f = plot(m, Look::Town.reach(), GRAVEL, country);
+    // The church, its tower topped by a spire, and the houses round it.
+    house(m, v(-0.35, f, 0.42), v(0.7, 0.4, 0.42), 0.0, STONE, ROOF_SLATE, 0.3);
+    m.block(v(-0.45, f, -0.1), v(0.36, 0.9, 0.36), STONE_LIGHT);
+    m.column(v(-0.45, f + 0.9, -0.1), 0.3, 0.0, 0.55, 4, ROOF_SLATE, Finish::Gloss);
+    m.ball(v(-0.45, f + 1.47, -0.1), Vec3::splat(0.04), 8, GOLD, Finish::Metal);
+    house(m, v(0.5, f, 0.45), v(0.55, 0.34, 0.4), 0.0, PLANK, ROOF_RED, 0.28);
+    house(m, v(0.4, f, -0.5), v(0.5, 0.3, 0.4), 0.0, CLOTH, THATCH, 0.28);
+    house(m, v(0.55, f, -0.02), v(0.34, 0.26, 0.3), FRAC_PI_2, CLOTH, ROOF_RED, 0.22);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
 // Stables.
 
 fn stable(m: &mut Model, country: Color, time: f32) {
@@ -1516,7 +1544,7 @@ mod tests {
     use super::*;
 
     const COUNTRY: Color = Color::new(0.2, 0.4, 0.9, 1.0);
-    const ALL: [Look; 29] = [
+    const ALL: [Look; 30] = [
         Look::Militia { figures: 1, trained: false },
         Look::Militia { figures: 5, trained: false },
         Look::Militia { figures: 3, trained: true },
@@ -1546,6 +1574,7 @@ mod tests {
         Look::Fort { size: FortSize::Small },
         Look::Fort { size: FortSize::Medium },
         Look::Fort { size: FortSize::Large },
+        Look::Town,
     ];
 
     fn built(look: Look) -> Model {
