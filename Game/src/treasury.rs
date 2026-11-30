@@ -122,7 +122,14 @@ impl Treasury {
             Screen::Closed => None,
             Screen::Sending(id, popup) => {
                 let id = *id;
-                let typed = popup.show(style)?;
+                let typed = popup.show(style);
+                if popup.take_cancel() {
+                    // Back to what the country has, as Esc goes.
+                    self.screen = Screen::Overview(id);
+                    self.fresh = true;
+                    return None;
+                }
+                let typed = typed?;
                 match resolve(day, id, &typed) {
                     Ok(transfer) => Some(transfer),
                     Err(message) => {
@@ -145,7 +152,7 @@ impl Treasury {
             return;
         };
         let mouse = Vec2::from(mouse_position());
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !std::mem::take(&mut self.fresh);
+        let clicked = !std::mem::take(&mut self.fresh) && is_mouse_button_pressed(MouseButton::Left);
 
         let t = (((get_time() - self.opened_at) / FADE_IN).clamp(0.0, 1.0)) as f32;
         let ease = 1.0 - (1.0 - t) * (1.0 - t);

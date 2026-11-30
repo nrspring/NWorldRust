@@ -301,7 +301,7 @@ impl PersonPopup {
 
         // A click on Close, or on the dimmed window outside the card, or Enter, closes the popup.
         let enter = !self.typing && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter));
-        if change.is_none() && !used_click && self.rename.is_none() && (enter || (clicked && (over_close || !card.contains(mouse)))) {
+        if change.is_none() && !used_click && self.rename.is_none() && ((enter && !self.choosing) || (clicked && (over_close || !card.contains(mouse)))) {
             self.person = None;
         }
         change

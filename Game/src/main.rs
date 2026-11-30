@@ -457,7 +457,7 @@ async fn main() {
                 options_ui.close();
                 overlays_ui.close();
                 toolbar.close();
-            } else if asking.as_mut().is_some_and(|(_, popup)| popup.close_dropdown()) || introducing.as_mut().is_some_and(Popup::close_dropdown) || editing_person.as_mut().is_some_and(|(_, popup)| popup.close_dropdown()) {
+            } else if asking.as_mut().is_some_and(|(_, popup)| popup.close_dropdown()) || introducing.as_mut().is_some_and(Popup::close_dropdown) || editing_person.as_mut().is_some_and(|(_, popup)| popup.close_dropdown()) || naming_region.as_mut().is_some_and(|(_, popup)| popup.close_dropdown()) {
                 // A drop-down list was open, and is closed.
             } else if matches!(asking, Some((Asking::Child(_), _))) {
                 // A newborn has to be named, and Esc, which would otherwise leave the game, does nothing meanwhile.
@@ -515,7 +515,8 @@ async fn main() {
 
         if asking.is_none() {
             asking = Asking::of(&day).map(|kind| {
-                let popup = kind.popup(&day);
+                // (What the game can't go on without has no way to cancel it.)
+                let popup = kind.popup(&day).required();
                 (kind, popup)
             });
         }
@@ -1807,6 +1808,9 @@ async fn main() {
         if founded {
             naming_city = None;
         }
+        if naming_city.as_mut().is_some_and(|(_, popup)| popup.take_cancel()) {
+            naming_city = None;
+        }
 
         let mut named = false;
         if let Some((region, popup)) = naming_region.as_mut() {
@@ -1825,6 +1829,9 @@ async fn main() {
         if named {
             naming_region = None;
         }
+        if naming_region.as_mut().is_some_and(|(_, popup)| popup.take_cancel()) {
+            naming_region = None;
+        }
 
         let mut noted = false;
         if let Some(popup) = noting.as_mut() {
@@ -1841,6 +1848,9 @@ async fn main() {
             }
         }
         if noted {
+            noting = None;
+        }
+        if noting.as_mut().is_some_and(Popup::take_cancel) {
             noting = None;
         }
 
@@ -1866,6 +1876,9 @@ async fn main() {
         if edited {
             editing_person = None;
         }
+        if editing_person.as_mut().is_some_and(|(_, popup)| popup.take_cancel()) {
+            editing_person = None;
+        }
 
         let mut introduced = false;
         if let Some(popup) = introducing.as_mut() {
@@ -1887,6 +1900,9 @@ async fn main() {
             }
         }
         if introduced {
+            introducing = None;
+        }
+        if introducing.as_mut().is_some_and(Popup::take_cancel) {
             introducing = None;
         }
         next_frame().await;

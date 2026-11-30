@@ -79,7 +79,7 @@ impl UpkeepPopup {
     pub fn show(&mut self, style: &Style, day: &DaySave) -> Option<Change> {
         let country = self.country?;
         let mouse = Vec2::from(mouse_position());
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !std::mem::take(&mut self.fresh);
+        let clicked = !std::mem::take(&mut self.fresh) && is_mouse_button_pressed(MouseButton::Left);
         let mut change = None;
 
         let listed = upkeep::payables(day, country);

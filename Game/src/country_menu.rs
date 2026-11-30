@@ -216,7 +216,14 @@ impl CountryMenu {
     pub fn show(&mut self, style: &Style, day: &DaySave) -> Option<Choice> {
         match &mut self.screen {
             Screen::Closed => None,
-            Screen::Adding(popup) => popup.show(style).map(|typed| Choice::Add(typed.into_iter().next().unwrap_or_default())),
+            Screen::Adding(popup) => {
+                let typed = popup.show(style);
+                if popup.take_cancel() {
+                    self.back();
+                    return None;
+                }
+                typed.map(|typed| Choice::Add(typed.into_iter().next().unwrap_or_default()))
+            }
             Screen::Coloring(picker) => match picker.show(style) {
                 Some(Outcome::Save(color)) => Some(Choice::Recolor(picker.country(), color)),
                 Some(Outcome::Cancel) => {

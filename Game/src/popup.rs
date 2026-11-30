@@ -121,6 +121,12 @@ pub struct Popup {
     opened_at: f64,
     /// How long Backspace has been held, for repeating it.
     backspace_held: f32,
+    /// Whether what it asks for has to be given, and so it can't be cancelled.
+    required: bool,
+    /// Set until it has been drawn once, so the click that brought it up isn't also a click outside it.
+    fresh: bool,
+    /// Set when it was cancelled with the mouse, until `take_cancel` takes it.
+    cancelled: bool,
 }
 
 fn check_country(typed: &[String]) -> Result<Vec<String>, String> {
@@ -300,7 +306,19 @@ impl Popup {
     fn new(heading: &'static str, subtitle: String, icon: Icon, button: &'static str, fields: Vec<Field>, check: Check) -> Self {
         // Keys pressed before the popup was up are not part of what is typed.
         while get_char_pressed().is_some() {}
-        Self { heading, subtitle, icon, button, fields, check, focus: 0, open: false, highlight: None, scroll: 0, error: None, opened_at: get_time(), backspace_held: 0.0 }
+        Self { heading, subtitle, icon, button, fields, check, focus: 0, open: false, highlight: None, scroll: 0, error: None, opened_at: get_time(), backspace_held: 0.0, required: false, fresh: true, cancelled: false }
+    }
+
+    /// The same popup, for what has to be given: it has no way to cancel it.
+    pub fn required(mut self) -> Self {
+        self.required = true;
+        self
+    }
+
+    /// Whether it was cancelled, by its Cancel button or a click outside it, since this was last asked. The caller is to put
+    /// it away, as Esc does.
+    pub fn take_cancel(&mut self) -> bool {
+        std::mem::take(&mut self.cancelled)
     }
 
     /// Shows why what was typed couldn't be used, which is something only the caller finds out.
@@ -422,8 +440,16 @@ impl Popup {
             style.text(error, inner_x, card.y + fields_end + 24.0, 14, Weight::Regular, style::ERROR);
         }
 
-        // The button.
-        let button = Rect::new(inner_x, card.bottom() - PADDING - BUTTON_HEIGHT, inner_w, BUTTON_HEIGHT);
+        // The button, with Cancel at its left unless there is no cancelling.
+        let cancel_w = if self.required { 0.0 } else { 130.0 };
+        let gap = if self.required { 0.0 } else { 12.0 };
+        let cancel = Rect::new(inner_x, card.bottom() - PADDING - BUTTON_HEIGHT, cancel_w, BUTTON_HEIGHT);
+        let button = Rect::new(cancel.right() + gap, cancel.y, inner_w - cancel_w - gap, BUTTON_HEIGHT);
+        let over_cancel = !self.required && cancel.contains(mouse) && !over_list;
+        if !self.required {
+            style::rounded_rect(cancel, 10.0, if over_cancel { style::BORDER_STRONG } else { style::HOVER });
+            style.text_centered("Cancel", cancel, 17, Weight::Semibold, style::TEXT);
+        }
         let hovered = checked.is_ok() && button.contains(mouse) && !over_list;
         let (fill, label) = match (checked.is_ok(), hovered) {
             (false, _) => (Color::new(1.0, 1.0, 1.0, 0.06), style::TEXT_MUTED),
@@ -460,6 +486,12 @@ impl Popup {
             if self.scroll + rows < listed.len() {
                 draw_triangle(vec2(list.right() - 18.0, list.bottom() - 10.0), vec2(list.right() - 10.0, list.bottom() - 10.0), vec2(list.right() - 14.0, list.bottom() - 5.0), style::TEXT_MUTED);
             }
+        }
+
+        let fresh = std::mem::take(&mut self.fresh);
+        if !self.required && !fresh && clicked && cancels(over_cancel, card.contains(mouse) || over_list, list.is_some()) {
+            self.cancelled = true;
+            return None;
         }
 
         let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
@@ -542,6 +574,12 @@ impl Popup {
             self.scroll = 0;
         }
     }
+}
+
+/// Whether a click cancels a form: one on Cancel does, and one outside it, except while a list is showing, when a click
+/// outside only puts the list away.
+fn cancels(over_cancel: bool, inside: bool, listing: bool) -> bool {
+    over_cancel || (!inside && !listing)
 }
 
 /// A field: what was typed, or a hint when there is nothing, with a blinking caret when it has the
@@ -650,6 +688,14 @@ mod tests {
         assert_eq!(check_region(&typed(&["  ", " Aldoria "])).unwrap(), typed(&["", "Aldoria"]), "blank means no name");
         assert!(check_region(&typed(&["Bad!", "Aldoria"])).is_err());
         assert!(check_region(&typed(&["The Marches", "  "])).is_err(), "a country, or No country, has to be chosen");
+    }
+
+    #[test]
+    fn a_form_is_cancelled_by_its_button_or_a_click_outside_but_a_showing_list_is_put_away_first() {
+        assert!(cancels(true, true, false), "Cancel");
+        assert!(cancels(false, false, false), "outside");
+        assert!(!cancels(false, true, false), "on the card");
+        assert!(!cancels(false, false, true), "outside with a list showing");
     }
 
     #[test]

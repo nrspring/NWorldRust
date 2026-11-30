@@ -102,7 +102,7 @@ impl BarracksPopup {
             return None;
         };
         let mouse = Vec2::from(mouse_position());
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !std::mem::take(&mut self.fresh);
+        let clicked = !std::mem::take(&mut self.fresh) && is_mouse_button_pressed(MouseButton::Left);
         let mut change = None;
 
         let t = (((get_time() - self.opened_at) / FADE_IN).clamp(0.0, 1.0)) as f32;
