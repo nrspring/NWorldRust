@@ -1578,7 +1578,18 @@ async fn main() {
             // Only keep the change if it is saved too.
             let mut updated = day.clone();
             match change.apply(&mut updated).and_then(|()| autosave.save_now(&saves, &updated)) {
-                Ok(()) => day = updated,
+                Ok(()) => {
+                    // A militia just raised is picked and shown, so that it is not hard to find on the map.
+                    let raised = updated.militias.iter().find(|m| !day.militias.iter().any(|old| old.id == m.id)).map(|m| (m.id, vec2(m.x, m.z)));
+                    day = updated;
+                    if let Some((id, at)) = raised {
+                        selected_ship = None;
+                        selected_person = None;
+                        move_error = None;
+                        selected_militia = Some(id);
+                        camera.fly_to(at, REGION_VIEW_DISTANCE);
+                    }
+                }
                 Err(message) => city_popup.fail(message),
             }
         }
