@@ -1,6 +1,6 @@
 //! The notes about what the mouse is over on the map, as labels round it instead of a card beside the mouse: the name (or what
 //! it is) in a label of its own on top, and each property in a small label of its own, with its name and its value on one line,
-//! spread out round the thing and joined to it by a line. The name is in the big type, and the properties in smaller.
+//! spread out round the thing and joined to it by a line. The name is in a bigger type than the properties.
 //! This is the game's own drawing, and not part of drawing the map.
 
 use macroquad::prelude::*;
@@ -12,13 +12,13 @@ use crate::pieces::Token;
 use crate::region_labels;
 
 /// The size of the type of the name, of what a property is called, and of its value.
-const TITLE_SIZE: u16 = 17;
+const TITLE_SIZE: u16 = 14;
 const LABEL_SIZE: u16 = 11;
 const VALUE_SIZE: u16 = 12;
 /// How tall the labels are, how much room there is round the text in a label, and between a property's name and its value.
-const TITLE_HEIGHT: f32 = 32.0;
+const TITLE_HEIGHT: f32 = 28.0;
 const ROW_HEIGHT: f32 = 26.0;
-const TITLE_PAD: f32 = 14.0;
+const TITLE_PAD: f32 = 12.0;
 const ROW_PAD: f32 = 10.0;
 const ROW_GAP: f32 = 8.0;
 /// How far past the edge of the thing, on the screen, the labels stand, and the least and the most the thing is taken to be.

@@ -9,7 +9,7 @@ use macroquad::prelude::*;
 use nworld_view::style::{self, Style, Weight};
 
 use crate::transfer::Asset;
-use crate::{city, country, newsreel, person, region_name, text, title_type};
+use crate::{city, country, newsreel, person, text, title_type};
 
 const CARD_WIDTH: f32 = 520.0;
 const PADDING: f32 = 32.0;
@@ -136,14 +136,6 @@ fn check_country(typed: &[String]) -> Result<Vec<String>, String> {
 /// What the country of a region says when it belongs to none.
 pub const NO_COUNTRY: &str = "No country";
 
-fn check_region(typed: &[String]) -> Result<Vec<String>, String> {
-    let owner = typed[1].split_whitespace().collect::<Vec<_>>().join(" ");
-    if owner.is_empty() {
-        return Err("Choose a country, or No country.".to_owned());
-    }
-    Ok(vec![region_name::clean_name(&typed[0])?, owner])
-}
-
 fn check_note(typed: &[String]) -> Result<Vec<String>, String> {
     Ok(vec![newsreel::clean_note(&typed[0])?])
 }
@@ -181,32 +173,6 @@ impl Popup {
             vec![Field::new("COUNTRY NAME", "e.g. Aldoria", country::MAX_NAME_CHARS)],
             check_country,
         )
-    }
-
-    /// Asks for the name of a region of `kind` (land, shallow water and so on), which starts as `current`, and can be
-    /// left blank, for no name, and which of the countries `countries` it belongs to, which starts as `owner`: one of
-    /// them or `NO_COUNTRY`. `note` is something to know about giving it to another, such as why it can't be.
-    pub fn region(current: &str, kind: &str, owner: &str, countries: Vec<String>, note: Option<&str>) -> Self {
-        let mut options = vec![NO_COUNTRY.to_owned()];
-        options.extend(countries);
-        let about = match note {
-            Some(reason) => format!("A region of {kind}. {reason}"),
-            None => format!("A region of {kind}. Leave the name blank for none."),
-        };
-        let mut popup = Self::new(
-            "Edit this region",
-            about,
-            Icon::Region,
-            "Save",
-            vec![
-                Field::new("REGION NAME", "Leave blank for no name", region_name::MAX_NAME_CHARS),
-                Field::pick_from("COUNTRY", "Choose a country", country::MAX_NAME_CHARS.max(NO_COUNTRY.len()), options),
-            ],
-            check_region,
-        );
-        popup.fields[0].value = current.to_owned();
-        popup.fields[1].value = if owner.is_empty() { NO_COUNTRY.to_owned() } else { owner.to_owned() };
-        popup
     }
 
     /// Asks for a note to put in today's newsreel.
@@ -680,14 +646,6 @@ mod tests {
     fn the_country_check_tidies_the_name() {
         assert_eq!(check_country(&typed(&["  Old  Aldoria "])).unwrap(), typed(&["Old Aldoria"]));
         assert!(check_country(&typed(&[" "])).is_err());
-    }
-
-    #[test]
-    fn the_region_check_tidies_the_name_and_allows_none() {
-        assert_eq!(check_region(&typed(&["  The   Marches ", "Aldoria"])).unwrap(), typed(&["The Marches", "Aldoria"]));
-        assert_eq!(check_region(&typed(&["  ", " Aldoria "])).unwrap(), typed(&["", "Aldoria"]), "blank means no name");
-        assert!(check_region(&typed(&["Bad!", "Aldoria"])).is_err());
-        assert!(check_region(&typed(&["The Marches", "  "])).is_err(), "a country, or No country, has to be chosen");
     }
 
     #[test]

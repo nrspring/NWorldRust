@@ -86,6 +86,7 @@ mod person_view;
 mod placement;
 mod popup;
 mod radial_tip;
+mod region_bar;
 mod region_labels;
 mod region_name;
 mod lake_name;
@@ -130,6 +131,7 @@ use treasury::Treasury;
 use options::{Options, OptionsUi};
 use bridge_tool::BridgeTool;
 use claim_prompt::ClaimPrompt;
+use region_bar::RegionBar;
 use destroy_tool::DestroyTool;
 use gatherer::GathererKind;
 use gatherer_popup::GathererPopup;
@@ -327,7 +329,7 @@ async fn main() {
     let mut placing_person: Option<ids::PersonId> = None;
     let mut placing_error: Option<String> = None;
     // The popup for the name of the region that was clicked while the region names are showing, and its number.
-    let mut naming_region: Option<(u16, Popup)> = None;
+    let mut naming_region: Option<(u16, RegionBar)> = None;
     // When and where the mouse last clicked a region, to tell a double click.
     let mut region_click: Option<(f64, Vec2)> = None;
     // The popup for a note to add to the newsreel.
@@ -1061,8 +1063,8 @@ async fn main() {
                     options_ui.close();
                     overlays_ui.close();
                     let owner = day.region_owner(region.raw()).map_or("", |id| day.country_name(id));
-                    let countries = day.countries.iter().map(|c| c.name.clone()).collect();
-                    naming_region = Some((region.raw(), Popup::region(day.region_name(region.raw()).unwrap_or(""), region_name::kind_text(region), owner, countries, day.region_owner_note(region.raw()).as_deref())));
+                    let countries = day.countries.iter().map(|c| (c.name.clone(), c.color.color())).collect();
+                    naming_region = Some((region.raw(), RegionBar::new(day.region_name(region.raw()).unwrap_or(""), region_name::kind_text(region), owner, countries, day.region_owner_note(region.raw()).as_deref())));
                 }
             } else if options.show_named_places {
                 // Anywhere else on the map, with the named places showing, a click is for adding a place there.
