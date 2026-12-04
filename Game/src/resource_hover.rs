@@ -16,17 +16,6 @@ pub struct Deposit {
     pub cover: f32,
 }
 
-impl Deposit {
-    /// How rich the deposit is, in a word.
-    pub fn richness(&self) -> &'static str {
-        match self.cover {
-            c if c < 0.35 => "Sparse",
-            c if c < 0.7 => "Moderate",
-            _ => "Dense",
-        }
-    }
-}
-
 /// The resource that covers most of the ground within `reach` meters of (`x`, `z`), if any covers enough to count.
 pub fn deposit_near(world: &World, x: f32, z: f32, reach: f32) -> Option<Deposit> {
     let area = PI * reach * reach;
@@ -94,11 +83,5 @@ mod tests {
         }
         let at = middle(&world);
         assert_eq!(deposit_near(&world, at, at, 6.0).unwrap().resource, Resource::Copper);
-    }
-
-    #[test]
-    fn richness_goes_from_sparse_to_dense() {
-        let at = |cover| Deposit { resource: Resource::Oil, cover }.richness();
-        assert_eq!((at(0.1), at(0.5), at(0.95)), ("Sparse", "Moderate", "Dense"));
     }
 }

@@ -249,6 +249,9 @@ pub enum Event {
     /// numbered `region`. It is gone, so what the news says of it is kept here.
     #[serde(alias = "woodcutter_destroyed")]
     GathererDestroyed { country: CountryId, region: u16, #[serde(default)] kind: GathererKind },
+    /// The subject is a gatherer, which the country `country` upgraded from `from` to `to` in the region numbered `region` for
+    /// `cost`.
+    GathererUpgraded { from: GathererKind, to: GathererKind, country: CountryId, region: u16, cost: Vec<Cost> },
     /// The subject is a gatherer of `kind` in the region numbered `region`, and it was transferred from the country
     /// `from` to the country `to`.
     #[serde(alias = "woodcutter_transferred")]
@@ -777,6 +780,7 @@ impl News {
                     _ => format!("{} is built{}", kind.a_noun_capital(), for_cost(cost)),
                 }
             }
+            Event::GathererUpgraded { from, to, country, region, ref cost } => format!("{} upgrades its {} in {} to {}{}", day.country_name(country), from.noun(), day.region_label(region), to.a_noun(), for_cost(cost)),
             Event::GathererDestroyed { country, region, kind } => format!("{}'s {} in {} is destroyed", day.country_name(country), kind.noun(), day.region_label(region)),
             Event::GathererTransferred { from, to, kind, region } => match region.or(day.gatherer(GathererId::from(self.subject)).map(|g| g.region)) {
                 Some(region) => format!("The {} in {} is transferred from {} to {}", kind.noun(), day.region_label(region), day.country_name(from), day.country_name(to)),

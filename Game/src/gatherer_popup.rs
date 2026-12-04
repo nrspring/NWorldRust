@@ -1,5 +1,6 @@
-//! The gatherer popup, opened by clicking a gatherer: what there is to know of it. A gatherer belongs to whoever owns the
-//! region it stands in, so there is no changing its country here.
+//! The gatherer popup, opened by clicking a gatherer: what there is to know of it, and, for a woodcutter or a stonecutter, a button to
+//! upgrade it to a sawmill or a quarry. A gatherer belongs to whoever owns the region it stands in, so there is no changing its
+//! country here.
 
 use macroquad::prelude::*;
 use nworld_view::style::{self, Style, Weight};
@@ -8,6 +9,7 @@ use crate::day::DaySave;
 use crate::failure::Thing;
 use crate::mend_ui;
 use crate::ids::GathererId;
+use crate::newsreel::cost_text;
 
 const CARD_WIDTH: f32 = 380.0;
 const PADDING: f32 = 24.0;
@@ -15,8 +17,29 @@ const ROW_HEIGHT: f32 = 36.0;
 const BUTTON_HEIGHT: f32 = 40.0;
 /// Where the rows start, below the card's top: room for the title.
 const ROWS_TOP: f32 = 84.0;
+/// How tall the upgrade is: its note, the button, and the room round them.
+const UPGRADE_HEIGHT: f32 = 12.0 + 34.0 + 6.0 + BUTTON_HEIGHT;
 /// How long the popup takes to appear, in seconds.
 const FADE_IN: f64 = 0.22;
+
+/// What the player changed about the gatherer in the popup.
+#[derive(Debug, PartialEq)]
+pub enum Change {
+    /// The gatherer is upgraded to its greater kind.
+    Upgrade(GathererId),
+    /// The building, which has broken down, is mended.
+    Mend(Thing),
+}
+
+impl Change {
+    /// Does it to `day`. An error says why it can't be done.
+    pub fn apply(&self, day: &mut DaySave) -> Result<(), String> {
+        match self {
+            Self::Mend(thing) => day.mend(*thing),
+            Self::Upgrade(id) => day.upgrade_gatherer(*id),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct GathererPopup {
@@ -49,8 +72,8 @@ impl GathererPopup {
     }
 
     /// Takes the mouse and Enter for this frame and draws the popup over everything. A gatherer that is not in `day` is not
-    /// shown. Returns the gatherer, as what failed, if the player asked for it to be mended.
-    pub fn show(&mut self, style: &Style, day: &DaySave) -> Option<Thing> {
+    /// shown. Returns what the player changed, if they did: to mend it, or to upgrade it.
+    pub fn show(&mut self, style: &Style, day: &DaySave) -> Option<Change> {
         let Some(gatherer) = self.gatherer.and_then(|id| day.gatherer(id)) else {
             self.gatherer = None;
             return None;
@@ -67,7 +90,9 @@ impl GathererPopup {
         // For a broken one, what mending it costs, with the button that does it.
         let broken = day.broken_building(gatherer.id);
         let mend_height = broken.map_or(0.0, |thing| mend_ui::height(style, day, thing, CARD_WIDTH - PADDING * 2.0));
-        let height = ROWS_TOP + ROW_HEIGHT * 3.0 + 16.0 + mend_height + BUTTON_HEIGHT + PADDING;
+        let upgrade_height = if gatherer.kind.upgrade().is_some() { UPGRADE_HEIGHT } else { 0.0 };
+        let error_height = if self.error.is_some() { 24.0 } else { 0.0 };
+        let height = ROWS_TOP + ROW_HEIGHT * 3.0 + upgrade_height + 16.0 + error_height + mend_height + BUTTON_HEIGHT + PADDING;
         let card = Rect::new((screen_w - CARD_WIDTH) * 0.5, (screen_h - height) * 0.5 + (1.0 - ease) * 18.0, CARD_WIDTH, height);
         style::card(card, 18.0, style::PANEL);
 
@@ -106,8 +131,30 @@ impl GathererPopup {
         };
         value_row("Status", status, rows[2], status_color, None);
 
+        // Upgrading it, for a kind that has a greater one: what it costs, or why it can't be done, and the button.
+        let mut change = None;
+        let mut bottom = rows[2].bottom();
+        if let Some(to) = gatherer.kind.upgrade() {
+            let problem = day.gatherer_upgrade_problem(gatherer.id);
+            let upgradable = problem.is_none();
+            let note_rect = Rect::new(inner_x, bottom + 12.0, inner_w, 34.0);
+            let button = Rect::new(inner_x, note_rect.bottom() + 6.0, inner_w, BUTTON_HEIGHT);
+            bottom = button.bottom();
+            let note = problem.unwrap_or_else(|| format!("Costs {}.", cost_text(&to.full_cost())));
+            for (n, line) in crate::hud::wrap(style, &note, 12, inner_w).iter().take(2).enumerate() {
+                style.text_mid(line, note_rect.x, note_rect.y + 9.0 + n as f32 * 15.0, 12, Weight::Regular, style::TEXT_MUTED);
+            }
+            let over_upgrade = button.contains(mouse) && upgradable;
+            style::rounded_rect(button, 8.0, if !upgradable { style::HOVER } else if over_upgrade { style::ACCENT_HOVER } else { style::ACCENT });
+            style.text_centered(&format!("Upgrade to {}", to.a_noun()), button, 14, Weight::Semibold, if upgradable { WHITE } else { style::TEXT_MUTED });
+            if clicked && over_upgrade {
+                self.error = None;
+                change = Some(Change::Upgrade(gatherer.id));
+            }
+        }
+
         if let Some(error) = &self.error {
-            style.text(error, inner_x, rows[2].bottom() + 12.0, 12, Weight::Regular, style::ERROR);
+            style.text(error, inner_x, bottom + 12.0, 12, Weight::Regular, style::ERROR);
         }
 
         // The button that closes it.
@@ -115,11 +162,10 @@ impl GathererPopup {
         let over_close = close.contains(mouse);
         style::rounded_rect(close, 8.0, if over_close { style::BORDER_STRONG } else { style::HOVER });
         style.text_centered("Close", close, 14, Weight::Semibold, style::TEXT);
-        let mut mend = None;
         if let Some(thing) = broken {
             if mend_ui::draw(style, day, thing, Rect::new(inner_x, close.y - mend_height, inner_w, mend_height), clicked) {
                 self.error = None;
-                mend = Some(thing);
+                change = Some(Change::Mend(thing));
             }
         }
 
@@ -128,7 +174,7 @@ impl GathererPopup {
         if enter || (clicked && (over_close || !card.contains(mouse))) {
             self.gatherer = None;
         }
-        mend
+        change
     }
 }
 

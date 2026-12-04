@@ -85,6 +85,7 @@ mod person_popup;
 mod person_view;
 mod placement;
 mod popup;
+mod radial_tip;
 mod region_labels;
 mod region_name;
 mod lake_name;
@@ -97,6 +98,7 @@ mod saves;
 mod test_support;
 mod text;
 mod unit_bubbles;
+mod unit_icons;
 mod unit_regions;
 mod walk;
 mod title_type;
@@ -134,7 +136,7 @@ use gatherer_popup::GathererPopup;
 use militia_popup::MilitiaPopup;
 use army_popup::ArmyPopup;
 use name_box::{At, NameBox, Subject};
-use movement_view::{MovementView, PanelAction};
+use movement_view::MovementView;
 use people_dropdown::{PeopleDropdown, PeoplePick};
 use person_popup::PersonPopup;
 use walk::Walks;
@@ -164,6 +166,9 @@ use toolbar::{Menu, Toolbar};
 const NEW_CITY_VIEW_DISTANCE: f32 = 190.0;
 /// How far from a region the camera is taken to look at it, in meters.
 const REGION_VIEW_DISTANCE: f32 = 350.0;
+/// How soon after one click on a region the next makes a double click, in seconds, and how far the mouse may have moved, in pixels.
+const DOUBLE_CLICK_SECONDS: f64 = 0.4;
+const DOUBLE_CLICK_PIXELS: f32 = 6.0;
 
 /// Where the game keeps its files, outside the repository: the maps under `Assets` and the saved
 /// game under `Saves`.
@@ -323,6 +328,8 @@ async fn main() {
     let mut placing_error: Option<String> = None;
     // The popup for the name of the region that was clicked while the region names are showing, and its number.
     let mut naming_region: Option<(u16, Popup)> = None;
+    // When and where the mouse last clicked a region, to tell a double click.
+    let mut region_click: Option<(f64, Vec2)> = None;
     // The popup for a note to add to the newsreel.
     let mut noting: Option<Popup> = None;
     // The popup for another person to introduce to the country played, while it is up.
@@ -348,7 +355,7 @@ async fn main() {
     let mut bridge_tool = BridgeTool::default();
     let mut destroy_tool = DestroyTool::default();
     // The tool for each kind of gatherer, in the order of the kinds.
-    let mut gatherer_tools = GathererKind::ALL.map(GathererTool::new);
+    let mut gatherer_tools = GathererKind::BUILDABLE.map(GathererTool::new);
     let mut shipyard_tools = ShipyardKind::BUILDABLE.map(ShipyardTool::new);
     let mut barracks_tools = BarracksKind::ALL.map(BarracksTool::new);
     let mut barracks_popup = BarracksPopup::default();
@@ -417,8 +424,7 @@ async fn main() {
             continue;
         }
         if is_key_pressed(KeyCode::Escape) {
-            // Esc first backs out of the countries menu, or closes the options, or gives up on naming a
-            // city, and only then quits.
+            // Esc backs out of the countries menu, or closes the options, or gives up on naming a city, and so on.
             if renaming.is_some() {
                 renaming = None;
             } else if claim_prompt.is_open() {
@@ -460,7 +466,7 @@ async fn main() {
             } else if asking.as_mut().is_some_and(|(_, popup)| popup.close_dropdown()) || introducing.as_mut().is_some_and(Popup::close_dropdown) || editing_person.as_mut().is_some_and(|(_, popup)| popup.close_dropdown()) || naming_region.as_mut().is_some_and(|(_, popup)| popup.close_dropdown()) {
                 // A drop-down list was open, and is closed.
             } else if matches!(asking, Some((Asking::Child(_), _))) {
-                // A newborn has to be named, and Esc, which would otherwise leave the game, does nothing meanwhile.
+                // A newborn has to be named, and Esc does nothing meanwhile.
             } else if naming_city.is_some() {
                 naming_city = None;
             } else if naming_region.is_some() {
@@ -497,9 +503,8 @@ async fn main() {
                 tool.escape();
             } else if fort_tool.is_active() {
                 fort_tool.escape();
-            } else {
-                break;
             }
+            // With nothing open for it to close, Esc does nothing: the game is left by closing the window.
         }
         let dt = get_frame_time();
         time += dt;
@@ -529,7 +534,7 @@ async fn main() {
         // The mouse is over the interface, and so not for the map, when it is on the header or the
         // options (which has the footer).
         let mouse = Vec2::from(mouse_position());
-        let over_interface = hud::header_rect().contains(mouse) || options_ui.has_mouse(mouse) || overlays_ui.has_mouse(mouse) || toolbar.has_mouse(mouse) || alerts_ui.has_mouse(mouse) || idle_units_ui.has_mouse(mouse) || battle_panel.has_mouse(mouse) || country_dropdown.has_mouse(mouse) || people_dropdown.has_mouse(mouse) || newsreel_panel.has_mouse(mouse) || path_tool.has_mouse(mouse) || road_tool.has_mouse(mouse) || bridge_tool.has_mouse(mouse) || destroy_tool.has_mouse(mouse) || gatherer_tools.iter().any(|tool| tool.has_mouse(mouse)) || shipyard_tools.iter().any(|tool| tool.has_mouse(mouse)) || barracks_tools.iter().any(|tool| tool.has_mouse(mouse)) || fort_tool.has_mouse(mouse) || ((selected_militia.is_some() || selected_ship.is_some() || selected_person.is_some()) && movement_view::panel_rect().contains(mouse));
+        let over_interface = hud::header_rect().contains(mouse) || options_ui.has_mouse(mouse) || overlays_ui.has_mouse(mouse) || toolbar.has_mouse(mouse) || alerts_ui.has_mouse(mouse) || idle_units_ui.has_mouse(mouse) || battle_panel.has_mouse(mouse) || country_dropdown.has_mouse(mouse) || people_dropdown.has_mouse(mouse) || newsreel_panel.has_mouse(mouse) || path_tool.has_mouse(mouse) || road_tool.has_mouse(mouse) || bridge_tool.has_mouse(mouse) || destroy_tool.has_mouse(mouse) || gatherer_tools.iter().any(|tool| tool.has_mouse(mouse)) || shipyard_tools.iter().any(|tool| tool.has_mouse(mouse)) || barracks_tools.iter().any(|tool| tool.has_mouse(mouse)) || fort_tool.has_mouse(mouse);
         // While a name is being typed, the keys and the map are not for anything else, though what is on the screen stays.
         let typing = renaming.is_some();
         if modal || typing {
@@ -1004,6 +1009,9 @@ async fn main() {
                         // Only keep the move if it is saved too.
                         let mut updated = day.clone();
                         let region = world.region_at(to.x, to.y).map(|r| r.raw());
+                        // Where it was, to know if it goes into another region, and whose it is.
+                        let before = day.militia(id).and_then(|m| militia_popup::region_of(&world, m));
+                        let country = day.militia(id).map(|m| m.country);
                         match updated.move_militia(id, to, cost, region).and_then(|()| autosave.save_now(&saves, &updated)) {
                             Ok(()) => {
                                 day = updated;
@@ -1011,6 +1019,11 @@ async fn main() {
                                 // All that march together walk together.
                                 for unit in day.army_of(id) {
                                     walks.start(unit.id, &way);
+                                }
+                                // A unit of the country being played that goes into a region that no country has is asked about:
+                                // should the country claim it?
+                                if let Some(region) = region.filter(|region| Some(*region) != before && country == day.player_country().map(|c| c.id)) {
+                                    claim_prompt.placed_in(&day, &[region]);
                                 }
                             }
                             Err(message) => move_error = Some(message),
@@ -1040,8 +1053,11 @@ async fn main() {
                     renaming = NameBox::new(&day, subject, At::Map(at));
                 }
             } else if options.show_region_names {
-                // With the region names showing, a click on a region is for naming it.
-                if let Some(region) = ground_at().and_then(|at| world.region_at(at.x, at.y)) {
+                // With the region names showing, a double click on a region, if nothing else is there, is for naming it.
+                let now = get_time();
+                let double = region_click.is_some_and(|(then, at)| now - then <= DOUBLE_CLICK_SECONDS && at.distance(mouse) <= DOUBLE_CLICK_PIXELS);
+                region_click = if double { None } else { Some((now, mouse)) };
+                if let Some(region) = ground_at().and_then(|at| world.region_at(at.x, at.y)).filter(|_| double) {
                     options_ui.close();
                     overlays_ui.close();
                     let owner = day.region_owner(region.raw()).map_or("", |id| day.country_name(id));
@@ -1058,17 +1074,17 @@ async fn main() {
             }
         }
 
-        // The region under the mouse, for a note about it while the region names are showing, unless it is a river or
-        // lake that is under the mouse and the named places are showing.
-        let region_hover = if options.show_region_names && water_hover.is_none() && !modal && !over_interface && hovered.is_none() && gatherer_hover.is_none() && shipyard_hover.is_none() && barracks_hover.is_none() && fort_hover.is_none() && militia_hover.is_none() && ship_hover.is_none() && person_hover.is_none() && !placing && person_to_place.is_none() && !tool_on {
-            ground_at().and_then(|at| world.region_at(at.x, at.y))
+        // The resource under the mouse, for a note about what it is, when nothing else has the mouse.
+        let resource_hover = if water_hover.is_none() && !modal && !over_interface && hovered.is_none() && gatherer_hover.is_none() && shipyard_hover.is_none() && barracks_hover.is_none() && fort_hover.is_none() && militia_hover.is_none() && ship_hover.is_none() && person_hover.is_none() && !placing && person_to_place.is_none() && !tool_on {
+            let reach = (camera.distance() * 0.01).clamp(CELL_SIZE * 2.5, 40.0);
+            ground_at().and_then(|at| resource_hover::deposit_near(&world, at.x, at.y, reach))
         } else {
             None
         };
-        // The resource under the mouse, for a note about what it is, when nothing else has the mouse.
-        let resource_hover = if water_hover.is_none() && region_hover.is_none() && !modal && !over_interface && hovered.is_none() && gatherer_hover.is_none() && shipyard_hover.is_none() && barracks_hover.is_none() && fort_hover.is_none() && militia_hover.is_none() && ship_hover.is_none() && person_hover.is_none() && !placing && person_to_place.is_none() && !tool_on {
-            let reach = (camera.distance() * 0.01).clamp(CELL_SIZE * 2.5, 40.0);
-            ground_at().and_then(|at| resource_hover::deposit_near(&world, at.x, at.y, reach))
+        // The region under the mouse, for a label with its name (or "Unnamed Region"), while the region names are not showing (when
+        // they are, the names are already on the map), if nothing else has the mouse: it is the last thing to be shown.
+        let region_hover = if !options.show_region_names && water_hover.is_none() && resource_hover.is_none() && !modal && !over_interface && hovered.is_none() && gatherer_hover.is_none() && shipyard_hover.is_none() && barracks_hover.is_none() && fort_hover.is_none() && militia_hover.is_none() && ship_hover.is_none() && person_hover.is_none() && !placing && person_to_place.is_none() && !tool_on {
+            ground_at().and_then(|at| world.region_at(at.x, at.y))
         } else {
             None
         };
@@ -1085,7 +1101,6 @@ async fn main() {
         }
         // A bubble over each unit, in its country's color, while the map is seen at an angle.
         unit_bubbles::draw(&world, &day, &walks, &eye, camera.pitch());
-        militia_view::draw_army_labels(&style, &world, &day, &walks, &eye);
         // A flashing red warning over whatever an alert is about, under the interface.
         alerts::draw_marks(&day, &day_failures, &region_map, &world, &eye, time);
         // While "Population" is hovered, a circle over each city for the number of its people.
@@ -1325,73 +1340,36 @@ async fn main() {
             if placing {
                 hud::placing_prompt(&style, settling_from.and_then(|from| day.city(from)).map(|city| city.name.as_str()), problem.as_deref());
             }
-            if let Some(militia) = selected_militia.and_then(|id| day.militia(id)) {
-                let id = militia.id;
-                // What is selected can be renamed from here, by its name.
-                let army = day.army_id_of(id);
-                match movement_view::panel(&style, &day.marching_title(id), true, day.marching_points(id), day.marching_daily_points(id), move_error.as_deref()) {
-                    Some(PanelAction::Rename) => renaming = NameBox::new(&day, army.map_or(Subject::Militia(id), Subject::Army), At::Bar),
-                    Some(PanelAction::Details) => match day.army_id_of(id) {
-                        Some(army) => army_popup.open(army),
-                        None => militia_popup.open(id),
-                    },
-                    Some(PanelAction::Deselect) => {
-                        selected_militia = None;
-                        move_error = None;
-                    }
-                    None => {}
-                }
-            }
-            if let Some(person) = selected_person.and_then(|id| day.person(id)) {
-                let id = person.id;
-                match movement_view::panel(&style, &person.name, true, person.points, movement::DAILY_POINTS, move_error.as_deref()) {
-                    Some(PanelAction::Details) => person_popup.open(id),
-                    Some(PanelAction::Deselect) => {
-                        selected_person = None;
-                        move_error = None;
-                    }
-                    Some(PanelAction::Rename) => renaming = NameBox::new(&day, Subject::Person(id), At::Bar),
-                    None => {}
-                }
-            }
-            if let Some(ship) = selected_ship.and_then(|id| day.ship(id)) {
-                let id = ship.id;
-                match movement_view::panel(&style, ship.title(), true, ship.points, movement::DAILY_POINTS, move_error.as_deref()) {
-                    Some(PanelAction::Details) => ship_popup.open(id),
-                    Some(PanelAction::Deselect) => {
-                        selected_ship = None;
-                        move_error = None;
-                    }
-                    Some(PanelAction::Rename) => renaming = NameBox::new(&day, Subject::Ship(id), At::Bar),
-                    None => {}
-                }
+            // Why a unit that is selected can't go where it was sent, if it can't.
+            if let Some(message) = move_error.as_deref().filter(|_| selected_militia.is_some() || selected_ship.is_some() || selected_person.is_some()) {
+                hud::move_error(&style, message);
             }
             if let Some(city) = hovered.and_then(|id| day.city(id)) {
-                hud::city_tooltip(&style, &day, city);
+                hud::city_tooltip(&style, &day, city, &world, &eye);
             } else if let Some(gatherer) = gatherer_hover.and_then(|id| day.gatherer(id)) {
-                gatherer_tool::tooltip(&style, &day, gatherer, gatherer.operating);
+                gatherer_tool::tooltip(&style, &world, &eye, &day, gatherer, gatherer.operating);
             } else if let Some(shipyard) = shipyard_hover.and_then(|id| day.shipyard(id)) {
-                shipyard_tool::tooltip(&style, &day, shipyard);
+                shipyard_tool::tooltip(&style, &world, &eye, &day, shipyard);
             } else if let Some(barracks) = barracks_hover.and_then(|id| day.find_barracks(id)) {
-                barracks_tool::tooltip(&style, &day, barracks);
+                barracks_tool::tooltip(&style, &world, &eye, &day, barracks);
             } else if let Some(fort) = fort_hover.and_then(|id| day.fort(id)) {
-                fort_tool::tooltip(&style, &day, fort);
+                fort_tool::tooltip(&style, &world, &eye, &day, fort);
             } else if let Some(militia) = militia_hover.and_then(|id| day.militia(id)) {
-                militia_view::tooltip(&style, &day, militia);
+                militia_view::tooltip(&style, &world, &eye, &walks, &day, militia);
             } else if let Some(ship) = ship_hover.and_then(|id| day.ship(id)) {
-                ship_view::tooltip(&style, &day, ship);
+                ship_view::tooltip(&style, &world, &eye, &walks, &day, ship);
             } else if let Some(person) = person_hover.and_then(|id| day.person(id)) {
-                person_view::tooltip(&style, &day, person);
+                person_view::tooltip(&style, &world, &eye, &walks, &day, person);
             } else if let Some(id) = water_hover {
                 if water_bodies.body(id).is_some_and(|b| b.lake) {
-                    hud::river_tooltip(&style, day.lake_name(id.0), "lake");
+                    hud::river_tooltip(&style, &world, &eye, day.lake_name(id.0), "lake");
                 } else {
-                    hud::river_tooltip(&style, day.river_name(id.0), "river");
+                    hud::river_tooltip(&style, &world, &eye, day.river_name(id.0), "river");
                 }
-            } else if let Some(region) = region_hover {
-                hud::region_tooltip(&style, day.region_name(region.raw()), region_name::kind_text(region));
             } else if let Some(deposit) = resource_hover {
-                hud::resource_tooltip(&style, deposit);
+                hud::resource_tooltip(&style, &world, &eye, deposit);
+            } else if let Some(region) = region_hover {
+                hud::region_tooltip(&style, &world, &eye, day.region_name(region.raw()));
             }
             // Only one of the menus is open at a time: the one that was just opened wins.
             let (options_was_open, overlays_was_open, toolbar_was_open) = (options_ui.is_open(), overlays_ui.is_open(), toolbar.is_open());
@@ -1420,13 +1398,13 @@ async fn main() {
                     }
                     for (n, tool) in shipyard_tools.iter_mut().enumerate() {
                         let problem = day.shipyard_problem(tool.kind());
-                        tool.show_row(&style, toolbar::row_rect(panel, GathererKind::ALL.len() + n), panel, problem.as_deref());
+                        tool.show_row(&style, toolbar::row_rect(panel, GathererKind::BUILDABLE.len() + n), panel, problem.as_deref());
                     }
                     for (n, tool) in barracks_tools.iter_mut().enumerate() {
                         let problem = day.barracks_problem(tool.kind());
-                        tool.show_row(&style, toolbar::row_rect(panel, GathererKind::ALL.len() + ShipyardKind::BUILDABLE.len() + n), panel, problem.as_deref());
+                        tool.show_row(&style, toolbar::row_rect(panel, GathererKind::BUILDABLE.len() + ShipyardKind::BUILDABLE.len() + n), panel, problem.as_deref());
                     }
-                    let at = GathererKind::ALL.len() + ShipyardKind::BUILDABLE.len() + BarracksKind::ALL.len();
+                    let at = GathererKind::BUILDABLE.len() + ShipyardKind::BUILDABLE.len() + BarracksKind::ALL.len();
                     fort_tool.show_row(&style, toolbar::row_rect(panel, at), panel, day.fort_problem().as_deref());
                 }
                 None => {}
@@ -1460,18 +1438,18 @@ async fn main() {
                     }
                 }
                 for (n, tool) in shipyard_tools.iter_mut().enumerate() {
-                    let at = 4 + GathererKind::ALL.len() + n;
+                    let at = 4 + GathererKind::BUILDABLE.len() + n;
                     if was_on[at] && now_on[at] {
                         tool.deactivate();
                     }
                 }
                 for (n, tool) in barracks_tools.iter_mut().enumerate() {
-                    let at = 4 + GathererKind::ALL.len() + ShipyardKind::BUILDABLE.len() + n;
+                    let at = 4 + GathererKind::BUILDABLE.len() + ShipyardKind::BUILDABLE.len() + n;
                     if was_on[at] && now_on[at] {
                         tool.deactivate();
                     }
                 }
-                let at = 4 + GathererKind::ALL.len() + ShipyardKind::BUILDABLE.len() + BarracksKind::ALL.len();
+                let at = 4 + GathererKind::BUILDABLE.len() + ShipyardKind::BUILDABLE.len() + BarracksKind::ALL.len();
                 if was_on[at] && now_on[at] {
                     fort_tool.deactivate();
                 }
@@ -1635,10 +1613,10 @@ async fn main() {
             None => {}
         }
 
-        if let Some(thing) = gatherer_popup.show(&style, &day) {
-            // Only keep the mending if it is saved too.
+        if let Some(change) = gatherer_popup.show(&style, &day) {
+            // Only keep the change if it is saved too.
             let mut updated = day.clone();
-            match updated.mend(thing).and_then(|()| autosave.save_now(&saves, &updated)) {
+            match change.apply(&mut updated).and_then(|()| autosave.save_now(&saves, &updated)) {
                 Ok(()) => day = updated,
                 Err(message) => gatherer_popup.fail(message),
             }
@@ -1749,16 +1727,6 @@ async fn main() {
             let subject = name_box.subject;
             // Where it goes, and the size of its letters, unless what it was on is gone.
             let place = match name_box.at {
-                At::Bar => {
-                    let selected = match subject {
-                        Subject::Army(id) => selected_militia.and_then(|m| day.army_id_of(m)) == Some(id),
-                        Subject::Militia(id) => selected_militia == Some(id) && !day.in_army(id),
-                        Subject::Ship(id) => selected_ship == Some(id),
-                        Subject::Person(id) => selected_person == Some(id),
-                        _ => false,
-                    };
-                    (selected && !modal).then(|| (movement_view::name_rect(), 16))
-                }
                 at @ (At::Title | At::Row) => {
                     let rect = match subject {
                         Subject::Army(id) => (army_popup.showing() == Some(id)).then(|| army_popup.name_rect(at)),

@@ -119,8 +119,6 @@ impl Subject {
 /// Where the name that the box is over is shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum At {
-    /// The bar of what is selected.
-    Bar,
     /// The top of a popup.
     Title,
     /// A row of a popup, or of a list.
@@ -295,7 +293,7 @@ mod tests {
     use crate::calendar::Date;
 
     fn holding(subject: Subject, name: &str) -> NameBox {
-        NameBox::holding(subject, At::Bar, name)
+        NameBox::holding(subject, At::Title, name)
     }
 
     #[test]

@@ -7,6 +7,8 @@ use macroquad::prelude::*;
 use nworld_view::style::{self, Style, Weight};
 use nworld_view::{mouse_ray, pick_terrain};
 
+use nworld_map::world::World;
+use crate::radial_tip::{Anchor, Tip};
 use crate::barracks::{site_region, Barracks, BarracksKind};
 use crate::barracks_view;
 use crate::costs::{self, Buildable};
@@ -166,7 +168,7 @@ impl BarracksTool {
 }
 
 /// What there is to know of `barracks`, next to the mouse: whose it is, the region it stands in, and whether it is ready to train.
-pub fn tooltip(style: &Style, day: &DaySave, barracks: &Barracks) {
+pub fn tooltip(style: &Style, world: &World, camera: &Camera3D, day: &DaySave, barracks: &Barracks) {
     let region = barracks.region.map_or_else(|| "None".to_owned(), |region| day.region_name(region).map_or_else(|| format!("Region {}", region & 0x3FFF), str::to_owned));
     let rest = barracks.rest_left(day.date);
     let status = if rest == 0 { "Ready to train".to_owned() } else { format!("Resting for {}", crate::ship::days_text(rest)) };
@@ -174,24 +176,8 @@ pub fn tooltip(style: &Style, day: &DaySave, barracks: &Barracks) {
     if day.is_broken(barracks.id) {
         rows.push(("Status", "Broken down".to_owned()));
     }
-    let label_w = rows.iter().map(|(label, _)| style.measure(label, 13, Weight::Regular).width).fold(0.0, f32::max);
-    let value_w = rows.iter().map(|(_, value)| style.measure(value, 14, Weight::Semibold).width).fold(0.0, f32::max);
-    let title = barracks.kind.label();
-    let title_w = style.measure(title, 17, Weight::Semibold).width;
-    let width = title_w.max(label_w + 18.0 + value_w) + 32.0;
-    let height = 16.0 + 24.0 + 12.0 + rows.len() as f32 * 22.0 + 6.0;
-
-    let mouse = Vec2::from(mouse_position());
-    let panel = Rect::new((mouse.x + 20.0).min(screen_width() - width - 8.0), (mouse.y + 20.0).min(screen_height() - height - hud::FOOTER_HEIGHT - 8.0), width, height);
-    style::card(panel, 10.0, style::GLASS);
-    style.text_mid(title, panel.x + 16.0, panel.y + 16.0 + 12.0, 17, Weight::Semibold, style::TEXT);
-    draw_line(panel.x + 16.0, panel.y + 16.0 + 24.0 + 2.0, panel.right() - 16.0, panel.y + 16.0 + 24.0 + 2.0, 1.0, style::BORDER);
-    for (k, (label, value)) in rows.iter().enumerate() {
-        let y = panel.y + 16.0 + 24.0 + 12.0 + 11.0 + 22.0 * k as f32;
-        style.text_mid(label, panel.x + 16.0, y, 13, Weight::Regular, style::TEXT_MUTED);
-        let value_x = panel.right() - 16.0 - style.measure(value, 14, Weight::Semibold).width;
-        style.text_mid(value, value_x, y, 14, Weight::Semibold, style::TEXT);
-    }
+    let token = barracks_view::token(world, barracks.kind, barracks.x, barracks.z, camera.position);
+    Tip::new(barracks.kind.label(), rows).draw(style, world, camera, Anchor::of(&token));
 }
 
 #[cfg(test)]

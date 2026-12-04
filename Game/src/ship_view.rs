@@ -10,14 +10,13 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use macroquad::prelude::*;
 use nworld_map::world::World;
-use nworld_view::style::{self, Style, Weight};
+use nworld_view::style::Style;
 
+use crate::radial_tip::{Anchor, Tip};
 use crate::day::DaySave;
 use crate::format::money;
-use crate::hud;
 use crate::ids::ShipId;
 use crate::miniatures::{Look, Moment};
-use crate::movement::DAILY_POINTS;
 use crate::pieces::{self, Token};
 use crate::ship::{Ship, ShipKind};
 use crate::walk::Walks;
@@ -98,34 +97,18 @@ pub fn under_ray(ray: (Vec3, Vec3), world: &World, ships: &[Ship], walks: &Walks
 }
 
 /// Draws the tooltip for `ship`, beside the mouse.
-pub fn tooltip(style: &Style, day: &DaySave, ship: &Ship) {
+pub fn tooltip(style: &Style, world: &World, camera: &Camera3D, walks: &Walks, day: &DaySave, ship: &Ship) {
     let mut rows = vec![
         ("Country", day.country_name(ship.country).to_owned()),
         ("Sails", ship.kind.waters_text().to_owned()),
         ("Built", ship.built.to_string()),
         ("Upkeep", format!("{} coins a day", money(ship.kind.upkeep()))),
-        ("Movement", format!("{} of {} points", ship.points, DAILY_POINTS)),
     ];
     if ship.kind.is_transport() {
         rows.push(("Carrying", format!("{} of {}", crate::format::thousands(day.carried_members(ship.id)), crate::format::thousands(ship.kind.capacity()))));
     }
-    let label_w = rows.iter().map(|(label, _)| style.measure(label, 13, Weight::Regular).width).fold(0.0, f32::max);
-    let value_w = rows.iter().map(|(_, value)| style.measure(value, 14, Weight::Semibold).width).fold(0.0, f32::max);
-    let title = ship.title();
-    let width = style.measure(title, 17, Weight::Semibold).width.max(label_w + 18.0 + value_w) + 32.0;
-    let height = 16.0 + 24.0 + 12.0 + rows.len() as f32 * 22.0 + 6.0;
-
-    let mouse = Vec2::from(mouse_position());
-    let panel = Rect::new((mouse.x + 20.0).min(screen_width() - width - 8.0), (mouse.y + 20.0).min(screen_height() - height - hud::FOOTER_HEIGHT - 8.0), width, height);
-    style::card(panel, 10.0, style::GLASS);
-    style.text_mid(title, panel.x + 16.0, panel.y + 16.0 + 12.0, 17, Weight::Semibold, style::TEXT);
-    draw_line(panel.x + 16.0, panel.y + 16.0 + 24.0 + 2.0, panel.right() - 16.0, panel.y + 16.0 + 24.0 + 2.0, 1.0, style::BORDER);
-    for (k, (label, value)) in rows.iter().enumerate() {
-        let y = panel.y + 16.0 + 24.0 + 12.0 + 11.0 + 22.0 * k as f32;
-        style.text_mid(label, panel.x + 16.0, y, 13, Weight::Regular, style::TEXT_MUTED);
-        let value_x = panel.right() - 16.0 - style.measure(value, 14, Weight::Semibold).width;
-        style.text_mid(value, value_x, y, 14, Weight::Semibold, style::TEXT);
-    }
+    let at = walks.position_of(ship.id, vec2(ship.x, ship.z));
+    Tip::new(ship.title(), rows).draw(style, world, camera, Anchor::of(&token(world, ship, at, camera.position)));
 }
 
 #[cfg(test)]

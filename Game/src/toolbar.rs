@@ -49,7 +49,7 @@ impl Menu {
     fn rows(self) -> usize {
         match self {
             Self::Travel => 3,
-            Self::Buildings => GathererKind::ALL.len() + ShipyardKind::BUILDABLE.len() + crate::barracks::BarracksKind::ALL.len() + 1,
+            Self::Buildings => GathererKind::BUILDABLE.len() + ShipyardKind::BUILDABLE.len() + crate::barracks::BarracksKind::ALL.len() + 1,
         }
     }
 }

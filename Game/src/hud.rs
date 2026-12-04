@@ -3,9 +3,11 @@
 use macroquad::prelude::*;
 use nworld_view::style::{self, Style, Weight};
 
-use nworld_map::world::Resource;
+use nworld_map::world::{Resource, World};
 
 use crate::city::City;
+use crate::city_layout;
+use crate::radial_tip::{Anchor, Tip};
 use crate::country_menu::fit;
 use crate::country::{resource_name, Stock};
 use crate::resource_hover::Deposit;
@@ -15,7 +17,7 @@ use crate::ids::PersonId;
 use crate::people_dropdown;
 
 /// Distance of the panels from the edges of the window.
-const MARGIN: f32 = 16.0;
+pub const MARGIN: f32 = 16.0;
 const NEWSREEL_WIDTH: f32 = 280.0;
 
 /// How tall the footer is.
@@ -299,69 +301,45 @@ pub fn draw_coin(center: Vec2, radius: f32) {
     draw_circle(center.x, center.y, radius * 0.42, Color::new(0.80, 0.58, 0.12, 1.0));
 }
 
-/// What there is to know of `city`, next to the mouse: its name, its country and its population.
-pub fn city_tooltip(style: &Style, day: &DaySave, city: &City) {
+/// What there is to know of `city`, as labels round it on the map: its name on top, and its country and its population.
+pub fn city_tooltip(style: &Style, day: &DaySave, city: &City, world: &World, camera: &Camera3D) {
     let rows = [("Country", day.country_name(city.country).to_owned()), ("Population", thousands(city.population))];
-    let label_w = rows.iter().map(|(label, _)| style.measure(label, 13, Weight::Regular).width).fold(0.0, f32::max);
-    let value_w = rows.iter().map(|(_, value)| style.measure(value, 14, Weight::Semibold).width).fold(0.0, f32::max);
-    let name_w = style.measure(&city.name, 17, Weight::Semibold).width;
-    let width = name_w.max(label_w + 18.0 + value_w) + 32.0;
-    let height = 16.0 + 24.0 + 12.0 + rows.len() as f32 * 22.0 + 6.0;
-
-    let mouse = Vec2::from(mouse_position());
-    let panel = Rect::new((mouse.x + 20.0).min(screen_width() - width - MARGIN), (mouse.y + 20.0).min(screen_height() - height - FOOTER_HEIGHT - 8.0), width, height);
-    style::card(panel, 10.0, style::GLASS);
-    style.text_mid(&city.name, panel.x + 16.0, panel.y + 16.0 + 12.0, 17, Weight::Semibold, style::TEXT);
-    draw_line(panel.x + 16.0, panel.y + 16.0 + 24.0 + 2.0, panel.right() - 16.0, panel.y + 16.0 + 24.0 + 2.0, 1.0, style::BORDER);
-    for (k, (label, value)) in rows.iter().enumerate() {
-        let y = panel.y + 16.0 + 24.0 + 12.0 + 11.0 + 22.0 * k as f32;
-        style.text_mid(label, panel.x + 16.0, y, 13, Weight::Regular, style::TEXT_MUTED);
-        let value_x = panel.right() - 16.0 - style.measure(value, 14, Weight::Semibold).width;
-        style.text_mid(value, value_x, y, 14, Weight::Semibold, style::TEXT);
-    }
+    Tip::new(&city.name, rows).draw(style, world, camera, Anchor::Ground { at: vec2(city.x, city.z), reach: city_layout::radius(city) });
 }
 
-/// A small note next to the mouse about the region it is over, when the region names are showing: its name, or that it
-/// has none, and that clicking it names it.
-pub fn region_tooltip(style: &Style, name: Option<&str>, kind: &str) {
-    name_tooltip(style, name.unwrap_or("Unnamed region"), name.is_some(), &format!("A region of {kind}"));
+/// The label round the mouse for the region it is over, with its `name`, or "Unnamed Region", muted, if it has none.
+pub fn region_tooltip(style: &Style, world: &World, camera: &Camera3D, name: Option<&str>) {
+    match name.filter(|name| !name.is_empty()) {
+        Some(name) => Tip::new(name, []).draw(style, world, camera, Anchor::Mouse),
+        None => Tip::new("Unnamed Region", []).titled_in(style::TEXT_MUTED).draw(style, world, camera, Anchor::Mouse),
+    }
 }
 
 /// The same for a river or lake: its name, or that it has none (`what` is "river" or "lake").
-pub fn river_tooltip(style: &Style, name: Option<&str>, what: &str) {
+pub fn river_tooltip(style: &Style, world: &World, camera: &Camera3D, name: Option<&str>, what: &str) {
     let unnamed = format!("Unnamed {what}");
-    name_tooltip(style, name.unwrap_or(&unnamed), name.is_some(), &format!("A {what}"));
+    name_tooltip(style, world, camera, name.unwrap_or(&unnamed), name.is_some(), &format!("A {what}"));
 }
 
-/// A note next to the mouse with a `title` (muted if it isn't a real name), what it is, and that clicking it names
-/// it.
-fn name_tooltip(style: &Style, title: &str, named: bool, what: &str) {
-    let lines = [what.to_owned(), "Click to name it".to_owned()];
-    let width = lines.iter().map(|l| style.measure(l, 12, Weight::Regular).width).fold(style.measure(title, 15, Weight::Semibold).width, f32::max) + 32.0;
-    let height = 14.0 + 22.0 + lines.len() as f32 * 18.0 + 8.0;
-    let mouse = Vec2::from(mouse_position());
-    let panel = Rect::new((mouse.x + 20.0).min(screen_width() - width - MARGIN), (mouse.y + 20.0).min(screen_height() - height - FOOTER_HEIGHT - 8.0), width, height);
-    style::card(panel, 10.0, style::GLASS);
-    style.text_mid(title, panel.x + 16.0, panel.y + 14.0 + 10.0, 15, Weight::Semibold, if named { style::TEXT } else { style::TEXT_MUTED });
-    for (k, line) in lines.iter().enumerate() {
-        style.text_mid(line, panel.x + 16.0, panel.y + 14.0 + 22.0 + 18.0 * (k as f32 + 0.5), 12, Weight::Regular, style::TEXT_MUTED);
-    }
+/// A note round the mouse with a `title` (muted if it isn't a real name), what it is, and that clicking it names it.
+fn name_tooltip(style: &Style, world: &World, camera: &Camera3D, title: &str, named: bool, what: &str) {
+    let tip = Tip::new(title, [("", what.to_owned()), ("", "Click to name it".to_owned())]).colored(0, style::TEXT_MUTED).colored(1, style::TEXT_MUTED);
+    (if named { tip } else { tip.titled_in(style::TEXT_MUTED) }).draw(style, world, camera, Anchor::Mouse);
 }
 
-/// A small note next to the mouse about the resource it is over: what it is, with a dot of its color, and how rich the
-/// deposit is.
-pub fn resource_tooltip(style: &Style, deposit: Deposit) {
+/// A label round the mouse for the resource it is over: what it is, with a dot of its color.
+pub fn resource_tooltip(style: &Style, world: &World, camera: &Camera3D, deposit: Deposit) {
     let name = resource_name(deposit.resource);
     let title = format!("{}{}", name[..1].to_uppercase(), &name[1..]);
-    let what = format!("{} deposit", deposit.richness());
-    let width = style.measure(&what, 12, Weight::Regular).width.max(style.measure(&title, 15, Weight::Semibold).width + 18.0) + 32.0;
-    let height = 14.0 + 22.0 + 18.0 + 8.0;
-    let mouse = Vec2::from(mouse_position());
-    let panel = Rect::new((mouse.x + 20.0).min(screen_width() - width - MARGIN), (mouse.y + 20.0).min(screen_height() - height - FOOTER_HEIGHT - 8.0), width, height);
-    style::card(panel, 10.0, style::GLASS);
-    draw_circle(panel.x + 16.0 + 4.0, panel.y + 14.0 + 10.0, 4.0, resource_color(deposit.resource));
-    style.text_mid(&title, panel.x + 16.0 + 18.0, panel.y + 14.0 + 10.0, 15, Weight::Semibold, style::TEXT);
-    style.text_mid(&what, panel.x + 16.0, panel.y + 14.0 + 22.0 + 9.0, 12, Weight::Regular, style::TEXT_MUTED);
+    Tip::new(&title, []).with_dot(resource_color(deposit.resource)).draw(style, world, camera, Anchor::Mouse);
+}
+
+/// A card above the footer saying why the unit that is selected can't go where it was sent.
+pub fn move_error(style: &Style, message: &str) {
+    let width = (style.measure(message, 14, Weight::Regular).width + 40.0).min(screen_width() - MARGIN * 2.0);
+    let panel = Rect::new((screen_width() - width) * 0.5, screen_height() - FOOTER_HEIGHT - MARGIN - 40.0, width, 40.0);
+    style::card(panel, 12.0, style::GLASS);
+    style.text_mid(message, panel.x + 20.0, panel.center().y, 14, Weight::Regular, style::ERROR);
 }
 
 /// The prompt for placing a city, above the footer: the first city, or a new one settled with people from the city called

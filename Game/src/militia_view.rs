@@ -8,13 +8,12 @@
 
 use macroquad::prelude::*;
 use nworld_map::world::World;
-use nworld_view::style::{self, Style, Weight};
+use nworld_view::style::Style;
 
 use crate::army;
 use crate::day::DaySave;
-use crate::region_labels;
 use crate::format::{money, thousands};
-use crate::hud;
+use crate::radial_tip::{Anchor, Tip};
 use crate::ids::MilitiaId;
 use crate::militia::{Class, Militia};
 use crate::miniatures::{Look, Moment};
@@ -60,30 +59,6 @@ fn token(world: &World, look: Look, at: Vec2, marching: Option<f32>, eye: Vec3) 
     token.lifted(step)
 }
 
-/// The most units of an army its tooltip lists.
-const MOST_UNITS_TOLD: usize = 6;
-
-/// Draws a label under each army that is on the map, with its name and how many units march in it, as `camera` sees them.
-pub fn draw_army_labels(style: &Style, world: &World, day: &DaySave, walks: &Walks, camera: &Camera3D) {
-    for militia in day.militias.iter().filter(|m| !m.is_inside() && !army::is_follower(&day.militias, m)) {
-        let at = walks.position(militia);
-        let units = day.army_of(militia.id).len();
-        if units < 2 || !pieces::within_view(camera.position, at.x, at.y) {
-            continue;
-        }
-        // Under the edge of its base that is nearest the camera, so as not to cover it.
-        let piece = token(world, Look::Army, at, None, camera.position);
-        let toward = (vec2(camera.target.x, camera.target.z) - vec2(camera.position.x, camera.position.z)).try_normalize().map_or_else(|| vec2(camera.up.x, camera.up.z).normalize_or_zero(), |ahead| ahead);
-        let edge = at - toward * piece.radius * piece.look.reach();
-        let Some(on_screen) = region_labels::to_screen(camera, vec3(edge.x, piece.foot.y, edge.y)) else { continue };
-        let text = format!("{} · {units}", day.marching_title(militia.id));
-        let width = style.measure(&text, 11, Weight::Semibold).width + 14.0;
-        let label = Rect::new(on_screen.x - width * 0.5, on_screen.y + 4.0, width, 18.0);
-        style::card(label, 6.0, style::GLASS);
-        style.text_centered(&text, label, 11, Weight::Semibold, style::TEXT);
-    }
-}
-
 /// Draws the militia of `day`, as seen by the camera that is set, which must still be the one the map was drawn with, and
 /// is at `eye`.
 pub fn draw(world: &World, day: &DaySave, walks: &Walks, time: f32, eye: Vec3) {
@@ -112,56 +87,40 @@ pub fn under_ray(ray: (Vec3, Vec3), world: &World, militias: &[Militia], walks: 
         .map(|(_, id)| id)
 }
 
-/// Draws the tooltip for `militia`, beside the mouse.
-pub fn tooltip(style: &Style, day: &DaySave, militia: &Militia) {
+/// Draws the tooltip for `militia`, round it.
+pub fn tooltip(style: &Style, world: &World, camera: &Camera3D, walks: &Walks, day: &DaySave, militia: &Militia) {
+    let anchor = Anchor::of(&token(world, look_on_map(&day.militias, militia), walks.position(militia), None, camera.position));
     let units = day.army_of(militia.id);
     if units.len() > 1 {
-        return army_tooltip(style, day, militia, &units);
+        return army_tooltip(style, world, camera, day, militia, &units, anchor);
     }
     let origin = day.city(militia.city).map_or("a city", |city| city.name.as_str());
-    let rows = [
+    let mut rows = vec![
         ("Country", day.country_name(militia.country).to_owned()),
         (militia.people_label(), thousands(militia.members)),
         ("Raised in", origin.to_owned()),
         ("Upkeep", format!("{} coins a day", money(militia.upkeep()))),
-        ("Movement", format!("{} of {} points", militia.points, militia.daily_points())),
     ];
-    let mut rows = rows.to_vec();
     if militia.under_siege {
         rows.push(("Status", "Under siege".to_owned()));
     }
-    draw_tip(style, militia.title(), &rows);
+    Tip::new(militia.title(), rows).draw(style, world, camera, anchor);
 }
 
-/// The tooltip for an army: whose it is, each unit in it, and how far it can march.
-fn army_tooltip(style: &Style, day: &DaySave, militia: &Militia, units: &[&Militia]) {
+/// How many members of each kind there are in `units`, for the kinds that there are any of: militia, soldiers, archers, cavalry.
+fn members_by_class(units: &[&Militia]) -> Vec<(Class, u32)> {
+    [Class::Militia, Class::Soldiers, Class::Archers, Class::Cavalry]
+        .into_iter()
+        .map(|class| (class, units.iter().filter(|m| m.class() == class).map(|m| m.members).sum::<u32>()))
+        .filter(|(_, members)| *members > 0)
+        .collect()
+}
+
+/// The tooltip for an army: whose it is, and how many of each kind it has.
+fn army_tooltip(style: &Style, world: &World, camera: &Camera3D, day: &DaySave, militia: &Militia, units: &[&Militia], anchor: Anchor) {
     let mut rows = vec![("Country", day.country_name(militia.country).to_owned())];
-    rows.extend(units.iter().take(MOST_UNITS_TOLD).map(|m| (m.kind_label(), format!("{} · {}", thousands(m.members), m.title()))));
-    if units.len() > MOST_UNITS_TOLD {
-        rows.push(("And", format!("{} more units", units.len() - MOST_UNITS_TOLD)));
-    }
-    rows.push(("Movement", format!("{} of {} points", day.marching_points(militia.id), day.marching_daily_points(militia.id))));
-    draw_tip(style, &day.marching_title(militia.id), &rows);
-}
-
-/// Draws a tooltip beside the mouse, with `title` over a line for each of `rows`.
-fn draw_tip(style: &Style, title: &str, rows: &[(&str, String)]) {
-    let label_w = rows.iter().map(|(label, _)| style.measure(label, 13, Weight::Regular).width).fold(0.0, f32::max);
-    let value_w = rows.iter().map(|(_, value)| style.measure(value, 14, Weight::Semibold).width).fold(0.0, f32::max);
-    let width = style.measure(title, 17, Weight::Semibold).width.max(label_w + 18.0 + value_w) + 32.0;
-    let height = 16.0 + 24.0 + 12.0 + rows.len() as f32 * 22.0 + 6.0;
-
-    let mouse = Vec2::from(mouse_position());
-    let panel = Rect::new((mouse.x + 20.0).min(screen_width() - width - 8.0), (mouse.y + 20.0).min(screen_height() - height - hud::FOOTER_HEIGHT - 8.0), width, height);
-    style::card(panel, 10.0, style::GLASS);
-    style.text_mid(title, panel.x + 16.0, panel.y + 16.0 + 12.0, 17, Weight::Semibold, style::TEXT);
-    draw_line(panel.x + 16.0, panel.y + 16.0 + 24.0 + 2.0, panel.right() - 16.0, panel.y + 16.0 + 24.0 + 2.0, 1.0, style::BORDER);
-    for (k, (label, value)) in rows.iter().enumerate() {
-        let y = panel.y + 16.0 + 24.0 + 12.0 + 11.0 + 22.0 * k as f32;
-        style.text_mid(label, panel.x + 16.0, y, 13, Weight::Regular, style::TEXT_MUTED);
-        let value_x = panel.right() - 16.0 - style.measure(value, 14, Weight::Semibold).width;
-        style.text_mid(value, value_x, y, 14, Weight::Semibold, style::TEXT);
-    }
+    rows.extend(members_by_class(units).into_iter().map(|(class, members)| (class.label(), thousands(members))));
+    Tip::new(&day.marching_title(militia.id), rows).draw(style, world, camera, anchor);
 }
 
 #[cfg(test)]
@@ -177,6 +136,15 @@ mod tests {
 
     fn eye_over(at: Vec2, world: &World, distance: f32) -> Vec3 {
         vec3(at.x, world.surface_height(at.x, at.y) + distance, at.y + 1.0)
+    }
+
+    #[test]
+    fn an_army_is_counted_by_the_kind_of_its_members() {
+        let at = vec2(0.0, 0.0);
+        let soldiers = Militia { trained: true, ..militia(300, at) };
+        let (one, two, archers) = (militia(100, at), militia(50, at), Militia { trained: true, archers: true, ..militia(70, at) });
+        let counted = members_by_class(&[&one, &soldiers, &two, &archers]);
+        assert_eq!(counted, vec![(Class::Militia, 150), (Class::Soldiers, 300), (Class::Archers, 70)], "in a fixed order, and none of a kind it has none of");
     }
 
     #[test]

@@ -47,8 +47,7 @@ pub enum GathererKind {
 }
 
 impl GathererKind {
-    /// Every kind, in the order the Buildings menu has them: each of wood and then each of stone, the lesser first, and then
-    /// iron, copper, sulphur and oil.
+    /// Every kind: each of wood and then each of stone, the lesser first, and then iron, copper, sulphur and oil.
     pub const ALL: [GathererKind; 8] = [
         GathererKind::Woodcutter,
         GathererKind::Sawmill,
@@ -59,6 +58,26 @@ impl GathererKind {
         GathererKind::SulphurPit,
         GathererKind::OilWell,
     ];
+
+    /// The kinds that can be built, which is all in the Buildings menu: the lesser woodcutter and stonecutter, which can then be
+    /// upgraded to a sawmill and a quarry, and the mines, the pit and the well, which have no greater kind.
+    pub const BUILDABLE: [GathererKind; 6] = [
+        GathererKind::Woodcutter,
+        GathererKind::Stonecutter,
+        GathererKind::IronMine,
+        GathererKind::CopperMine,
+        GathererKind::SulphurPit,
+        GathererKind::OilWell,
+    ];
+
+    /// The greater kind it can be upgraded to, if there is one: a woodcutter to a sawmill, and a stonecutter to a quarry.
+    pub fn upgrade(self) -> Option<GathererKind> {
+        match self {
+            Self::Woodcutter => Some(Self::Sawmill),
+            Self::Stonecutter => Some(Self::Quarry),
+            _ => None,
+        }
+    }
 
     /// What to call one, in lower case: "woodcutter", "sawmill", "stonecutter", "quarry", "iron mine", "copper mine",
     /// "sulphur pit" or "oil well".
@@ -174,6 +193,13 @@ impl GathererKind {
             Self::Sawmill | Self::Quarry => 10_000,
             Self::IronMine | Self::CopperMine | Self::SulphurPit | Self::OilWell => 5_000,
         }
+    }
+
+    /// Everything one costs to build, for the newsreel: coins first, and then each resource.
+    pub fn full_cost(self) -> Vec<Cost> {
+        let mut cost = vec![Cost::coins(self.cost())];
+        cost.extend(self.materials().iter().map(|(resource, needed)| Cost { asset: Asset::of(*resource), amount: *needed }));
+        cost
     }
 
     /// What one takes to build besides coins: nothing for a woodcutter or a stonecutter, 1,000 wood and 1,000 stone for
@@ -352,6 +378,41 @@ impl DaySave {
         }
     }
 
+    /// Why the gatherer with this id can't be upgraded now, or `None` if it can: it has to be a kind that has a greater one, it
+    /// can't be broken down, and its country has to be the one being played, which pays for it, in coins first, and then in wood
+    /// and stone.
+    pub fn gatherer_upgrade_problem(&self, id: GathererId) -> Option<String> {
+        let Some(gatherer) = self.gatherer(id) else { return Some("There is no such gatherer.".to_owned()) };
+        if self.is_broken(id) {
+            return Some(format!("This {} has broken down, and has to be mended before it can be upgraded.", gatherer.kind.noun()));
+        }
+        let Some(to) = gatherer.kind.upgrade() else { return Some(format!("{} can't be upgraded.", gatherer.kind.a_noun_capital())) };
+        let Some(player) = self.player_country() else { return Some("There is no country yet to pay for an upgrade.".to_owned()) };
+        if gatherer.country != player.id {
+            return Some(format!("This {} belongs to {}, and only {} can upgrade it.", gatherer.kind.noun(), self.country_name(gatherer.country), self.country_name(gatherer.country)));
+        }
+        self.payment_problem(&format!("upgrading to {}", to.a_noun()), to.cost(), to.materials())
+    }
+
+    /// Upgrades the gatherer with this id to its greater kind, which its country, the one being played, pays for. It stays where
+    /// it is. This is reported in the newsreel. An error says why it can't be done, and nothing changes.
+    pub fn upgrade_gatherer(&mut self, id: GathererId) -> Result<(), String> {
+        if let Some(problem) = self.gatherer_upgrade_problem(id) {
+            return Err(problem);
+        }
+        let Gatherer { kind, country, region, .. } = *self.gatherer(id).ok_or("There is no such gatherer.")?;
+        let to = kind.upgrade().ok_or("That can't be upgraded.")?;
+        self.add_money(country, -to.cost())?;
+        for (resource, needed) in to.materials() {
+            self.add_resource(country, *resource, -(*needed as i64))?;
+        }
+        if let Some(gatherer) = self.gatherers.iter_mut().find(|g| g.id == id) {
+            gatherer.kind = to;
+        }
+        self.newsreel.push(News::about(id, Event::GathererUpgraded { from: kind, to, country, region, cost: to.full_cost() }));
+        Ok(())
+    }
+
     /// Why the country being played can't have a gatherer of `kind` in the region numbered `region`, or `None` if it
     /// can: the region has to be the country's, and can't have one in it already that gathers the same resource, of
     /// either kind: a sawmill can't go where there is a woodcutter, nor a woodcutter where there is a sawmill.
@@ -381,9 +442,7 @@ impl DaySave {
         }
         let id = GathererId::new();
         self.gatherers.push(Gatherer { id, kind, country, x, z, region, operating: false });
-        let mut cost = vec![Cost::coins(kind.cost())];
-        cost.extend(kind.materials().iter().map(|(resource, needed)| Cost { asset: Asset::of(*resource), amount: *needed }));
-        self.newsreel.push(News::about(id, Event::GathererBuilt { kind, country: Some(country), region: Some(region), cost }));
+        self.newsreel.push(News::about(id, Event::GathererBuilt { kind, country: Some(country), region: Some(region), cost: kind.full_cost() }));
         Ok(())
     }
 
@@ -629,6 +688,37 @@ mod tests {
         assert_eq!(day.newsreel.last().unwrap().headline(&day), "Aldoria builds a stonecutter in region 1 for 1,000 coins");
         assert_eq!(day.delete_problem(day.countries[0].id).unwrap(), "Aldoria owns 1 woodcutter, 1 stonecutter and 1 region, so it can't be deleted.");
         assert!(serde_json::to_string(day.newsreel.last().unwrap()).unwrap().contains(r#""type":"gatherer_built","kind":"stonecutter""#));
+    }
+
+    #[test]
+    fn a_woodcutter_and_a_stonecutter_are_upgraded_to_a_sawmill_and_a_quarry_which_are_not_built_directly() {
+        assert_eq!(GathererKind::BUILDABLE, [GathererKind::Woodcutter, GathererKind::Stonecutter, GathererKind::IronMine, GathererKind::CopperMine, GathererKind::SulphurPit, GathererKind::OilWell]);
+        assert_eq!((GathererKind::Woodcutter.upgrade(), GathererKind::Stonecutter.upgrade(), GathererKind::IronMine.upgrade(), GathererKind::Sawmill.upgrade()), (Some(GathererKind::Sawmill), Some(GathererKind::Quarry), None, None));
+        let mut day = day_with_money(20_000);
+        let aldoria = day.countries[0].id;
+        day.build_gatherer_claiming(GathererKind::Woodcutter, 0.0, 0.0, 0xC001).unwrap();
+        let id = day.gatherers[0].id;
+        // Short of coin, wood and then stone, it says what it needs for the sawmill, and nothing changes.
+        let before = day.clone();
+        day.add_money(aldoria, -17_000).unwrap();
+        assert!(day.gatherer_upgrade_problem(id).unwrap().contains("Not enough coin: upgrading to a sawmill costs 10,000"));
+        day.add_money(aldoria, 17_000).unwrap();
+        assert!(day.gatherer_upgrade_problem(id).unwrap().contains("Not enough wood"));
+        day.add_resource(aldoria, Resource::Forest, 1_000).unwrap();
+        assert!(day.gatherer_upgrade_problem(id).unwrap().contains("Not enough stone"));
+        day.add_resource(aldoria, Resource::Stone, 1_000).unwrap();
+        assert_eq!(day.gatherer_upgrade_problem(id), None);
+        assert!(day.upgrade_gatherer(GathererId::new()).is_err());
+        let money = day.countries[0].money;
+        day.upgrade_gatherer(id).unwrap();
+        // It is the same gatherer, where it was, now a sawmill, and the sawmill's whole price was paid.
+        assert_eq!((day.gatherers.len(), day.gatherer(id).unwrap().kind, day.gatherer(id).unwrap().region), (1, GathererKind::Sawmill, 0xC001));
+        assert_eq!(day.countries[0].money, money - 10_000);
+        assert_eq!((day.countries[0].stock.get(Resource::Forest), day.countries[0].stock.get(Resource::Stone)), (before.countries[0].stock.get(Resource::Forest), before.countries[0].stock.get(Resource::Stone)), "a thousand each paid");
+        assert_eq!(day.newsreel.last().unwrap().headline(&day), "Aldoria upgrades its woodcutter in region 1 to a sawmill for 10,000 coins, 1,000 wood and 1,000 stone");
+        // A sawmill is as great as it gets, and a mine has no greater kind.
+        assert!(day.gatherer_upgrade_problem(id).unwrap().contains("A sawmill can't be upgraded"));
+        assert!(day.upgrade_gatherer(id).is_err());
     }
 
     #[test]
