@@ -5,14 +5,10 @@ use bevy::prelude::*;
 use crate::{
     by_hand::{ByHand, What, reach},
     camera::Viewpoint,
-    controls::{Pointer, control_viewpoint},
+    controls::{Clicks, control_viewpoint},
     ground::EditGround,
     map::{SHORE, WorldMap},
 };
-
-/// Moving the mouse by less than this many window pixels while the button is down is still a
-/// click. Otherwise it moves the map.
-const STEADY: f32 = 5.0;
 
 pub struct RiverToolsPlugin;
 
@@ -59,31 +55,16 @@ impl Default for RiverTools {
 fn use_tools(
     tools: Res<RiverTools>,
     viewpoint: Res<Viewpoint>,
-    pointer: Pointer,
-    buttons: Res<ButtonInput<MouseButton>>,
+    mut clicks: Clicks,
     mut edit: EditGround,
     map: Res<WorldMap>,
-    // Where the button went down in the window, as long as it could be a click.
-    mut pressed: Local<Option<Vec2>>,
 ) {
-    if buttons.just_pressed(MouseButton::Left) {
-        *pressed = pointer.position().filter(|_| pointer.is_on_map());
-    }
-    let is_steady = |start: &Vec2| {
-        let position = pointer.position();
-        position.is_some_and(|position| position.distance(*start) < STEADY)
-    };
-    *pressed = pressed.filter(|start| tools.active && is_steady(start));
-    if pressed.is_none() || buttons.pressed(MouseButton::Left) {
+    if clicks.next(tools.active).is_none() {
         return;
     }
-    *pressed = None;
-
-    let Some(place) = pointer.place(&viewpoint, &map) else {
+    let Some(UVec2 { x, y }) = clicks.pixel(&viewpoint, &map) else {
         return;
     };
-    let place = place.xz().max(Vec2::ZERO).as_uvec2();
-    let UVec2 { x, y } = place.min(map.area().max - 1);
     let index = map.index(x, y);
     let what = match tools.tool {
         Tool::Spring => What::Spring,
@@ -121,39 +102,10 @@ mod tests {
     use crate::{
         map::{Surface, Terrain},
         rivers::Rivers,
-        testing::{app, create_map, paint, settle, terrain},
+        testing::{app, click, create_map, drag, paint, terrain},
     };
 
     const SIZE: UVec2 = UVec2::new(200, 150);
-
-    /// Presses the mouse button at one map position, and lets go of it at another.
-    fn drag(app: &mut App, from: Vec2, to: Vec2) {
-        let mouse = |app: &mut App, change: fn(&mut ButtonInput<MouseButton>)| {
-            change(&mut app.world_mut().resource_mut());
-        };
-        for (place, change) in [
-            (
-                from,
-                (|it| it.press(MouseButton::Left)) as fn(&mut ButtonInput<MouseButton>),
-            ),
-            (to, |_| {}),
-            (to, |it| it.release(MouseButton::Left)),
-        ] {
-            let viewpoint = app.world().resource::<Viewpoint>();
-            let cursor = viewpoint.cursor_at(Vec3::new(place.x, 0.0, place.y));
-            let world = app.world_mut();
-            let mut window = world.query::<&mut Window>().single_mut(world).unwrap();
-            window.set_cursor_position(Some(cursor));
-            mouse(app, change);
-            app.update();
-            mouse(app, ButtonInput::clear);
-        }
-        settle(app);
-    }
-
-    fn click(app: &mut App, place: Vec2) {
-        drag(app, place, place);
-    }
 
     fn by_hand(app: &App) -> Vec<ByHand> {
         app.world().resource::<Rivers>().by_hand.clone()

@@ -28,8 +28,8 @@ use crate::{
     distance::inflate,
     grid::smooth_step,
     map::{
-        Covering, DRY, ELEVATIONS_PER_PIXEL, Elevation, FRESH_PER_PIXEL, MapChanged, Region, SHORE,
-        Terrain, WorldMap,
+        Covering, DRY, ELEVATIONS_PER_PIXEL, Elevation, FRESH_PER_PIXEL, MapChanged, Mineral,
+        Region, SHORE, Terrain, WorldMap,
     },
 };
 
@@ -195,6 +195,16 @@ pub fn color_of_coating(coating: Coating) -> Option<Color> {
     };
     let [red, green, blue] = color.to_array().map(|part| part as u8);
     Some([red, green, blue, 255])
+}
+
+/// The color that stands for a mineral.
+pub fn color_of_mineral(mineral: Mineral) -> Color {
+    match mineral {
+        Mineral::Stone => [138, 139, 138, 255],
+        Mineral::Iron => [164, 76, 46, 255],
+        Mineral::Oil => [34, 33, 40, 255],
+        Mineral::Sulphur => [236, 200, 60, 255],
+    }
 }
 
 /// What the ground is like on a pixel, in a single number: its height, and its terrain in the

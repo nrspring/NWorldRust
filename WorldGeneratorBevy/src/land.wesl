@@ -39,6 +39,10 @@ struct Look {
     forest: vec3<f32>,
     dry_forest: vec3<f32>,
     cold_forest: vec3<f32>,
+    /// The colors that stand for the minerals.
+    minerals: array<vec4<f32>, 4>,
+    /// How many pixels of the screen there are for one pixel of the window.
+    window_scale: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> look: Look;

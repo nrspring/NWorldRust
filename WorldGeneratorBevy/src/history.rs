@@ -44,7 +44,7 @@ pub enum Direction {
 pub enum Change {
     Paint(Stroke),
     Continents(PastContinents),
-    /// The settings for the mountains, the rivers or the climate.
+    /// The settings for the mountains, the rivers, the climate or the deposits.
     Ground(PastSettings),
     /// The settings for the water, as they were before.
     Water(Water),

@@ -4,7 +4,7 @@
 //! drag on the minimap to jump. While the user is painting, only the right button pans.
 //!
 //! With the keyboard: W, A, S, D or the arrow keys to fly, faster with Shift, Q and E to turn,
-//! T to tilt the view or to look straight down, N to face north.
+//! T to tilt the view or to look straight down, N to face north. `markers.rs` has one more.
 
 use bevy::{
     ecs::system::SystemParam,
@@ -83,6 +83,13 @@ impl Pointer<'_, '_> {
         meet(map, viewpoint.sight(self.position()?))
     }
 
+    /// The map pixel there, or the nearest one if that is outside of the map.
+    pub fn pixel(&self, viewpoint: &Viewpoint, map: &WorldMap) -> Option<UVec2> {
+        let place = self.place(viewpoint, map)?;
+        let pixel = place.xz().max(Vec2::ZERO).as_uvec2();
+        Some(pixel.min(map.area().max - 1))
+    }
+
     fn is_on_minimap(&self) -> bool {
         self.minimap.0.cursor_over() && !self.is_on_menu()
     }
@@ -114,6 +121,42 @@ impl Pointer<'_, '_> {
     }
 }
 
+/// Moving the mouse by less than this many window pixels while the button is down is still a
+/// click. Otherwise it moves the map.
+const STEADY: f32 = 5.0;
+
+/// Clicks on the map with the left mouse button.
+#[derive(SystemParam)]
+pub struct Clicks<'w, 's> {
+    pointer: Pointer<'w, 's>,
+    buttons: Res<'w, ButtonInput<MouseButton>>,
+    /// Where the button went down in the window, as long as it could be a click.
+    pressed: Local<'s, Option<Vec2>>,
+}
+
+impl Clicks<'_, '_> {
+    /// Where the cursor is, if this is the end of a click. Has to be called in every frame, with
+    /// whether anyone is waiting for clicks.
+    pub fn next(&mut self, is_wanted: bool) -> Option<Vec2> {
+        let position = self.pointer.position();
+        if self.buttons.just_pressed(MouseButton::Left) {
+            *self.pressed = position.filter(|_| self.pointer.is_on_map());
+        }
+        let is_steady =
+            |start: &Vec2| position.is_some_and(|position| position.distance(*start) < STEADY);
+        *self.pressed = self.pressed.filter(|start| is_wanted && is_steady(start));
+        if self.buttons.pressed(MouseButton::Left) {
+            return None;
+        }
+        self.pressed.take().and(position)
+    }
+
+    /// The map pixel under the cursor.
+    pub fn pixel(&self, viewpoint: &Viewpoint, map: &WorldMap) -> Option<UVec2> {
+        self.pointer.pixel(viewpoint, map)
+    }
+}
+
 /// The keys that move the view.
 #[derive(SystemParam)]
 pub struct Keys<'w, 's> {
@@ -136,7 +179,7 @@ impl Keys<'_, '_> {
         !self.keys.any_pressed(others) && self.questions.is_empty()
     }
 
-    fn just_pressed(&self, key: KeyCode) -> bool {
+    pub fn just_pressed(&self, key: KeyCode) -> bool {
         self.work() && self.keys.just_pressed(key)
     }
 

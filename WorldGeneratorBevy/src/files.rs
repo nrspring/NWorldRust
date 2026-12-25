@@ -14,6 +14,7 @@ use rfd::AsyncFileDialog;
 use crate::{
     TITLE,
     climate::Climate,
+    deposits::Deposits,
     generation::{Continents, Work},
     ground::{GroundWork, PastGround},
     history::{Change, History},
@@ -126,6 +127,7 @@ pub struct Unsaved<'w> {
     file: Res<'w, MapFile>,
     history: Res<'w, History>,
     continents: Res<'w, Continents>,
+    deposits: Res<'w, Deposits>,
     painting: Res<'w, Painting>,
 }
 
@@ -137,6 +139,7 @@ impl Unsaved<'_> {
         };
         let is_blank = self.file.path.is_none()
             && !self.continents.added
+            && self.deposits.by_hand.is_empty()
             && !Layer::ALL.iter().any(|&layer| map.is_painted(layer));
         // The history only gets to know about a stroke when it is finished.
         let is_changed = self.painting.is_busy() || !self.file.is_up_to_date(&self.history);
@@ -245,6 +248,7 @@ struct Mapped<'w> {
     mountains: Res<'w, Mountains>,
     rivers: Res<'w, Rivers>,
     climate: Res<'w, Climate>,
+    deposits: Res<'w, Deposits>,
     ground: Res<'w, GroundWork>,
 }
 
@@ -255,7 +259,7 @@ impl Mapped<'_> {
             &self.continents,
             self.work.grown(),
             &self.water,
-            (&self.mountains, &self.rivers, &self.climate),
+            (&self.mountains, &self.rivers, &self.climate, &self.deposits),
             PastGround::now(&self.ground, &self.map),
         )
     }
@@ -277,7 +281,8 @@ fn on_save_to(save: On<SaveTo>, world: Mapped, history: Res<History>, mut file: 
 fn create_map(
     create: On<CreateMap>,
     continents: Res<Continents>,
-    (mountains, rivers, climate): (Res<Mountains>, Res<Rivers>, Res<Climate>),
+    (mountains, rivers): (Res<Mountains>, Res<Rivers>),
+    (climate, deposits): (Res<Climate>, Res<Deposits>),
     water: Res<Water>,
     mut commands: Commands,
 ) {
@@ -304,6 +309,10 @@ fn create_map(
         climate: Climate {
             added: false,
             ..climate.clone()
+        },
+        deposits: Deposits {
+            settings: deposits.settings.clone(),
+            ..default()
         },
         ground: PastGround::default(),
         relief: Relief::flat(pixels),
@@ -367,6 +376,7 @@ fn replace_map(
     world.insert_resource(next.mountains);
     world.insert_resource(next.rivers);
     world.insert_resource(next.climate);
+    world.insert_resource(next.deposits);
     world.resource_mut::<Work>().resume(next.grown);
     next.ground.resume(world);
 
@@ -407,12 +417,14 @@ mod tests {
     use super::*;
     use crate::{
         by_hand::{ByHand, What},
+        deposits::Deed,
         generation::EditContinents,
         ground::EditGround,
         history::{Direction, go},
-        map::{Covering, Depth, Form, Region, Surface, Terrain},
+        map::{Amount, Covering, Deposit, Depth, Form, Mineral, Region, Surface, Terrain},
         testing::{
-            self, Folder, app, edit_climate, paint, paint_cover, paint_form, save, settle, terrain,
+            self, Folder, app, deposits, edit_climate, edit_deposits, paint, paint_cover,
+            paint_form, save, settle, terrain,
         },
     };
 
@@ -484,6 +496,17 @@ mod tests {
         for (part, change) in land.chunks(land.len() / 12).zip(covers) {
             paint_cover(app, part.iter().copied(), change);
         }
+        edit_deposits(app, None, |deposits| {
+            deposits.added = true;
+            deposits.settings.seed = 33;
+            deposits.settings.richness = 0.8;
+            deposits.by_hand.push(Deed::Place(Deposit {
+                mineral: Mineral::Oil,
+                amount: Amount::Large,
+                x: 5,
+                y: 5,
+            }));
+        });
         *app.world_mut().resource_mut::<Water>() = WATER;
         let mut map = app.world_mut().resource_mut::<WorldMap>();
         for (pixels, depth) in [(100..160, Depth::Shallow), (4830..4840, Depth::Deep)] {
@@ -563,6 +586,11 @@ mod tests {
         assert_eq!(climate(&second), climate(&first));
         assert!(covers(&second) == covers(&first));
         assert!(covers(&second).iter().any(|cover| cover.is_wooded));
+        let wanted = |app: &App| app.world().resource::<Deposits>().clone();
+        assert!(wanted(&second).added);
+        assert_eq!(wanted(&second), wanted(&first));
+        assert!(deposits(&second).len() > 3);
+        assert_eq!(deposits(&second), deposits(&first));
         assert_eq!(*second.world().resource::<Water>(), WATER);
         assert_eq!(settings(&second), settings(&first));
         assert!(second.world().resource::<Work>().grown().is_some());

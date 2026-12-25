@@ -403,13 +403,18 @@ impl Viewpoint {
     }
 
     /// Where a place is in the window. The opposite of `sight`.
-    #[cfg(test)]
     pub fn cursor_at(&self, place: Vec3) -> Vec2 {
         let eye = self.camera();
         let offset = place - eye.place;
         let sideways = Vec2::new(offset.dot(eye.right), -offset.dot(eye.up));
         let depth = offset.dot(eye.forward) * (FIELD_OF_VIEW / 2.0).tan();
         self.window / 2.0 + sideways / depth * self.window.y / 2.0
+    }
+
+    /// Whether a place is in front of the camera, and not behind it.
+    pub fn is_ahead(&self, place: Vec3) -> bool {
+        let eye = self.camera();
+        (place - eye.place).dot(eye.forward) > 0.0
     }
 
     #[cfg(test)]

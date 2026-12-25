@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     climate::{Climate, Weathered},
+    deposits::{Deed, Deposits, Placed},
     generation::{Continents, Grown},
     ground::{Ground, PastGround},
     map::{Depth, Form, MAP_SIDE, Paint, Region, Relief, Surface, WorldMap},
@@ -24,9 +25,9 @@ pub const EXTENSION: &str = "worldmap";
 
 /// Goes up when older versions of this program would misunderstand the file. Since 2, water can
 /// be shallow, since 3, that can vary from place to place, since 4, there are mountains, since 5,
-/// there are lakes and rivers, since 6, all of these can also be made by hand, and since 7, there
-/// are regions and forests.
-const FORMAT: u32 = 7;
+/// there are lakes and rivers, since 6, all of these can also be made by hand, since 7, there are
+/// regions and forests, and since 8, there are deposits.
+const FORMAT: u32 = 8;
 
 /// A map as it is in a file. It takes up little space, so maps are also kept this way when
 /// they aren't on the screen.
@@ -79,6 +80,11 @@ pub struct PackedMap {
     painted_forests: Vec<u32>,
     #[serde(default)]
     painted_clearings: Vec<u32>,
+    #[serde(default)]
+    deposits: Deposits,
+    /// The ones that were found with these settings.
+    #[serde(default)]
+    placed: Option<Placed>,
     /// Whether the ground doesn't have everything yet that is painted.
     #[serde(default)]
     is_unfinished: bool,
@@ -102,6 +108,7 @@ pub struct SavedMap {
     pub mountains: Mountains,
     pub rivers: Rivers,
     pub climate: Climate,
+    pub deposits: Deposits,
     pub ground: PastGround,
     /// The same in full.
     pub relief: Relief,
@@ -113,14 +120,16 @@ impl PackedMap {
         continents: &Continents,
         grown: Option<&Grown>,
         water: &Water,
-        (mountains, rivers, climate): (&Mountains, &Rivers, &Climate),
+        (mountains, rivers, climate, deposits): (&Mountains, &Rivers, &Climate, &Deposits),
         ground: PastGround,
     ) -> Self {
         let paint = || map.paint().iter();
         let painted_as = |form| runs::pack(paint().map(|paint| paint.form == form));
         let covered_as = |region| runs::pack(paint().map(|paint| paint.region == Some(region)));
         let wooded_as = |is_there| runs::pack(paint().map(|paint| paint.woods == Some(is_there)));
-        let PastGround { ground, is_molded } = ground;
+        let PastGround {
+            ground, is_molded, ..
+        } = ground;
         Self {
             format: FORMAT,
             width: map.width(),
@@ -149,6 +158,8 @@ impl PackedMap {
             painted_snow: covered_as(Region::Snow),
             painted_forests: wooded_as(true),
             painted_clearings: wooded_as(false),
+            deposits: deposits.clone(),
+            placed: ground.placed,
             is_unfinished: !is_molded,
         }
     }
@@ -217,13 +228,20 @@ impl PackedMap {
                 target.woods = Some(is_there);
             }
         }
+        let size = UVec2::new(self.width, self.height);
+        let by_hand = self.deposits.by_hand.iter().map(Deed::pixel);
+        let found = self.placed.iter().flat_map(|placed| placed.deposits.iter());
+        let found = found.map(|deposit| UVec2::new(deposit.x, deposit.y));
+        if by_hand.chain(found).any(|pixel| pixel.cmpge(size).any()) {
+            return None;
+        }
         let ground = Ground {
             raised: self.raised,
             molded: self.molded,
             laid: self.laid,
             weathered: self.weathered,
+            placed: self.placed,
         };
-        let size = UVec2::new(self.width, self.height);
         Some(SavedMap {
             size,
             generated: runs::unpack(&self.generated_land, pixels)?,
@@ -235,9 +253,11 @@ impl PackedMap {
             relief: ground.relief(size)?,
             rivers: self.rivers,
             climate: self.climate,
+            deposits: self.deposits,
             ground: PastGround {
                 ground,
                 is_molded: !self.is_unfinished,
+                version: 0,
             },
         })
     }
@@ -419,6 +439,38 @@ mod tests {
         assert_eq!(problem(&with_climate(256, &[6400])), DAMAGED);
         assert_eq!(problem(&with_climate(-1, &[6400])), DAMAGED);
         assert_eq!(problem(&with_climate(200, &[6399])), DAMAGED);
+    }
+
+    #[test]
+    fn deposits_have_to_be_on_the_map() {
+        let older = parse(&json(|file| file["format"] = 7.into())).ok().unwrap();
+        assert_eq!(older.deposits, Deposits::default());
+        assert!(older.ground.ground.placed.is_none());
+
+        let with_deposits = |found: [u32; 2], removed: [u32; 2]| {
+            json(|file| {
+                file["format"] = 8.into();
+                file["deposits"] = serde_json::json!({
+                    "settings": { "seed": 5 },
+                    "added": true,
+                    "by_hand": [{ "Remove": { "x": removed[0], "y": removed[1] } }],
+                });
+                file["placed"] = serde_json::json!({
+                    "settings": { "seed": 5 },
+                    "deposits": [
+                        { "mineral": "Oil", "amount": "Small", "x": found[0], "y": found[1] },
+                    ],
+                });
+            })
+        };
+        let map = parse(&with_deposits([63, 99], [0, 0])).ok().unwrap();
+        assert_eq!(map.deposits.by_hand, [Deed::Remove { x: 0, y: 0 }]);
+        let placed = map.ground.ground.placed.unwrap();
+        // They don't have to be found again.
+        assert_eq!(placed.settings, map.deposits.settings);
+        assert_eq!((placed.deposits[0].x, placed.deposits[0].y), (63, 99));
+        assert_eq!(problem(&with_deposits([64, 99], [0, 0])), DAMAGED);
+        assert_eq!(problem(&with_deposits([63, 99], [0, 100])), DAMAGED);
     }
 
     #[test]

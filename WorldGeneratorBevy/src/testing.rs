@@ -24,13 +24,15 @@ use crate::{
     climate::Climate,
     closing::ClosingPlugin,
     controls::ControlsPlugin,
+    deposit_tools::DepositToolsPlugin,
+    deposits::{Deposits, DepositsPlugin},
     files::{FilesPlugin, SaveTo},
     generation::{Continents, EditContinents, GenerationPlugin, Work},
     ground::{EditGround, GroundPlugin, GroundWork},
     history::{Change, Direction, History, HistoryPlugin, go},
     map::{
-        CreateMap, Elevation, Form, Layer, MapChanged, MapOpened, MapPlugin, Paint, Surface,
-        Terrain, WorldMap,
+        CreateMap, Deposit, Elevation, Form, Layer, MapChanged, MapOpened, MapPlugin, Paint,
+        Surface, Terrain, WorldMap,
     },
     minimap::Minimap,
     mountains::Mountains,
@@ -56,14 +58,14 @@ pub fn app() -> App {
         .add_plugins((
             MapPlugin,
             GenerationPlugin,
-            GroundPlugin,
+            (GroundPlugin, DepositsPlugin),
             WaterPlugin,
             HistoryPlugin,
             FilesPlugin,
             ClosingPlugin,
             ControlsPlugin,
             PaintPlugin,
-            RiverToolsPlugin,
+            (RiverToolsPlugin, DepositToolsPlugin),
         ))
         // The camera does this otherwise.
         .add_observer(|opened: On<MapOpened>, mut commands: Commands| {
@@ -88,7 +90,7 @@ pub fn settle(app: &mut App) {
     loop {
         app.update();
         let world = app.world();
-        if world.resource::<Work>().is_done() && world.resource::<GroundWork>().is_done() {
+        if world.resource::<Work>().is_done() && !world.resource::<GroundWork>().is_busy() {
             break;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -127,6 +129,18 @@ pub fn edit_rivers(app: &mut App, slider: Option<Entity>, change: impl FnOnce(&m
 pub fn edit_climate(app: &mut App, slider: Option<Entity>, change: fn(&mut Climate)) {
     app.world_mut()
         .run_system_once(move |mut edit: EditGround| edit.climate(slider, change))
+        .unwrap();
+    settle(app);
+}
+
+/// The same for the deposits.
+pub fn edit_deposits(app: &mut App, slider: Option<Entity>, change: impl FnOnce(&mut Deposits)) {
+    let mut wanted = app.world().resource::<Deposits>().clone();
+    change(&mut wanted);
+    app.world_mut()
+        .run_system_once(move |mut edit: EditGround| {
+            edit.deposits(slider, |deposits| deposits.clone_from(&wanted));
+        })
         .unwrap();
     settle(app);
 }
@@ -215,4 +229,39 @@ fn paint_layer(
 pub fn save(app: &mut App, path: &Path) {
     app.world_mut().trigger(SaveTo(path.to_owned()));
     app.update();
+}
+
+/// Presses the left mouse button at one map position, and lets go of it at another.
+pub fn drag(app: &mut App, from: Vec2, to: Vec2) {
+    let mouse = |app: &mut App, change: fn(&mut ButtonInput<MouseButton>)| {
+        change(&mut app.world_mut().resource_mut());
+    };
+    for (place, change) in [
+        (
+            from,
+            (|it| it.press(MouseButton::Left)) as fn(&mut ButtonInput<MouseButton>),
+        ),
+        (to, |_| {}),
+        (to, |it| it.release(MouseButton::Left)),
+    ] {
+        let viewpoint = app.world().resource::<Viewpoint>();
+        let cursor = viewpoint.cursor_at(Vec3::new(place.x, 0.0, place.y));
+        let world = app.world_mut();
+        let mut window = world.query::<&mut Window>().single_mut(world).unwrap();
+        window.set_cursor_position(Some(cursor));
+        mouse(app, change);
+        app.update();
+        mouse(app, ButtonInput::clear);
+    }
+    settle(app);
+}
+
+pub fn click(app: &mut App, place: Vec2) {
+    drag(app, place, place);
+}
+
+/// The deposits on the map.
+pub fn deposits(app: &App) -> Vec<Deposit> {
+    let map = app.world().resource::<WorldMap>();
+    map.deposits().copied().collect()
 }

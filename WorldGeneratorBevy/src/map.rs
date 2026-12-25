@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     distance::{self, FAR, measure},
@@ -147,6 +148,67 @@ impl Covering {
         } else {
             Region::Grassland
         }
+    }
+}
+
+/// Something in the ground that is worth having.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Mineral {
+    Stone,
+    Iron,
+    Oil,
+    Sulphur,
+}
+
+impl Mineral {
+    pub const ALL: [Self; 4] = [Self::Stone, Self::Iron, Self::Oil, Self::Sulphur];
+}
+
+/// How much of it there is in one place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Amount {
+    Small,
+    Medium,
+    Large,
+}
+
+impl Amount {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    /// How far a deposit reaches from its middle, in map pixels.
+    pub const fn reach(self) -> f32 {
+        match self {
+            Self::Small => 2.2,
+            Self::Medium => 3.2,
+            Self::Large => 4.4,
+        }
+    }
+}
+
+/// A place where there is something in the ground.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Deposit {
+    pub mineral: Mineral,
+    pub amount: Amount,
+    /// The map pixel in its middle.
+    pub x: u32,
+    pub y: u32,
+}
+
+impl Deposit {
+    /// Its middle, as a map position.
+    pub fn center(&self) -> Vec2 {
+        UVec2::new(self.x, self.y).as_vec2() + 0.5
+    }
+
+    /// The part of a map that it is on.
+    fn area(&self, map: URect) -> URect {
+        let reach = Vec2::splat(self.amount.reach());
+        URect {
+            min: (self.center() - reach).max(Vec2::ZERO).as_uvec2(),
+            max: (self.center() + reach).ceil().as_uvec2(),
+        }
+        .intersect(map)
     }
 }
 
@@ -305,6 +367,10 @@ pub struct WorldMap {
     forms_version: u64,
     /// What the ground is like where there is land. Its landforms are the generated ones.
     relief: Relief,
+    /// In the order in which they were found. Some may be where there can't be any now.
+    deposits: Vec<Deposit>,
+    /// Where nothing grows because of them.
+    cleared: Vec<bool>,
     /// What comes of all of these together.
     elevations: Vec<Elevation>,
     /// How far land is from each pixel. `distance.rs` explains the numbers.
@@ -338,6 +404,8 @@ impl WorldMap {
             painted: [0; Layer::ALL.len()],
             forms_version: 0,
             relief: Relief::flat(pixels),
+            deposits: Vec::new(),
+            cleared: vec![false; pixels],
             elevations: vec![SEA_LEVEL; pixels],
             distances: vec![FAR; pixels],
             farthest: 0,
@@ -426,6 +494,15 @@ impl WorldMap {
     /// What covers the land on a pixel, or would cover it if there were any. Forests only count
     /// where they can be, which isn't in the water.
     pub fn cover_at(&self, index: usize) -> Covering {
+        let cover = self.cover_without_deposits(index);
+        Covering {
+            is_wooded: cover.is_wooded && !self.cleared[index],
+            ..cover
+        }
+    }
+
+    /// What it would be if there were no deposits, which have no trees on them.
+    pub fn cover_without_deposits(&self, index: usize) -> Covering {
         let Cover {
             dryness,
             coldness,
@@ -463,6 +540,75 @@ impl WorldMap {
                         .iter()
                         .any(|paint| paint.has(Layer::Cover))
         })
+    }
+
+    /// The deposits on the map. When the user paints water over one, it is gone until there is
+    /// land again.
+    pub fn deposits(&self) -> impl Iterator<Item = &Deposit> {
+        self.deposits.iter().filter(|deposit| {
+            let index = self.index(deposit.x, deposit.y);
+            self.can_hold(deposit.mineral, index)
+        })
+    }
+
+    /// Whether there could be a deposit of something on a pixel. Only oil is also found below
+    /// the sea.
+    pub fn can_hold(&self, mineral: Mineral, index: usize) -> bool {
+        match self.is_land(index) {
+            true => self.fresh_at(index) < SHORE,
+            false => mineral == Mineral::Oil,
+        }
+    }
+
+    /// Whether these are all deposits, even those that are gone for now.
+    pub fn has_deposits(&self, deposits: &[Deposit]) -> bool {
+        self.deposits == deposits
+    }
+
+    /// Replaces all deposits, which have to be on the map. Returns the areas in which trees had
+    /// to make room for them, or can grow again.
+    pub fn set_deposits(&mut self, deposits: Vec<Deposit>) -> Vec<URect> {
+        let before = std::mem::replace(&mut self.deposits, deposits);
+        let is_new = |it: &Deposit, others: &[Deposit]| !others.contains(it);
+        let gone: Vec<Deposit> = before
+            .iter()
+            .filter(|it| is_new(it, &self.deposits))
+            .copied()
+            .collect();
+        let new = self.deposits.iter().filter(|it| is_new(it, &before));
+        let changed: Vec<URect> = new.chain(&gone).map(|it| it.area(self.area())).collect();
+
+        // Those that stay can be next to the ones that go.
+        for deposit in &gone {
+            self.clear(deposit, false);
+        }
+        for deposit in self.deposits.clone() {
+            self.clear(&deposit, true);
+        }
+        let has_woods = |area: &URect| {
+            (area.min.y..area.max.y).any(|y| {
+                let pixels = self.index(area.min.x, y)..self.index(area.max.x, y);
+                self.relief.cover.woods[pixels.clone()].contains(&true)
+                    || self.paint[pixels]
+                        .iter()
+                        .any(|paint| paint.woods == Some(true))
+            })
+        };
+        changed.into_iter().filter(has_woods).collect()
+    }
+
+    /// Says for all pixels of a deposit whether trees have to stay away from there.
+    fn clear(&mut self, deposit: &Deposit, is_cleared: bool) {
+        let area = deposit.area(self.area());
+        for (x, y) in
+            (area.min.y..area.max.y).flat_map(|y| (area.min.x..area.max.x).map(move |x| (x, y)))
+        {
+            let pixel = UVec2::new(x, y).as_vec2() + 0.5;
+            if pixel.distance(deposit.center()) < deposit.amount.reach() {
+                let index = self.index(x, y);
+                self.cleared[index] = is_cleared;
+            }
+        }
     }
 
     /// Whether there is land on a pixel, generated or painted. Lakes and rivers are on land.
@@ -1003,6 +1149,78 @@ mod tests {
         }
         assert!(!map.is_painted(Layer::Cover));
         assert_eq!(regions(&map), [grassland, grassland, desert, snow]);
+    }
+
+    #[test]
+    fn nothing_grows_on_deposits() {
+        let mut map = WorldMap::new(40, 30);
+        set_land(&mut map, &[true; 40 * 30]);
+        map.set_relief(Relief {
+            cover: Cover {
+                dryness: vec![0; 40 * 30],
+                coldness: vec![0; 40 * 30],
+                // Only in the west.
+                woods: (0..40 * 30).map(|index| index % 40 < 20).collect(),
+            },
+            ..Relief::flat(40 * 30)
+        });
+        let deposit = |x, y| Deposit {
+            mineral: Mineral::Iron,
+            amount: Amount::Medium,
+            x,
+            y,
+        };
+        let trees = |map: &WorldMap| {
+            let pixels = 0..40 * 30;
+            pixels
+                .filter(|&index| map.cover_at(index).is_wooded)
+                .count()
+        };
+        let all = trees(&map);
+        let areas = map.set_deposits(vec![deposit(8, 9), deposit(30, 9)]);
+        // The one in the open has no trees to clear.
+        assert_eq!(areas, [URect::new(5, 6, 12, 13)]);
+        assert!(!map.cover_at(map.index(10, 9)).is_wooded);
+        assert!(map.cover_without_deposits(map.index(10, 9)).is_wooded);
+        let one = all - trees(&map);
+        assert!((25..=37).contains(&one));
+
+        // They can overlap, and the trees between them only come back with the last one.
+        map.set_deposits(vec![deposit(8, 9), deposit(11, 9)]);
+        assert!(all - trees(&map) > one);
+        let areas = map.set_deposits(vec![deposit(8, 9)]);
+        assert_eq!(areas, [URect::new(8, 6, 15, 13)]);
+        assert_eq!(all - trees(&map), one);
+        assert!(map.set_deposits(vec![deposit(8, 9)]).is_empty());
+        map.set_deposits(Vec::new());
+        assert_eq!(trees(&map), all);
+    }
+
+    #[test]
+    fn deposits_are_gone_while_there_is_water_on_top() {
+        let mut map = WorldMap::new(20, 1);
+        set_land(&mut map, &[true; 20]);
+        let deposits = [Mineral::Stone, Mineral::Oil].map(|mineral| Deposit {
+            mineral,
+            amount: Amount::Small,
+            x: 4,
+            y: 0,
+        });
+        map.set_deposits(deposits.to_vec());
+        assert_eq!(map.deposits().count(), 2);
+        map.set_paint(4, WATER);
+        // Oil can also be below the sea.
+        assert_eq!(map.deposits().copied().collect::<Vec<_>>(), deposits[1..]);
+        assert!(map.has_deposits(&deposits));
+        map.set_paint(4, UNPAINTED);
+        assert_eq!(map.deposits().count(), 2);
+
+        // It can't be below lakes and rivers.
+        map.set_relief(Relief {
+            fresh: vec![SHORE; 20],
+            ..Relief::flat(20)
+        });
+        assert_eq!(map.deposits().count(), 0);
     }
 
     #[test]

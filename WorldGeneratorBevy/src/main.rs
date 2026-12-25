@@ -6,6 +6,8 @@ mod closing;
 mod continents;
 mod controls;
 mod courses;
+mod deposit_tools;
+mod deposits;
 mod distance;
 mod erosion;
 mod files;
@@ -19,16 +21,19 @@ mod lakes;
 mod landforms;
 mod landscape;
 mod map;
+mod markers;
 mod menu;
 mod minimap;
 mod molding;
 mod mountains;
 mod noise;
 mod numbers;
+mod outcrops;
 mod outline;
 mod paint;
 mod passes;
 mod picture;
+mod prospect;
 mod ranges;
 mod river_tools;
 mod rivers;
@@ -53,14 +58,18 @@ use bevy::prelude::*;
 use camera::CameraPlugin;
 use closing::ClosingPlugin;
 use controls::ControlsPlugin;
+use deposit_tools::DepositToolsPlugin;
+use deposits::DepositsPlugin;
 use files::FilesPlugin;
 use fps::FpsPlugin;
 use generation::GenerationPlugin;
 use ground::GroundPlugin;
 use history::HistoryPlugin;
 use map::MapPlugin;
+use markers::MarkersPlugin;
 use menu::MenuPlugin;
 use minimap::MinimapPlugin;
+use outcrops::OutcropsPlugin;
 use paint::PaintPlugin;
 use picture::PicturePlugin;
 use river_tools::RiverToolsPlugin;
@@ -90,13 +99,14 @@ fn main() {
         }))
         .add_plugins((
             MapPlugin,
-            (PicturePlugin, SurfacePlugin, TreesPlugin, SkyPlugin),
+            (PicturePlugin, SurfacePlugin, SkyPlugin),
+            (TreesPlugin, OutcropsPlugin, MarkersPlugin),
             CameraPlugin,
             ControlsPlugin,
             MinimapPlugin,
-            (GenerationPlugin, GroundPlugin),
+            (GenerationPlugin, GroundPlugin, DepositsPlugin),
             WaterPlugin,
-            (PaintPlugin, RiverToolsPlugin),
+            (PaintPlugin, RiverToolsPlugin, DepositToolsPlugin),
             HistoryPlugin,
             FilesPlugin,
             ClosingPlugin,

@@ -1,12 +1,15 @@
 //! The menus at the top of the window. The first creates, opens and saves maps, and the others
 //! are for the land on the map, the mountains and rivers on it, the climate with its forests, the
-//! depth of the sea, and the way to look at all of that. Most of them have a page for what the program generates, and one
-//! for painting or placing things by hand.
+//! resources in the ground, the depth of the sea, and the way to look at all of that. Most of them
+//! have a page for what the program generates, and one for painting or placing things by hand.
 //!
 //! A menu opens below its button, and only one is open at a time. The buttons to undo and redo
 //! are next to them.
 
-use std::hash::{BuildHasher, RandomState};
+use std::{
+    hash::{BuildHasher, RandomState},
+    marker::PhantomData,
+};
 
 use bevy::{
     ecs::{component::Mutable, system::SystemParam},
@@ -26,18 +29,22 @@ use crate::{
     camera::{Outlook, Viewpoint},
     climate::{Climate, Shares},
     continents::ContinentSettings,
+    deposit_tools::{DepositTool, DepositTools},
+    deposits::Deposits,
     files::{FileAction, MapFile},
     generation::{Continents, EditContinents, Work},
     ground::{EditGround, GroundWork},
     history::{self, Direction, History},
     landscape::MountainSettings,
     map::{
-        CreateMap, Depth, Form, Layer, MAP_SIDE, MapChanged, MapOpened, Region, Surface, Terrain,
-        WorldMap,
+        Amount, CreateMap, Depth, Form, Layer, MAP_SIDE, MapChanged, MapOpened, Mineral, Region,
+        Surface, Terrain, WorldMap,
     },
+    markers::Markers,
     mountains::Mountains,
     paint::ClearPaint,
-    picture::{self, color, color_of_coating},
+    picture::{self, color, color_of_coating, color_of_mineral},
+    prospect::DepositSettings,
     river_tools::{RiverTools, Tool},
     rivers::Rivers,
     water::{EditWater, Water},
@@ -74,7 +81,8 @@ impl Plugin for MenuPlugin {
                     check_directions,
                     (
                         check_clear.run_if(resource_exists::<WorldMap>),
-                        check_clear_by_hand,
+                        check_clear_by_hand::<Rivers>,
+                        check_clear_by_hand::<Deposits>,
                     ),
                     check_file_actions,
                     show_file_status,
@@ -82,8 +90,11 @@ impl Plugin for MenuPlugin {
                     show_settings::<Continents>.run_if(resource_changed::<Continents>),
                     show_settings::<Mountains>.run_if(resource_changed::<Mountains>),
                     show_settings::<Rivers>.run_if(resource_changed::<Rivers>),
-                    show_settings::<Climate>.run_if(resource_changed::<Climate>),
-                    show_settings::<Water>.run_if(resource_changed::<Water>),
+                    (
+                        show_settings::<Climate>.run_if(resource_changed::<Climate>),
+                        show_settings::<Deposits>.run_if(resource_changed::<Deposits>),
+                        show_settings::<Water>.run_if(resource_changed::<Water>),
+                    ),
                     (
                         show_settings::<Brush>.run_if(resource_changed::<Brush>),
                         show_settings::<RiverTools>.run_if(resource_changed::<RiverTools>),
@@ -95,6 +106,7 @@ impl Plugin for MenuPlugin {
                         show_mountain_status,
                         show_river_status,
                         show_climate_status.run_if(resource_exists::<WorldMap>),
+                        show_deposit_status.run_if(resource_exists::<WorldMap>),
                     ),
                 ),
             )
@@ -105,6 +117,7 @@ impl Plugin for MenuPlugin {
             .add_observer(on_mountains_slider_moved)
             .add_observer(on_rivers_slider_moved)
             .add_observer(on_climate_slider_moved)
+            .add_observer(on_deposits_slider_moved)
             .add_observer(on_water_slider_moved)
             .add_observer(on_tool_slider_moved::<Brush>)
             .add_observer(on_tool_slider_moved::<RiverTools>);
@@ -118,6 +131,7 @@ enum Menu {
     Mountains,
     Rivers,
     Climate,
+    Resources,
     Water,
     View,
 }
@@ -149,6 +163,10 @@ enum Choice {
     Coating(Coating),
     Shape(Shape),
     Tool(Tool),
+    DepositTool(DepositTool),
+    Amount(Amount),
+    /// Whether deposits have markers.
+    Markers(bool),
     /// Where on the map it is cold.
     Cold(Cold),
     /// Where the wind comes from.
@@ -163,6 +181,8 @@ struct Chosen<'w> {
     menus: Res<'w, Menus>,
     brush: Res<'w, Brush>,
     river_tools: Res<'w, RiverTools>,
+    deposit_tools: Res<'w, DepositTools>,
+    markers: Res<'w, Markers>,
     climate: Res<'w, Climate>,
     outlook: Res<'w, Outlook>,
 }
@@ -177,6 +197,9 @@ impl Chosen<'_> {
             Choice::Form(form) => self.brush.form == form,
             Choice::Coating(coating) => self.brush.coating == coating,
             Choice::Tool(tool) => self.river_tools.tool == tool,
+            Choice::DepositTool(tool) => self.deposit_tools.tool == tool,
+            Choice::Amount(amount) => self.deposit_tools.amount == amount,
+            Choice::Markers(are_shown) => self.markers.are_shown == are_shown,
             Choice::Shape(shape) => self.brush.shape == shape,
             Choice::Cold(cold) => self.climate.settings.cold == cold,
             Choice::Wind(wind) => self.climate.settings.wind == wind,
@@ -193,9 +216,26 @@ struct ShownFor(Choice);
 #[derive(Component)]
 struct ClearButton(Layer);
 
-/// The button that removes everything that the user did to lakes and rivers by hand.
+/// A button that removes everything that the user did by hand to what `R` is about.
 #[derive(Component)]
-struct ClearByHand;
+struct ClearByHand<R>(PhantomData<R>);
+
+/// Something that the user can also do by hand, with clicks.
+trait DoneByHand: Resource {
+    fn has_any(&self) -> bool;
+}
+
+impl DoneByHand for Rivers {
+    fn has_any(&self) -> bool {
+        !self.by_hand.is_empty()
+    }
+}
+
+impl DoneByHand for Deposits {
+    fn has_any(&self) -> bool {
+        !self.by_hand.is_empty()
+    }
+}
 
 /// A button that is disabled while there is nothing to save.
 #[derive(Component)]
@@ -241,6 +281,10 @@ struct AddRiversCaption;
 #[derive(Component)]
 struct AddClimateCaption;
 
+/// The text on the button that adds deposits.
+#[derive(Component)]
+struct AddDepositsCaption;
+
 /// The line that says what came of the settings for the continents.
 #[derive(Component)]
 struct Status;
@@ -256,6 +300,10 @@ struct RiverStatus;
 /// The lines that say what all land is covered with.
 #[derive(Component)]
 struct ClimateStatus;
+
+/// The lines that say which deposits there are.
+#[derive(Component)]
+struct DepositStatus;
 
 /// The text that shows the value of a setting.
 #[derive(Component)]
@@ -422,6 +470,27 @@ static COVER_SETTINGS: [(&str, &[Setting<Climate>]); 2] = [
 
 static WEATHER_VARIETY: Setting<Climate> = setting!("Variety", settings.variety, Share, 0.0 to 1.0);
 
+/// Everything about the deposits except for the seed, in groups.
+static DEPOSIT_SETTINGS: [(&str, &[Setting<Deposits>]); 2] = [
+    (
+        "NUMBER OF DEPOSITS",
+        &[
+            setting!("Stone", settings.stone, Count, 0.0 to 150.0),
+            setting!("Iron", settings.iron, Count, 0.0 to 150.0),
+            setting!("Oil", settings.oil, Count, 0.0 to 150.0),
+            setting!("Sulphur", settings.sulphur, Count, 0.0 to 150.0),
+        ],
+    ),
+    (
+        "PLACEMENT",
+        &[
+            setting!("Spread evenly", settings.spread, Share, 0.0 to 1.0),
+            setting!("Richness", settings.richness, Share, 0.0 to 1.0),
+            setting!("Oil at sea", settings.at_sea, Share, 0.0 to 1.0),
+        ],
+    ),
+];
+
 static WATER_SETTINGS: [Setting<Water>; 2] = [
     setting!("Distance", shallow_reach, Pixels, 0.0 to 200.0),
     setting!("Variability", shallow_variability, Share, 0.0 to 1.0),
@@ -440,7 +509,9 @@ fn spawn_menus(
     mut mountains: ResMut<Mountains>,
     mut rivers: ResMut<Rivers>,
     mut climate: ResMut<Climate>,
+    mut deposits: ResMut<Deposits>,
 ) {
+    deposits.settings.seed = random_seed();
     climate.settings.seed = random_seed();
     rivers.settings.seed = random_seed();
     mountains.settings.seed = random_seed();
@@ -474,6 +545,8 @@ fn spawn_menus(
                         .insert(InteractionDisabled);
                     spawn_menu_button(bar, "Rivers", Menu::Rivers).insert(InteractionDisabled);
                     spawn_menu_button(bar, "Climate", Menu::Climate).insert(InteractionDisabled);
+                    spawn_menu_button(bar, "Resources", Menu::Resources)
+                        .insert(InteractionDisabled);
                     spawn_menu_button(bar, "Water", Menu::Water).insert(InteractionDisabled);
                     spawn_menu_button(bar, "View", Menu::View).insert(InteractionDisabled);
                     let group = Node {
@@ -501,6 +574,9 @@ fn spawn_menus(
             column
                 .spawn(panel(Menu::Climate, 330.0))
                 .with_children(fill_climate_panel);
+            column
+                .spawn(panel(Menu::Resources, 330.0))
+                .with_children(fill_resources_panel);
             column
                 .spawn(panel(Menu::Water, 330.0))
                 .with_children(fill_water_panel);
@@ -753,7 +829,7 @@ fn fill_river_tools_page(page: &mut ChildSpawnerCommands) {
     page.spawn(row(27.0))
         .with_children(|row| spawn_setting(row, &LAKE_WIDTH));
     page.spawn(below(8.0)).with_children(|row| {
-        row.spawn((button(Look::Quiet), ClearByHand))
+        row.spawn((button(Look::Quiet), ClearByHand::<Rivers>(PhantomData)))
             .with_child(text("Undo all by hand", 14.0, PAPER))
             .observe(|_: On<Activate>, mut edit: EditGround| {
                 edit.rivers(None, |rivers| rivers.by_hand.clear());
@@ -821,8 +897,106 @@ fn fill_weather_page(page: &mut ChildSpawnerCommands) {
     page.spawn((text(hint, 12.0, MUTED), below(6.0)));
 }
 
+fn fill_resources_panel(panel: &mut ChildSpawnerCommands) {
+    spawn_page_options(panel, "By hand");
+    panel
+        .spawn(page(Page::Generate))
+        .with_children(fill_deposits_page);
+    panel
+        .spawn(page(Page::ByHand))
+        .with_children(fill_deposit_tools_page);
+    panel.spawn((DepositStatus, text("", 12.0, PAPER), below(6.0)));
+    panel.spawn((bold("MARKERS", 10.5, MUTED), below(8.0)));
+    panel.spawn(options()).with_children(|row| {
+        spawn_option(row, "Shown", None, Choice::Markers(true));
+        spawn_option(row, "Hidden", None, Choice::Markers(false));
+    });
+}
+
+fn fill_deposits_page(page: &mut ChildSpawnerCommands) {
+    spawn_settings(page, &DEPOSIT_SETTINGS);
+    page.spawn(below(10.0)).with_children(|row| {
+        row.spawn(button(Look::Primary))
+            .with_child((AddDepositsCaption, bold("Add resources", 14.0, INK)))
+            .observe(|_: On<Activate>, mut edit: EditGround| {
+                edit.deposits(None, |deposits| {
+                    if deposits.added {
+                        deposits.settings.seed = random_seed();
+                    }
+                    deposits.added = true;
+                });
+            });
+        row.spawn(button(Look::Quiet))
+            .with_child(text("Reset sliders", 14.0, PAPER))
+            .observe(|_: On<Activate>, mut edit: EditGround| {
+                edit.deposits(None, |deposits| {
+                    deposits.settings = DepositSettings {
+                        seed: deposits.settings.seed,
+                        ..default()
+                    };
+                });
+            });
+    });
+    let hint = "Stone and iron are in the hills and at the foot of mountains, sulphur where it is \
+        also dry, and oil below flat land, deserts and the sea near the coast. So add those first.";
+    page.spawn((text(hint, 12.0, MUTED), below(6.0)));
+}
+
+fn fill_deposit_tools_page(page: &mut ChildSpawnerCommands) {
+    let place = |row: &mut ChildSpawnerCommands, mineral| {
+        let color = from_picture(color_of_mineral(mineral));
+        let tool = DepositTool::Place(mineral);
+        spawn_option(
+            row,
+            name_of(mineral),
+            Some(color),
+            Choice::DepositTool(tool),
+        );
+    };
+    page.spawn((bold("CLICK ON THE MAP FOR", 10.5, MUTED), below(2.0)));
+    page.spawn(options()).with_children(|row| {
+        place(row, Mineral::Stone);
+        place(row, Mineral::Iron);
+        place(row, Mineral::Oil);
+    });
+    page.spawn(options()).with_children(|row| {
+        place(row, Mineral::Sulphur);
+        spawn_option(
+            row,
+            "Remove",
+            None,
+            Choice::DepositTool(DepositTool::Remove),
+        );
+    });
+    page.spawn((bold("HOW MUCH", 10.5, MUTED), below(7.0)));
+    page.spawn(options()).with_children(|row| {
+        spawn_option(row, "Small", None, Choice::Amount(Amount::Small));
+        spawn_option(row, "Medium", None, Choice::Amount(Amount::Medium));
+        spawn_option(row, "Large", None, Choice::Amount(Amount::Large));
+    });
+    page.spawn(below(8.0)).with_children(|row| {
+        row.spawn((button(Look::Quiet), ClearByHand::<Deposits>(PhantomData)))
+            .with_child(text("Undo all by hand", 14.0, PAPER))
+            .observe(|_: On<Activate>, mut edit: EditGround| {
+                edit.deposits(None, |deposits| deposits.by_hand.clear());
+            });
+    });
+    let hint = "What you place stays there when you change the sliders. Oil can also be at sea, and \
+        the others only on land. Drag to move the map.";
+    page.spawn((text(hint, 12.0, MUTED), below(6.0)));
+}
+
+fn name_of(mineral: Mineral) -> &'static str {
+    match mineral {
+        Mineral::Stone => "Stone",
+        Mineral::Iron => "Iron",
+        Mineral::Oil => "Oil",
+        Mineral::Sulphur => "Sulphur",
+    }
+}
+
 /// What the keys and the mouse do to the view.
-const CONTROLS: [(&str, &str); 7] = [
+const CONTROLS: [(&str, &str); 8] = [
     ("W A S D, arrows", "Fly, faster with Shift"),
     ("Q  E", "Turn left and right"),
     ("Mouse wheel", "Zoom"),
@@ -830,6 +1004,7 @@ const CONTROLS: [(&str, &str); 7] = [
     ("Drag with wheel", "Look around"),
     ("T", "Tilted or from above"),
     ("N", "Face north again"),
+    ("M", "Show or hide markers"),
 ];
 
 fn fill_view_panel(panel: &mut ChildSpawnerCommands) {
@@ -1065,8 +1240,8 @@ fn on_choice(
     buttons: Query<&Choice>,
     mut menus: ResMut<Menus>,
     mut brush: ResMut<Brush>,
-    mut river_tools: ResMut<RiverTools>,
-    mut outlook: ResMut<Outlook>,
+    (mut river_tools, mut deposit_tools): (ResMut<RiverTools>, ResMut<DepositTools>),
+    (mut outlook, mut markers): (ResMut<Outlook>, ResMut<Markers>),
     mut edit: EditGround,
 ) {
     let Ok(choice) = buttons.get(activate.event_target()) else {
@@ -1082,6 +1257,9 @@ fn on_choice(
         Choice::Cold(cold) => edit.climate(None, |climate| climate.settings.cold = cold),
         Choice::Wind(wind) => edit.climate(None, |climate| climate.settings.wind = wind),
         Choice::Tool(tool) => river_tools.tool = tool,
+        Choice::DepositTool(tool) => deposit_tools.tool = tool,
+        Choice::Amount(amount) => deposit_tools.amount = amount,
+        Choice::Markers(are_shown) => markers.are_shown = are_shown,
         Choice::Shape(shape) => brush.shape = shape,
         Choice::Tilts(tilts) => outlook.tilts = tilts,
     }
@@ -1126,11 +1304,12 @@ fn show_parts(
 }
 
 /// The mouse paints for as long as the options for painting are on the screen, and the same goes
-/// for the tools for rivers.
+/// for the tools for rivers and deposits.
 fn choose_what_clicks_do(
     menus: Res<Menus>,
     mut brush: ResMut<Brush>,
     mut river_tools: ResMut<RiverTools>,
+    mut deposit_tools: ResMut<DepositTools>,
 ) {
     let is_by_hand = menus.page == Page::ByHand;
     let layer = match menus.open {
@@ -1138,13 +1317,14 @@ fn choose_what_clicks_do(
         Some(Menu::Mountains) => Some(Layer::Form),
         Some(Menu::Climate) => Some(Layer::Cover),
         Some(Menu::Water) => Some(Layer::Depth),
-        Some(Menu::Map | Menu::Rivers | Menu::View) | None => None,
+        Some(Menu::Map | Menu::Rivers | Menu::Resources | Menu::View) | None => None,
     };
     brush.active = layer.is_some() && is_by_hand;
     if let Some(layer) = layer {
         brush.layer = layer;
     }
     river_tools.active = menus.open == Some(Menu::Rivers) && is_by_hand;
+    deposit_tools.active = menus.open == Some(Menu::Resources) && is_by_hand;
 }
 
 /// The fields for the size of a new map.
@@ -1210,12 +1390,12 @@ fn check_clear(
     }
 }
 
-fn check_clear_by_hand(
-    rivers: Res<Rivers>,
-    button: Single<(Entity, Has<InteractionDisabled>), With<ClearByHand>>,
+fn check_clear_by_hand<R: DoneByHand>(
+    done: Res<R>,
+    button: Single<(Entity, Has<InteractionDisabled>), With<ClearByHand<R>>>,
     mut commands: Commands,
 ) {
-    enable(&mut commands, *button, !rivers.by_hand.is_empty());
+    enable(&mut commands, *button, done.has_any());
 }
 
 fn check_file_actions(
@@ -1384,6 +1564,18 @@ fn on_climate_slider_moved(
     }
 }
 
+fn on_deposits_slider_moved(
+    change: On<ValueChange<f32>>,
+    sliders: Query<&For<Deposits>>,
+    mut edit: EditGround,
+) {
+    if let Ok(For(setting)) = sliders.get(change.source) {
+        edit.deposits(Some(change.source), |deposits| {
+            (setting.set)(deposits, change.value);
+        });
+    }
+}
+
 fn on_water_slider_moved(
     change: On<ValueChange<f32>>,
     sliders: Query<&For<Water>>,
@@ -1444,11 +1636,13 @@ fn show_add_captions(
     mountains: Res<Mountains>,
     rivers: Res<Rivers>,
     climate: Res<Climate>,
+    deposits: Res<Deposits>,
     mut captions: ParamSet<(
         Single<&mut Text, With<AddCaption>>,
         Single<&mut Text, With<AddMountainsCaption>>,
         Single<&mut Text, With<AddRiversCaption>>,
         Single<&mut Text, With<AddClimateCaption>>,
+        Single<&mut Text, With<AddDepositsCaption>>,
     )>,
 ) {
     let verb = |added| if added { "New" } else { "Add" };
@@ -1461,6 +1655,8 @@ fn show_add_captions(
     captions.p2().set_if_neq(for_rivers);
     let for_climate = caption(climate.added, "climate");
     captions.p3().set_if_neq(for_climate);
+    let for_deposits = caption(deposits.added, "resources");
+    captions.p4().set_if_neq(for_deposits);
 }
 
 fn show_status(
@@ -1584,6 +1780,36 @@ fn show_climate_status(
                 percent(shares.forests),
             )
         }
+    };
+    status.set_if_neq(Text(message));
+}
+
+/// Counts what is on the map now, with everything that was done by hand.
+fn show_deposit_status(
+    map: Res<WorldMap>,
+    deposits: Res<Deposits>,
+    work: Res<GroundWork>,
+    mut status: Single<&mut Text, With<DepositStatus>>,
+) {
+    let mut counts = Mineral::ALL.map(|_| 0);
+    for deposit in map.deposits() {
+        counts[deposit.mineral as usize] += 1;
+    }
+    let message = if counts == [0; Mineral::ALL.len()] {
+        "The map has no resources yet.".into()
+    } else {
+        let count = |mineral| format!("{}: {}", name_of(mineral), counts[mineral as usize]);
+        let mut message = Mineral::ALL.map(count).join(", ");
+        // There can only be too few of those that nobody has placed by hand.
+        let is_missing = |mineral: &Mineral| {
+            let found = work.found().iter();
+            let found = found.filter(|deposit| deposit.mineral == *mineral).count();
+            found < deposits.settings.number_of(*mineral) as usize
+        };
+        if deposits.added && !work.is_busy() && Mineral::ALL.iter().any(is_missing) {
+            message += "\nThere is no room for more.";
+        }
+        message
     };
     status.set_if_neq(Text(message));
 }

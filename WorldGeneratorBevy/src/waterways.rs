@@ -109,8 +109,9 @@ const LIFT: f32 = 0.006;
 /// Land that is higher than this has slopes of its own.
 const LIFTED: f32 = 1.0;
 
-/// Up to this distance from the water, the ground can be changed to fit.
-const BANKS: f32 = 8.0;
+/// Up to this distance from the water, in units, the ground can be changed to fit. No distance to
+/// the water is larger than this in the relief.
+pub const BANKS: f32 = 8.0;
 
 /// How many rows of pixels are worked on at a time.
 const ROWS_PER_TASK: usize = 32;

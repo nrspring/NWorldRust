@@ -3,7 +3,8 @@
 //! Mountains and hills come first, then what the user has painted over them, then lakes and
 //! rivers, and finally the climate with its forests. Each of these is made for the ones before
 //! it. So whenever something changes, that and everything after it is made again in the
-//! background, and all of it reaches the map at once.
+//! background, and all of it reaches the map at once. The deposits in the ground come after all of
+//! that (see `deposits.rs`).
 
 use std::{
     sync::Arc,
@@ -18,10 +19,11 @@ use bevy::{
 
 use crate::{
     climate::{Climate, Weathered},
+    deposits::{Deposits, Placed},
     generation::{Continents, Work, grow_continents},
     history::{Change, History},
     landscape::{self, Progress},
-    map::{Form, Layer, MapChanged, Relief, Surface, WorldMap},
+    map::{Deposit, Form, Layer, MapChanged, Relief, Surface, WorldMap},
     molding::{self, Style},
     mountains::{Molded, Mountains, Raised},
     paint::{Painting, paint_strokes},
@@ -63,6 +65,8 @@ pub struct Ground {
     pub molded: Option<Molded>,
     pub laid: Option<Laid>,
     pub weathered: Option<Weathered>,
+    /// The deposits that were found when all of this was there. They don't change the ground.
+    pub placed: Option<Placed>,
 }
 
 impl Ground {
@@ -91,6 +95,8 @@ pub struct PastGround {
     pub ground: Ground,
     /// Whether it already had everything that was painted at that time.
     pub is_molded: bool,
+    /// As in `GroundWork`, or 0 if it was never on the map.
+    pub version: u64,
 }
 
 impl PastGround {
@@ -98,15 +104,19 @@ impl PastGround {
         Self {
             ground: work.ground.clone(),
             is_molded: work.is_molded(map),
+            version: work.version,
         }
     }
 
     /// Makes it the ground of the map again. What is painted has to be the same as at that time.
     pub fn bring_back(self, world: &mut World) {
-        let mut map = world.resource_mut::<WorldMap>();
-        let relief = self.ground.relief(map.area().size());
-        let area = map.set_relief(relief.expect(SAME_MAP));
-        world.write_message(MapChanged { area });
+        // Often, only the deposits are different.
+        if self.version != world.resource::<GroundWork>().version {
+            let mut map = world.resource_mut::<WorldMap>();
+            let relief = self.ground.relief(map.area().size());
+            let area = map.set_relief(relief.expect(SAME_MAP));
+            world.write_message(MapChanged { area });
+        }
         self.resume(world);
     }
 
@@ -117,6 +127,9 @@ impl PastGround {
         work.clear();
         work.forms = self.is_molded.then_some(version);
         work.ground = self.ground;
+        if self.version != 0 {
+            work.version = self.version;
+        }
     }
 }
 
@@ -136,6 +149,12 @@ pub struct GroundWork {
     running: Option<Job>,
     /// What the map has now.
     ground: Ground,
+    /// The deposits from the ground before, until there are new ones for this one.
+    former: Option<Placed>,
+    /// Is another number for every ground that there was, apart from the deposits. Undoing a
+    /// change brings the number from before it back.
+    version: u64,
+    newest_version: u64,
     /// The version of the painted forms that it was made for.
     forms: Option<u64>,
 }
@@ -201,9 +220,20 @@ impl GroundWork {
         self.ground.laid.as_ref().map(|laid| laid.facts)
     }
 
-    #[cfg(test)]
-    pub fn is_done(&self) -> bool {
-        self.running.is_none()
+    /// The deposits that were found, without what the user did by hand.
+    pub fn found(&self) -> &[Deposit] {
+        let placed = self.ground.placed.as_ref().or(self.former.as_ref());
+        placed.map_or(&[], |placed| &placed.deposits)
+    }
+
+    pub fn set_placed(&mut self, placed: Option<Placed>) {
+        self.ground.placed = placed;
+        self.former = None;
+    }
+
+    /// Whether there will be another ground soon.
+    pub fn is_busy(&self) -> bool {
+        self.running.is_some()
     }
 
     /// Forgets the ground. The map must not have any either.
@@ -211,7 +241,16 @@ impl GroundWork {
         if let Some(job) = &self.running {
             job.cancel();
         }
-        *self = Self::default();
+        *self = Self {
+            newest_version: self.newest_version,
+            ..default()
+        };
+        self.enter_new_version();
+    }
+
+    fn enter_new_version(&mut self) {
+        self.newest_version += 1;
+        self.version = self.newest_version;
     }
 
     fn is_molded(&self, map: &WorldMap) -> bool {
@@ -231,6 +270,7 @@ impl GroundWork {
             molded,
             laid,
             weathered,
+            ..
         } = &self.ground;
         let settings = &mountains.settings;
         let wanted = mountains.added.then_some(settings);
@@ -255,7 +295,7 @@ impl GroundWork {
 }
 
 /// Runs one job at a time, and only while the land isn't about to change.
-fn shape_ground(
+pub fn shape_ground(
     (mountains, rivers, climate): (Res<Mountains>, Res<Rivers>, Res<Climate>),
     (continents, continent_work): (Res<Continents>, Res<Work>),
     painting: Res<Painting>,
@@ -277,7 +317,9 @@ fn shape_ground(
             Some(Some((ground, relief))) if !job.raising.is_canceled() => {
                 let area = map.set_relief(relief);
                 changes.write(MapChanged { area });
-                work.ground = ground;
+                let before = std::mem::replace(&mut work.ground, ground);
+                work.former = before.placed.or(work.former.take());
+                work.enter_new_version();
                 work.forms = Some(job.forms);
             }
             Some(_) => {}
@@ -361,6 +403,7 @@ impl Plan {
             molded: self.ground.molded.filter(|_| is_kept(Stage::Forms)),
             laid: self.ground.laid.filter(|_| is_kept(Stage::Rivers)),
             weathered: None,
+            placed: None,
         };
         let mut relief = ground.relief(size).expect(SAME_MAP);
 
@@ -422,12 +465,13 @@ impl Plan {
     }
 }
 
-/// Changes the mountains, the rivers or the climate in a way that can be undone.
+/// Changes the mountains, the rivers, the climate or the deposits in a way that can be undone.
 #[derive(SystemParam)]
 pub struct EditGround<'w> {
     mountains: ResMut<'w, Mountains>,
     rivers: ResMut<'w, Rivers>,
     climate: ResMut<'w, Climate>,
+    deposits: ResMut<'w, Deposits>,
     work: Res<'w, GroundWork>,
     map: Option<Res<'w, WorldMap>>,
     history: ResMut<'w, History>,
@@ -482,6 +526,20 @@ impl EditGround<'_> {
         *self.climate = wanted;
     }
 
+    /// The same for the deposits.
+    pub fn deposits(&mut self, control: Option<Entity>, change: impl FnOnce(&mut Deposits)) {
+        let mut wanted = self.deposits.clone();
+        change(&mut wanted);
+        if wanted == *self.deposits {
+            return;
+        }
+        let has_changed = wanted.by_hand != self.deposits.by_hand;
+        if self.deposits.added || wanted.added || has_changed {
+            self.record(control, Settings::Deposits(self.deposits.clone()));
+        }
+        *self.deposits = wanted;
+    }
+
     fn record(&mut self, control: Option<Entity>, settings: Settings) {
         if let Some(map) = &self.map {
             let held = self.buttons.pressed(MouseButton::Left);
@@ -495,7 +553,7 @@ impl EditGround<'_> {
     }
 }
 
-/// The mountains, the rivers or the climate as they were at some point.
+/// The mountains, the rivers, the climate or the deposits as they were at some point.
 pub struct PastSettings {
     settings: Settings,
     ground: PastGround,
@@ -505,6 +563,7 @@ enum Settings {
     Mountains(Mountains),
     Rivers(Rivers),
     Climate(Climate),
+    Deposits(Deposits),
 }
 
 impl PastSettings {
@@ -520,6 +579,9 @@ impl PastSettings {
             }
             Settings::Climate(past) => {
                 Settings::Climate(std::mem::replace(&mut *world.resource_mut(), past))
+            }
+            Settings::Deposits(past) => {
+                Settings::Deposits(std::mem::replace(&mut *world.resource_mut(), past))
             }
         };
         self.ground.bring_back(world);

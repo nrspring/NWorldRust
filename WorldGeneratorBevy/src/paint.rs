@@ -10,10 +10,14 @@ use crate::{
     by_hand,
     camera::Viewpoint,
     controls::{Pointer, control_viewpoint},
+    deposit_tools::{DepositTool, DepositTools, deposit_at},
     ground::{GroundWork, PastGround},
     history::{Change, History},
-    map::{Depth, Form, Layer, MapChanged, MapOpened, Paint, Surface, Terrain, WorldMap},
-    picture::{self, color, color_of_coating},
+    map::{
+        Amount, Deposit, Depth, Form, Layer, MapChanged, MapOpened, Paint, Surface, Terrain,
+        WorldMap,
+    },
+    picture::{self, color, color_of_coating, color_of_mineral},
     river_tools::{RiverTools, Tool},
     water::update_depths,
 };
@@ -280,11 +284,41 @@ impl Marked {
             color: terrain.map(color),
         }
     }
+
+    /// Shows where a new deposit would be, or which one would be removed.
+    fn deposit_tool(
+        tools: &DepositTools,
+        place: Vec2,
+        map: &WorldMap,
+        removed: Option<Deposit>,
+        scale: f32,
+    ) -> Option<Self> {
+        /// It is never smaller than this, in window pixels.
+        const SMALLEST: f32 = 9.0;
+
+        let mark = |center: Vec2, amount: Amount, color| Self {
+            center,
+            reach: amount.reach().max(SMALLEST / scale),
+            shape: Shape::Round,
+            color,
+        };
+        match tools.tool {
+            DepositTool::Place(mineral) => {
+                let last = map.size() - 1.0;
+                let pixel = place.floor().clamp(Vec2::ZERO, last);
+                let index = map.index(pixel.x as u32, pixel.y as u32);
+                let color = map
+                    .can_hold(mineral, index)
+                    .then(|| color_of_mineral(mineral));
+                Some(mark(pixel + 0.5, tools.amount, color))
+            }
+            DepositTool::Remove => removed.map(|it| mark(it.center(), it.amount, None)),
+        }
+    }
 }
 
 pub fn mark_place(
-    brush: Res<Brush>,
-    tools: Res<RiverTools>,
+    (brush, tools, deposit_tools): (Res<Brush>, Res<RiverTools>, Res<DepositTools>),
     viewpoint: Res<Viewpoint>,
     painting: Res<Painting>,
     pointer: Pointer,
@@ -294,15 +328,24 @@ pub fn mark_place(
     mut commands: Commands,
 ) {
     let (window, icon) = *window;
-    let is_used = (brush.active || tools.active) && pointer.is_on_map() || painting.is_busy();
+    let is_active = brush.active || tools.active || deposit_tools.active;
+    let is_used = is_active && pointer.is_on_map() || painting.is_busy();
     let place = if is_used {
         pointer.place(&viewpoint, &map).map(Vec3::xz)
     } else {
         None
     };
-    mark.set_if_neq(Mark(place.map(|place| match tools.active {
-        true => Marked::river_tool(&tools, place, &map),
-        false => Marked::brush(&brush, place),
+    mark.set_if_neq(Mark(place.and_then(|place| {
+        if deposit_tools.active {
+            let removed = pointer
+                .position()
+                .and_then(|it| deposit_at(&map, &viewpoint, it));
+            Marked::deposit_tool(&deposit_tools, place, &map, removed, viewpoint.scale())
+        } else if tools.active {
+            Some(Marked::river_tool(&tools, place, &map))
+        } else {
+            Some(Marked::brush(&brush, place))
+        }
     })));
 
     let wanted = if is_used {

@@ -20,17 +20,18 @@ use bevy::{
     prelude::*,
     render::render_resource::{AsBindGroup, ShaderType},
     shader::{ShaderRef, load_shader_library},
+    window::PrimaryWindow,
 };
 
 use crate::{
     brush::Shape,
     camera::{Viewpoint, aim_camera, to_world},
-    map::{Terrain, WorldMap},
+    map::{Mineral, Terrain, WorldMap},
     paint::{Mark, mark_place},
     picture::{
         self, COLD_FOREST, DEEP_FRESH_WATER, DEEP_FROM, DESERT, DESERT_HILLS, DESERT_ROCK,
-        DRY_FOREST, FOREST, MapPictures, SHADE, SNOW, SNOWY_HILLS, STEPPE, SUN, TUNDRA, draw_map,
-        snow_line, step_height,
+        DRY_FOREST, FOREST, MapPictures, SHADE, SNOW, SNOWY_HILLS, STEPPE, SUN, TUNDRA,
+        color_of_mineral, draw_map, snow_line, step_height,
     },
     sky::{Air, linear, linear_color, shader_path},
 };
@@ -105,10 +106,12 @@ struct Look {
     forest: Vec3,
     dry_forest: Vec3,
     cold_forest: Vec3,
+    minerals: [Vec4; Mineral::ALL.len()],
+    window_scale: f32,
 }
 
 impl Look {
-    fn new(viewpoint: &Viewpoint, mark: Mark) -> Self {
+    fn new(viewpoint: &Viewpoint, mark: Mark, window_scale: f32) -> Self {
         let map = viewpoint.map();
         let from_picture = |color: Vec3| {
             let [red, green, blue] = color.to_array().map(|part| part / 255.0);
@@ -152,6 +155,11 @@ impl Look {
             forest: from_picture(FOREST),
             dry_forest: from_picture(DRY_FOREST),
             cold_forest: from_picture(COLD_FOREST),
+            minerals: Mineral::ALL.map(|mineral| {
+                let [red, green, blue, _] = color_of_mineral(mineral);
+                linear(Color::srgb_u8(red, green, blue)).extend(1.0)
+            }),
+            window_scale,
         }
     }
 }
@@ -160,6 +168,9 @@ impl Look {
 pub trait OnMap: Clone + Send + Sync + TypePath + 'static {
     /// The file with its shader.
     const SHADER: &str;
+    const ALPHA: AlphaMode = AlphaMode::Opaque;
+    /// Of the things that something shows through, the ones with a higher number are on top.
+    const LAYER: f32 = 0.0;
 }
 
 /// The ground and the water.
@@ -194,6 +205,15 @@ impl<T: OnMap> Material for LandMaterial<T> {
 
     fn fragment_shader() -> ShaderRef {
         shader_path(T::SHADER)
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        T::ALPHA
+    }
+
+    fn depth_bias(&self) -> f32 {
+        // They are sorted by how close they are, and this comes on top of that.
+        1e6 * T::LAYER
     }
 
     fn enable_prepass() -> bool {
@@ -267,11 +287,12 @@ fn tile_mesh() -> Mesh {
 pub fn show_look<T: OnMap>(
     pictures: Res<MapPictures>,
     viewpoint: Res<Viewpoint>,
+    window: Single<&Window, With<PrimaryWindow>>,
     mark: Res<Mark>,
     mut current: ResMut<MaterialFor<T>>,
     mut materials: ResMut<Assets<LandMaterial<T>>>,
 ) {
-    let look = Look::new(&viewpoint, *mark);
+    let look = Look::new(&viewpoint, *mark, window.scale_factor());
     let is_up_to_date = materials.get(&current.0).is_some_and(|material| {
         material.look == look
             && material.colors == pictures.colors
