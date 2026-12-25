@@ -1,0 +1,88 @@
+mod brush;
+mod camera;
+mod closing;
+mod continents;
+mod controls;
+mod distance;
+mod erosion;
+mod files;
+mod fps;
+mod generation;
+mod grid;
+mod history;
+mod landforms;
+mod landscape;
+mod map;
+mod menu;
+mod minimap;
+mod mountains;
+mod noise;
+mod numbers;
+mod outline;
+mod paint;
+mod passes;
+mod ranges;
+mod runs;
+mod saved_map;
+mod shallows;
+mod shortcuts;
+#[cfg(test)]
+mod testing;
+mod view;
+mod water;
+mod widgets;
+
+use bevy::prelude::*;
+use camera::CameraPlugin;
+use closing::ClosingPlugin;
+use controls::ControlsPlugin;
+use files::FilesPlugin;
+use fps::FpsPlugin;
+use generation::GenerationPlugin;
+use history::HistoryPlugin;
+use map::MapPlugin;
+use menu::MenuPlugin;
+use minimap::MinimapPlugin;
+use mountains::MountainsPlugin;
+use paint::PaintPlugin;
+use view::MapViewPlugin;
+use water::WaterPlugin;
+use widgets::WidgetsPlugin;
+
+/// The name of the program, as it is in the title bar.
+const TITLE: &str = "World Generator";
+
+/// What surrounds the map, and fills the window until there is one.
+const BACKDROP: Color = Color::srgb(0.03, 0.045, 0.07);
+
+fn main() {
+    App::new()
+        .insert_resource(ClearColor(BACKDROP))
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: TITLE.into(),
+                ..default()
+            }),
+            // `ClosingPlugin` does that, because it may have to ask first.
+            close_when_requested: false,
+            ..default()
+        }))
+        .add_plugins((
+            MapPlugin,
+            MapViewPlugin,
+            CameraPlugin,
+            ControlsPlugin,
+            MinimapPlugin,
+            GenerationPlugin,
+            MountainsPlugin,
+            WaterPlugin,
+            PaintPlugin,
+            HistoryPlugin,
+            FilesPlugin,
+            ClosingPlugin,
+            WidgetsPlugin,
+            MenuPlugin,
+            FpsPlugin,
+        ))
+        .run();
+}

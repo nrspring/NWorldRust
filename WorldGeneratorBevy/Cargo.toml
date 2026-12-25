@@ -1,0 +1,25 @@
+[package]
+name = "world_generator_bevy"
+version = "0.1.0"
+edition = "2024"
+
+# Not part of the NWorld workspace around it: it has its own compiler, lock file and build settings.
+[workspace]
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = [
+    "3d", "ui", "keyboard", "mouse",
+] }
+rfd = "0.18.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 1
+
+# Generating land takes far too long without this.
+[profile.dev.package.world_generator_bevy]
+opt-level = 2

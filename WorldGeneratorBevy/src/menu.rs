@@ -1,0 +1,1125 @@
+//! The menus at the top of the window. The first creates, opens and saves maps, and the others
+//! are for the land on the map, the mountains on it, and the depth of the water. Land and water
+//! have a page for what the program generates, and one for painting by hand.
+//!
+//! A menu opens below its button, and only one is open at a time. The buttons to undo and redo
+//! are next to them.
+
+use std::hash::{BuildHasher, RandomState};
+
+use bevy::{
+    ecs::system::SystemParam,
+    input::{ButtonState, keyboard::KeyboardInput},
+    input_focus::{
+        AutoFocus, FocusedInput, InputFocus,
+        tab_navigation::{TabGroup, TabNavigationPlugin},
+    },
+    prelude::*,
+    text::{EditableText, TextEdit, TextEditChange},
+    ui::InteractionDisabled,
+    ui_widgets::{Activate, ScrollArea, SliderRange, SliderThumb, SliderValue, ValueChange},
+};
+
+use crate::{
+    brush::{Brush, Shape},
+    continents::ContinentSettings,
+    files::{FileAction, MapFile},
+    generation::{Continents, EditContinents, Work},
+    history::{self, Direction, History},
+    landscape::MountainSettings,
+    map::{CreateMap, Depth, Layer, MAP_SIDE, MapOpened, Surface, Terrain, WorldMap},
+    mountains::{EditMountains, MountainWork, Mountains},
+    paint::ClearPaint,
+    view::color,
+    water::{EditWater, Water},
+    widgets::{
+        CoversMap, Fill, GAP, INK, LINE, Lit, Look, MUTED, PAPER, WARNING, bold, button, chevron,
+        number_field, number_in, options, shadow, slider, swatch, text,
+    },
+};
+
+/// The size that a new map has if the user doesn't choose another.
+const SUGGESTED_SIZE: UVec2 = UVec2::new(1024, 768);
+
+/// Seeds chosen by the program are below this, which keeps them easy to write down.
+const SEEDS: u64 = 1_000_000;
+
+pub struct MenuPlugin;
+
+impl Plugin for MenuPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(TabNavigationPlugin)
+            .insert_resource(Menus {
+                open: Some(Menu::Map),
+                page: Page::Generate,
+            })
+            .add_systems(Startup, spawn_menus)
+            .add_systems(
+                Update,
+                (
+                    (show_parts, start_or_stop_painting).run_if(resource_changed::<Menus>),
+                    light_choices,
+                    check_size,
+                    check_directions,
+                    check_clear.run_if(resource_exists::<WorldMap>),
+                    check_file_actions,
+                    show_file_status,
+                    show_file_problem.run_if(resource_changed::<MapFile>),
+                    show_settings::<Continents>.run_if(resource_changed::<Continents>),
+                    show_settings::<Mountains>.run_if(resource_changed::<Mountains>),
+                    show_settings::<Water>.run_if(resource_changed::<Water>),
+                    show_settings::<Brush>.run_if(resource_changed::<Brush>),
+                    show_add_captions,
+                    show_seed,
+                    show_status,
+                    show_mountain_status,
+                ),
+            )
+            .add_observer(on_choice)
+            .add_observer(on_map_opened)
+            .add_observer(on_seed_typed)
+            .add_observer(on_continents_slider_moved)
+            .add_observer(on_mountains_slider_moved)
+            .add_observer(on_water_slider_moved)
+            .add_observer(on_brush_slider_moved);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Map,
+    Land,
+    Mountains,
+    Water,
+}
+
+/// The pages of the land menu and the water menu. Both show the same one, so the user can go on
+/// painting in the other.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Generate,
+    Paint,
+}
+
+#[derive(Resource)]
+struct Menus {
+    open: Option<Menu>,
+    page: Page,
+}
+
+/// What a button chooses. It is lit for as long as that is the case.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    /// Choosing an open menu closes it.
+    Menu(Menu),
+    Page(Page),
+    Surface(Surface),
+    Depth(Depth),
+    Shape(Shape),
+}
+
+impl Choice {
+    fn is_made(self, menus: &Menus, brush: &Brush) -> bool {
+        match self {
+            Self::Menu(menu) => menus.open == Some(menu),
+            Self::Page(page) => menus.page == page,
+            Self::Surface(surface) => brush.surface == surface,
+            Self::Depth(depth) => brush.depth == depth,
+            Self::Shape(shape) => brush.shape == shape,
+        }
+    }
+}
+
+/// Marks a part of the menus that is hidden unless this menu or page is open.
+#[derive(Component)]
+struct ShownFor(Choice);
+
+/// A button that removes all paint in a layer.
+#[derive(Component)]
+struct ClearButton(Layer);
+
+/// A button that is disabled while there is nothing to save.
+#[derive(Component)]
+struct Performs(FileAction);
+
+/// The line that says whether the map is saved.
+#[derive(Component)]
+struct FileStatus;
+
+#[derive(Component)]
+struct WidthField;
+
+#[derive(Component)]
+struct HeightField;
+
+#[derive(Component)]
+struct SeedField;
+
+#[derive(Component)]
+struct CreateButton;
+
+/// The text on the button that creates the map.
+#[derive(Component)]
+struct CreateCaption;
+
+/// The line that says which sizes are possible.
+#[derive(Component)]
+struct SizeHint;
+
+/// The text on the button that adds continents.
+#[derive(Component)]
+struct AddCaption;
+
+/// The text on the button that adds mountains.
+#[derive(Component)]
+struct AddMountainsCaption;
+
+/// The line that says what came of the settings for the continents.
+#[derive(Component)]
+struct Status;
+
+/// The lines that say what came of the settings for the mountains.
+#[derive(Component)]
+struct MountainStatus;
+
+/// The text that shows the value of a setting.
+#[derive(Component)]
+struct Readout;
+
+/// Marks everything that shows the value of a setting.
+#[derive(Component)]
+struct For<R: Resource>(&'static Setting<R>);
+
+impl<R: Resource> Clone for For<R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R: Resource> Copy for For<R> {}
+
+/// Something in the resource `R` that is set with a slider.
+struct Setting<R> {
+    label: &'static str,
+    unit: Unit,
+    min: f32,
+    max: f32,
+    get: fn(&R) -> f32,
+    set: fn(&mut R, f32),
+}
+
+#[derive(Clone, Copy)]
+enum Unit {
+    /// A whole number.
+    Count,
+    /// A whole number of map pixels.
+    Pixels,
+    /// Shown as a percentage, where 1 is 100%.
+    Share,
+}
+
+use Unit::{Count, Pixels, Share};
+
+/// The short way to write a `Setting` for a field of a resource.
+macro_rules! setting {
+    ($label:literal, $($field:ident).+, $unit:ident, $min:literal to $max:literal) => {
+        Setting {
+            label: $label,
+            unit: $unit,
+            min: $min,
+            max: $max,
+            get: |resource| resource.$($field).+ as f32,
+            set: |resource, value| resource.$($field).+ = value as _,
+        }
+    };
+}
+
+/// Everything about the continents except for the seed, in groups.
+static CONTINENT_SETTINGS: [(&str, &[Setting<Continents>]); 3] = [
+    (
+        "PLACEMENT",
+        &[
+            setting!("Continents", settings.count, Count, 1.0 to 12.0),
+            // With more than half, straits and margins would have no room left.
+            setting!("Land", settings.land, Share, 0.05 to 0.5),
+            setting!("Size variety", settings.size_variety, Share, 0.0 to 1.0),
+            setting!("Ocean between", settings.spacing, Share, 0.0 to 0.15),
+            setting!("Ocean at edges", settings.margin, Share, 0.0 to 0.15),
+        ],
+    ),
+    (
+        "SHAPE",
+        &[
+            setting!("Elongation", settings.elongation, Share, 0.0 to 1.0),
+            setting!("Irregularity", settings.irregularity, Share, 0.0 to 1.0),
+            setting!("Peninsulas", settings.peninsulas, Count, 0.0 to 12.0),
+            setting!("Peninsula length", settings.peninsula_length, Share, 0.0 to 1.0),
+            setting!("Inlets", settings.inlets, Count, 0.0 to 12.0),
+            setting!("Inlet depth", settings.inlet_depth, Share, 0.0 to 1.0),
+        ],
+    ),
+    (
+        "COAST",
+        &[
+            setting!("Roughness", settings.roughness, Share, 0.0 to 1.0),
+            setting!("Islands", settings.islands, Share, 0.0 to 1.0),
+        ],
+    ),
+];
+
+/// Everything about the mountains except for the seed, in groups. What decides how much room
+/// there is to move comes first.
+static MOUNTAIN_SETTINGS: [(&str, &[Setting<Mountains>]); 3] = [
+    (
+        "SHARE OF THE LAND",
+        &[
+            setting!("Mountains", settings.mountains, Share, 0.0 to 0.5),
+            setting!("Hills", settings.hills, Share, 0.0 to 0.5),
+        ],
+    ),
+    (
+        "RANGES",
+        &[
+            setting!("Room between", settings.spacing, Share, 0.0 to 0.25),
+            setting!("Room at coasts", settings.coasts, Share, 0.0 to 0.1),
+            setting!("Length", settings.length, Share, 0.0 to 1.0),
+            setting!("Width", settings.width, Share, 0.02 to 0.12),
+        ],
+    ),
+    (
+        "PASSES",
+        &[
+            setting!("Per range", settings.passes, Count, 0.0 to 8.0),
+            setting!("Pass width", settings.pass_width, Pixels, 2.0 to 60.0),
+        ],
+    ),
+];
+
+/// If there are fewer mountains than asked for by at least this share of the land, the user gets
+/// to know why. Passes always take up some.
+const MISSING_MOUNTAINS: f32 = 0.04;
+
+static WATER_SETTINGS: [Setting<Water>; 2] = [
+    setting!("Distance", shallow_reach, Pixels, 0.0 to 200.0),
+    setting!("Variability", shallow_variability, Share, 0.0 to 1.0),
+];
+
+static BRUSH_SETTINGS: [Setting<Brush>; 2] = [
+    setting!("Width", width, Pixels, 1.0 to 300.0),
+    setting!("Ragged edge", raggedness, Share, 0.0 to 1.0),
+];
+
+fn spawn_menus(
+    mut commands: Commands,
+    mut continents: ResMut<Continents>,
+    mut mountains: ResMut<Mountains>,
+) {
+    mountains.settings.seed = random_seed();
+    continents.settings.seed = random_seed();
+    let seed = continents.settings.seed;
+
+    let column = Node {
+        position_type: PositionType::Absolute,
+        top: px(GAP),
+        left: px(GAP),
+        bottom: px(GAP),
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Start,
+        row_gap: px(8),
+        ..default()
+    };
+    let bar = Node {
+        flex_shrink: 0.0,
+        column_gap: px(8),
+        ..default()
+    };
+    commands
+        .spawn((Name::new("Menus"), column, Pickable::IGNORE))
+        .with_children(|column| {
+            column
+                .spawn((CoversMap, TabGroup::new(0), bar))
+                .with_children(|bar| {
+                    spawn_menu_button(bar, "Map", Menu::Map);
+                    spawn_menu_button(bar, "Land", Menu::Land).insert(InteractionDisabled);
+                    spawn_menu_button(bar, "Mountains", Menu::Mountains)
+                        .insert(InteractionDisabled);
+                    spawn_menu_button(bar, "Water", Menu::Water).insert(InteractionDisabled);
+                    let group = Node {
+                        margin: UiRect::left(px(8)),
+                        column_gap: px(8),
+                        ..default()
+                    };
+                    bar.spawn(group).with_children(|group| {
+                        spawn_direction_button(group, "Undo", Direction::Undo);
+                        spawn_direction_button(group, "Redo", Direction::Redo);
+                    });
+                });
+            column
+                .spawn(panel(Menu::Map, 270.0))
+                .with_children(fill_map_panel);
+            column
+                .spawn(panel(Menu::Land, 330.0))
+                .with_children(|panel| fill_land_panel(panel, seed));
+            column
+                .spawn(panel(Menu::Mountains, 330.0))
+                .with_children(fill_mountains_panel);
+            column
+                .spawn(panel(Menu::Water, 330.0))
+                .with_children(fill_water_panel);
+        });
+}
+
+fn spawn_menu_button<'a>(
+    bar: &'a mut ChildSpawnerCommands,
+    caption: &str,
+    menu: Menu,
+) -> EntityCommands<'a> {
+    let mut entity = bar.spawn((button(Look::Menu), Choice::Menu(menu), shadow()));
+    entity.with_children(|button| {
+        button.spawn(bold(caption, 14.0, PAPER));
+        button.spawn(chevron());
+    });
+    entity
+}
+
+fn spawn_direction_button(row: &mut ChildSpawnerCommands, caption: &str, direction: Direction) {
+    row.spawn((button(Look::Menu), direction, shadow()))
+        .with_child(bold(caption, 14.0, PAPER))
+        .observe(move |_: On<Activate>, mut commands: Commands| {
+            commands.queue(move |world: &mut World| history::go(world, direction));
+        });
+}
+
+/// Makes one of the buttons in a row of `options`.
+fn spawn_option(row: &mut ChildSpawnerCommands, caption: &str, dot: Option<Color>, choice: Choice) {
+    row.spawn((button(Look::Option), choice))
+        .with_children(|button| {
+            if let Some(color) = dot {
+                button.spawn(swatch(color));
+            }
+            button.spawn(text(caption, 13.0, PAPER));
+        });
+}
+
+/// The box around the contents of a menu. It scrolls when the window is too low for it.
+fn panel(menu: Menu, width: f32) -> impl Bundle {
+    (
+        ShownFor(Choice::Menu(menu)),
+        CoversMap,
+        TabGroup::new(1),
+        ScrollArea,
+        Node {
+            display: Display::None,
+            width: px(width),
+            min_height: px(0),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(4),
+            padding: UiRect::all(px(16)),
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(11)),
+            overflow: Overflow::scroll_y(),
+            ..default()
+        },
+        BackgroundColor(INK),
+        BorderColor::all(LINE),
+        shadow(),
+    )
+}
+
+/// A row with a label on the left and something else next to it.
+fn row(height: f32) -> Node {
+    Node {
+        height: px(height),
+        flex_shrink: 0.0,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::SpaceBetween,
+        column_gap: px(10),
+        ..default()
+    }
+}
+
+/// A line of text or buttons with some space above it.
+fn below(space: f32) -> Node {
+    Node {
+        flex_shrink: 0.0,
+        margin: UiRect::top(px(space)),
+        column_gap: px(8),
+        ..default()
+    }
+}
+
+fn fill_map_panel(panel: &mut ChildSpawnerCommands) {
+    panel.spawn(row(34.0)).with_children(|row| {
+        row.spawn(text("Width", 14.0, PAPER));
+        row.spawn((
+            WidthField,
+            number_field(SUGGESTED_SIZE.x, 4, 96.0),
+            AutoFocus,
+        ))
+        .observe(create_map_on_enter);
+    });
+    panel.spawn(row(34.0)).with_children(|row| {
+        row.spawn(text("Height", 14.0, PAPER));
+        row.spawn((HeightField, number_field(SUGGESTED_SIZE.y, 4, 96.0)))
+            .observe(create_map_on_enter);
+    });
+    let hint = format!("{} to {} pixels each", MAP_SIDE.start(), MAP_SIDE.end());
+    panel.spawn((SizeHint, text(hint, 12.0, MUTED), below(2.0)));
+    panel.spawn(below(10.0)).with_children(|row| {
+        row.spawn((CreateButton, button(Look::Primary)))
+            .with_child((CreateCaption, bold("Create map", 14.0, INK)))
+            .observe(
+                |_: On<Activate>, fields: SizeFields, mut commands: Commands| {
+                    if let Some(size) = fields.size() {
+                        commands.trigger(CreateMap { size });
+                    }
+                },
+            );
+    });
+    panel.spawn((bold("FILE", 10.5, MUTED), below(12.0)));
+    panel.spawn(below(2.0)).with_children(|row| {
+        for (caption, action) in [
+            ("Open", FileAction::Open),
+            ("Save", FileAction::Save),
+            ("Save as", FileAction::SaveAs),
+        ] {
+            row.spawn((button(Look::Quiet), Performs(action)))
+                .with_child(text(caption, 14.0, PAPER))
+                .observe(
+                    move |_: On<Activate>, mut actions: MessageWriter<FileAction>| {
+                        actions.write(action);
+                    },
+                );
+        }
+    });
+    panel.spawn((
+        FileStatus,
+        text("", 12.0, MUTED),
+        // File names can be long.
+        TextLayout::linebreak(LineBreak::WordOrCharacter),
+        below(6.0),
+    ));
+}
+
+fn fill_land_panel(panel: &mut ChildSpawnerCommands, seed: u32) {
+    spawn_page_options(panel);
+    panel
+        .spawn(page(Page::Generate))
+        .with_children(|page| fill_continents_page(page, seed));
+    panel
+        .spawn(page(Page::Paint))
+        .with_children(|page| fill_paint_page(page, Layer::Surface));
+}
+
+fn fill_water_panel(panel: &mut ChildSpawnerCommands) {
+    spawn_page_options(panel);
+    panel
+        .spawn(page(Page::Generate))
+        .with_children(fill_shallows_page);
+    panel
+        .spawn(page(Page::Paint))
+        .with_children(|page| fill_paint_page(page, Layer::Depth));
+}
+
+fn fill_mountains_panel(panel: &mut ChildSpawnerCommands) {
+    spawn_settings(panel, &MOUNTAIN_SETTINGS);
+    panel.spawn(below(10.0)).with_children(|row| {
+        row.spawn(button(Look::Primary))
+            .with_child((AddMountainsCaption, bold("Add mountains", 14.0, INK)))
+            .observe(|_: On<Activate>, mut edit: EditMountains| {
+                edit.apply(None, |mountains| {
+                    if mountains.added {
+                        mountains.settings.seed = random_seed();
+                    }
+                    mountains.added = true;
+                });
+            });
+        row.spawn(button(Look::Quiet))
+            .with_child(text("Reset sliders", 14.0, PAPER))
+            .observe(|_: On<Activate>, mut edit: EditMountains| {
+                edit.apply(None, |mountains| {
+                    mountains.settings = MountainSettings {
+                        seed: mountains.settings.seed,
+                        ..default()
+                    };
+                });
+            });
+    });
+    panel.spawn((MountainStatus, text("", 12.0, PAPER), below(6.0)));
+    let hint = "Nothing can cross mountains except through passes, and every large area can be \
+        reached. Land that you paint is flat until you change something here.";
+    panel.spawn((text(hint, 12.0, MUTED), below(4.0)));
+}
+
+/// Makes a slider for each setting, with headings above the groups.
+fn spawn_settings<R: Resource>(
+    panel: &mut ChildSpawnerCommands,
+    groups: &'static [(&str, &[Setting<R>])],
+) {
+    for (heading, settings) in groups {
+        panel.spawn((bold(*heading, 10.5, MUTED), below(7.0)));
+        for setting in *settings {
+            panel
+                .spawn(row(23.0))
+                .with_children(|row| spawn_setting(row, setting));
+        }
+    }
+}
+
+fn spawn_page_options(panel: &mut ChildSpawnerCommands) {
+    panel.spawn(options()).with_children(|row| {
+        spawn_option(row, "Generate", None, Choice::Page(Page::Generate));
+        spawn_option(row, "Paint", None, Choice::Page(Page::Paint));
+    });
+}
+
+/// The box around the contents of a page.
+fn page(page: Page) -> impl Bundle {
+    let node = Node {
+        display: Display::None,
+        flex_shrink: 0.0,
+        flex_direction: FlexDirection::Column,
+        row_gap: px(4),
+        margin: UiRect::top(px(6)),
+        ..default()
+    };
+    (ShownFor(Choice::Page(page)), node)
+}
+
+fn fill_continents_page(page: &mut ChildSpawnerCommands, seed: u32) {
+    page.spawn(row(32.0)).with_children(|row| {
+        row.spawn(text("Seed", 14.0, PAPER));
+        row.spawn((SeedField, number_field(seed, 9, 110.0)));
+    });
+    spawn_settings(page, &CONTINENT_SETTINGS);
+    page.spawn(below(10.0)).with_children(|row| {
+        row.spawn(button(Look::Primary))
+            .with_child((AddCaption, bold("Add continents", 14.0, INK)))
+            .observe(|_: On<Activate>, mut edit: EditContinents| {
+                edit.apply(None, |continents| {
+                    // The first ones follow the seed that is shown.
+                    if continents.added {
+                        continents.settings.seed = random_seed();
+                    }
+                    continents.added = true;
+                });
+            });
+        row.spawn(button(Look::Quiet))
+            .with_child(text("Reset sliders", 14.0, PAPER))
+            .observe(|_: On<Activate>, mut edit: EditContinents| {
+                edit.apply(None, |continents| {
+                    continents.settings = ContinentSettings {
+                        seed: continents.settings.seed,
+                        ..default()
+                    };
+                });
+            });
+    });
+    page.spawn((Status, text("", 12.0, MUTED), below(6.0)));
+}
+
+fn fill_shallows_page(page: &mut ChildSpawnerCommands) {
+    page.spawn((bold("SHALLOW WATER", 10.5, MUTED), below(2.0)));
+    for setting in &WATER_SETTINGS {
+        page.spawn(row(23.0))
+            .with_children(|row| spawn_setting(row, setting));
+    }
+    let hint = "Water up to about this far from land is shallow, unless you paint it. \
+        More variability makes the band wider in some places and narrower in others.";
+    page.spawn((text(hint, 12.0, MUTED), below(6.0)));
+}
+
+fn fill_paint_page(page: &mut ChildSpawnerCommands, layer: Layer) {
+    let dot = |terrain| {
+        let [red, green, blue, _] = color(terrain);
+        Some(Color::srgb_u8(red, green, blue))
+    };
+    page.spawn((bold("PAINT", 10.5, MUTED), below(2.0)));
+    page.spawn(options()).with_children(|row| {
+        let choices = match layer {
+            Layer::Surface => [
+                (
+                    "Land",
+                    dot(Terrain::Lowland),
+                    Choice::Surface(Surface::Land),
+                ),
+                (
+                    "Water",
+                    dot(Terrain::DeepWater),
+                    Choice::Surface(Surface::Water),
+                ),
+                ("Restore", None, Choice::Surface(Surface::Generated)),
+            ],
+            Layer::Depth => [
+                (
+                    "Shallow",
+                    dot(Terrain::ShallowWater),
+                    Choice::Depth(Depth::Shallow),
+                ),
+                ("Deep", dot(Terrain::DeepWater), Choice::Depth(Depth::Deep)),
+                ("Restore", None, Choice::Depth(Depth::ByDistance)),
+            ],
+        };
+        for (caption, dot, choice) in choices {
+            spawn_option(row, caption, dot, choice);
+        }
+    });
+    page.spawn((bold("BRUSH", 10.5, MUTED), below(7.0)));
+    page.spawn(options()).with_children(|row| {
+        spawn_option(row, "Round", None, Choice::Shape(Shape::Round));
+        spawn_option(row, "Square", None, Choice::Shape(Shape::Square));
+    });
+    for setting in &BRUSH_SETTINGS {
+        page.spawn(row(23.0))
+            .with_children(|row| spawn_setting(row, setting));
+    }
+    page.spawn(below(8.0)).with_children(|row| {
+        row.spawn((button(Look::Quiet), ClearButton(layer)))
+            .with_child(text("Clear all", 14.0, PAPER))
+            .observe(move |_: On<Activate>, mut commands: Commands| {
+                commands.trigger(ClearPaint(layer));
+            });
+    });
+    let hint = match layer {
+        Layer::Surface => {
+            "Drag to paint, right-drag to move the map. \
+            Restore brings back what was generated there."
+        }
+        Layer::Depth => {
+            "Drag to paint, right-drag to move the map. Land stays as it is. \
+            Restore brings back the depth that comes from the distance."
+        }
+    };
+    page.spawn((text(hint, 12.0, MUTED), below(6.0)));
+}
+
+fn spawn_setting<R: Resource>(row: &mut ChildSpawnerCommands, setting: &'static Setting<R>) {
+    let wide = |width: f32| Node {
+        width: px(width),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    let (step, decimals) = match setting.unit {
+        Count | Pixels => (1.0, 0),
+        Share => (0.01, 2),
+    };
+    let range = SliderRange::new(setting.min, setting.max);
+    row.spawn((text(setting.label, 13.0, PAPER), wide(106.0)));
+    row.spawn(slider(range, step, decimals, For(setting)));
+    row.spawn((
+        Readout,
+        For(setting),
+        text("", 13.0, MUTED),
+        TextLayout::justify(Justify::Right),
+        wide(42.0),
+    ));
+}
+
+fn random_seed() -> u32 {
+    // Every `RandomState` hashes differently, even when there is nothing to hash.
+    (RandomState::new().hash_one(()) % SEEDS) as u32
+}
+
+fn on_choice(
+    activate: On<Activate>,
+    buttons: Query<&Choice>,
+    mut menus: ResMut<Menus>,
+    mut brush: ResMut<Brush>,
+) {
+    let Ok(choice) = buttons.get(activate.event_target()) else {
+        return;
+    };
+    match *choice {
+        Choice::Menu(menu) => menus.open = (menus.open != Some(menu)).then_some(menu),
+        Choice::Page(page) => menus.page = page,
+        Choice::Surface(surface) => brush.surface = surface,
+        Choice::Depth(depth) => brush.depth = depth,
+        Choice::Shape(shape) => brush.shape = shape,
+    }
+}
+
+fn light_choices(
+    menus: Res<Menus>,
+    brush: Res<Brush>,
+    buttons: Query<(Entity, &Choice, Has<Lit>)>,
+    mut commands: Commands,
+) {
+    for (button, choice, lit) in &buttons {
+        match (choice.is_made(&menus, &brush), lit) {
+            (true, false) => _ = commands.entity(button).insert(Lit),
+            (false, true) => _ = commands.entity(button).remove::<Lit>(),
+            _ => {}
+        }
+    }
+}
+
+/// Shows the menu and the page that are open, and hides the others.
+fn show_parts(
+    menus: Res<Menus>,
+    brush: Res<Brush>,
+    mut parts: Query<(Entity, &ShownFor, &mut Node, &mut Visibility)>,
+    parents: Query<&ChildOf>,
+    mut focus: ResMut<InputFocus>,
+) {
+    for (part, ShownFor(choice), mut node, mut visibility) in &mut parts {
+        if choice.is_made(&menus, &brush) {
+            node.display = Display::Flex;
+            *visibility = Visibility::Inherited;
+        } else {
+            node.display = Display::None;
+            // The Tab key only skips what is invisible.
+            *visibility = Visibility::Hidden;
+            // The keyboard would still act on a widget that has just disappeared.
+            let is_inside = |widget| parents.iter_ancestors(widget).any(|parent| parent == part);
+            if focus.get().is_some_and(is_inside) {
+                focus.clear();
+            }
+        }
+    }
+}
+
+/// The mouse paints for as long as the options for painting are on the screen.
+fn start_or_stop_painting(menus: Res<Menus>, mut brush: ResMut<Brush>) {
+    let layer = match menus.open {
+        Some(Menu::Land) => Some(Layer::Surface),
+        Some(Menu::Water) => Some(Layer::Depth),
+        Some(Menu::Map | Menu::Mountains) | None => None,
+    };
+    brush.active = layer.is_some() && menus.page == Page::Paint;
+    if let Some(layer) = layer {
+        brush.layer = layer;
+    }
+}
+
+/// The fields for the size of a new map.
+#[derive(SystemParam)]
+struct SizeFields<'w, 's> {
+    width: Single<'w, 's, &'static EditableText, With<WidthField>>,
+    height: Single<'w, 's, &'static EditableText, With<HeightField>>,
+}
+
+impl SizeFields<'_, '_> {
+    /// The size in the fields, if a map can have it.
+    fn size(&self) -> Option<UVec2> {
+        let side = |field| number_in(field).filter(|side| MAP_SIDE.contains(side));
+        Some(UVec2::new(side(&self.width)?, side(&self.height)?))
+    }
+}
+
+fn create_map_on_enter(
+    key: On<FocusedInput<KeyboardInput>>,
+    fields: SizeFields,
+    mut commands: Commands,
+) {
+    let is_enter = matches!(key.input.key_code, KeyCode::Enter | KeyCode::NumpadEnter);
+    if is_enter
+        && key.input.state == ButtonState::Pressed
+        && !key.input.repeat
+        && let Some(size) = fields.size()
+    {
+        commands.trigger(CreateMap { size });
+    }
+}
+
+/// Only lets the user create maps of a possible size.
+fn check_size(
+    fields: SizeFields,
+    button: Single<(Entity, Has<InteractionDisabled>), With<CreateButton>>,
+    mut hint: Single<&mut TextColor, With<SizeHint>>,
+    mut commands: Commands,
+) {
+    let possible = fields.size().is_some();
+    enable(&mut commands, *button, possible);
+    hint.set_if_neq(TextColor(if possible { MUTED } else { WARNING }));
+}
+
+fn check_directions(
+    history: Res<History>,
+    buttons: Query<(Entity, &Direction, Has<InteractionDisabled>)>,
+    mut commands: Commands,
+) {
+    for (button, direction, disabled) in &buttons {
+        let possible = history.can_go(*direction);
+        enable(&mut commands, (button, disabled), possible);
+    }
+}
+
+fn check_clear(
+    map: Res<WorldMap>,
+    buttons: Query<(Entity, &ClearButton, Has<InteractionDisabled>)>,
+    mut commands: Commands,
+) {
+    for (button, ClearButton(layer), disabled) in &buttons {
+        enable(&mut commands, (button, disabled), map.is_painted(*layer));
+    }
+}
+
+fn check_file_actions(
+    map: Option<Res<WorldMap>>,
+    file: Res<MapFile>,
+    history: Res<History>,
+    buttons: Query<(Entity, &Performs, Has<InteractionDisabled>)>,
+    mut commands: Commands,
+) {
+    for (button, Performs(action), disabled) in &buttons {
+        let possible = match action {
+            FileAction::Open => true,
+            FileAction::Save => map.is_some() && !file.is_up_to_date(&history),
+            FileAction::SaveAs => map.is_some(),
+        };
+        enable(&mut commands, (button, disabled), possible);
+    }
+}
+
+fn show_file_status(
+    map: Option<Res<WorldMap>>,
+    file: Res<MapFile>,
+    history: Res<History>,
+    mut status: Single<(&mut Text, &mut TextColor), With<FileStatus>>,
+) {
+    let message = match (file.problem(), map, file.name()) {
+        (Some(problem), ..) => problem.into(),
+        (None, None, _) => "Create a map, or open one that you saved.".into(),
+        (None, Some(_), Some(name)) if file.is_up_to_date(&history) => {
+            format!("Saved as {name}.")
+        }
+        (None, Some(_), _) => file.whats_unsaved(),
+    };
+    let color = if file.problem().is_some() {
+        WARNING
+    } else {
+        MUTED
+    };
+    status.0.set_if_neq(Text(message));
+    status.1.set_if_neq(TextColor(color));
+}
+
+/// Opens the menu that says what went wrong, because the shortcuts work without it.
+fn show_file_problem(file: Res<MapFile>, mut menus: ResMut<Menus>) {
+    if file.problem().is_some() && menus.open != Some(Menu::Map) {
+        menus.open = Some(Menu::Map);
+    }
+}
+
+/// Enables or disables a button, given together with whether it is disabled now.
+fn enable(commands: &mut Commands, (button, disabled): (Entity, bool), enabled: bool) {
+    if enabled && disabled {
+        commands.entity(button).remove::<InteractionDisabled>();
+    } else if !enabled && !disabled {
+        commands.entity(button).insert(InteractionDisabled);
+    }
+}
+
+fn on_map_opened(
+    opened: On<MapOpened>,
+    mut fields: Query<(&mut EditableText, Has<WidthField>), SizeField>,
+    buttons: Query<Entity, (With<Choice>, With<InteractionDisabled>)>,
+    mut caption: Single<&mut Text, With<CreateCaption>>,
+    mut menus: ResMut<Menus>,
+    mut commands: Commands,
+) {
+    for button in &buttons {
+        commands.entity(button).remove::<InteractionDisabled>();
+    }
+    // An opened map can have another size than the one in the fields.
+    for (mut field, is_width) in &mut fields {
+        let side = if is_width {
+            opened.size.x
+        } else {
+            opened.size.y
+        };
+        show_number(&mut field, side);
+    }
+    caption.0 = "Replace map".into();
+    menus.open = None;
+}
+
+type SizeField = Or<(With<WidthField>, With<HeightField>)>;
+
+/// Puts a number in a field, unless it is already there.
+fn show_number(field: &mut EditableText, number: u32) {
+    if number_in(field) != Some(number) {
+        field.clear();
+        field.queue_edit(TextEdit::Insert(number.to_string().into()));
+    }
+}
+
+fn on_seed_typed(
+    change: On<TextEditChange>,
+    fields: Query<&EditableText, With<SeedField>>,
+    focus: Res<InputFocus>,
+    mut edit: EditContinents,
+) {
+    let field = change.event_target();
+    // `show_seed` changes the text as well, but only while nobody is typing there.
+    if focus.get() == Some(field)
+        && let Ok(text) = fields.get(field)
+        && let Some(seed) = number_in(text)
+    {
+        edit.apply(Some(field), |continents| continents.settings.seed = seed);
+    }
+}
+
+/// Keeps the seed up to date in its field, except while the user is typing there.
+fn show_seed(
+    continents: Res<Continents>,
+    focus: Res<InputFocus>,
+    field: Single<(Entity, &mut EditableText), With<SeedField>>,
+) {
+    let (entity, mut field) = field.into_inner();
+    if focus.get() != Some(entity) {
+        show_number(&mut field, continents.settings.seed);
+    }
+}
+
+fn on_continents_slider_moved(
+    change: On<ValueChange<f32>>,
+    sliders: Query<&For<Continents>>,
+    mut edit: EditContinents,
+) {
+    if let Ok(For(setting)) = sliders.get(change.source) {
+        edit.apply(Some(change.source), |continents| {
+            (setting.set)(continents, change.value);
+        });
+    }
+}
+
+fn on_mountains_slider_moved(
+    change: On<ValueChange<f32>>,
+    sliders: Query<&For<Mountains>>,
+    mut edit: EditMountains,
+) {
+    if let Ok(For(setting)) = sliders.get(change.source) {
+        edit.apply(Some(change.source), |mountains| {
+            (setting.set)(mountains, change.value);
+        });
+    }
+}
+
+fn on_water_slider_moved(
+    change: On<ValueChange<f32>>,
+    sliders: Query<&For<Water>>,
+    mut edit: EditWater,
+) {
+    if let Ok(For(setting)) = sliders.get(change.source) {
+        edit.apply(change.source, |water| (setting.set)(water, change.value));
+    }
+}
+
+fn on_brush_slider_moved(
+    change: On<ValueChange<f32>>,
+    sliders: Query<&For<Brush>>,
+    mut brush: ResMut<Brush>,
+) {
+    if let Ok(For(setting)) = sliders.get(change.source)
+        && change.value != (setting.get)(&brush)
+    {
+        (setting.set)(&mut brush, change.value);
+    }
+}
+
+/// Moves the sliders to where the settings are.
+fn show_settings<R: Resource>(
+    resource: Res<R>,
+    sliders: Query<(Entity, &For<R>), With<SliderValue>>,
+    mut fills: Query<(&For<R>, &mut Node), (With<Fill>, Without<SliderThumb>)>,
+    mut thumbs: Query<(&For<R>, &mut Node), With<SliderThumb>>,
+    mut readouts: Query<(&For<R>, &mut Text), With<Readout>>,
+    mut commands: Commands,
+) {
+    let value = |setting: &Setting<R>| (setting.get)(&resource);
+    let position = |setting: &Setting<R>| {
+        percent(100.0 * (value(setting) - setting.min) / (setting.max - setting.min))
+    };
+    for (slider, For(setting)) in &sliders {
+        commands.entity(slider).insert(SliderValue(value(setting)));
+    }
+    for (For(setting), mut fill) in &mut fills {
+        fill.width = position(setting);
+    }
+    for (For(setting), mut thumb) in &mut thumbs {
+        thumb.left = position(setting);
+    }
+    for (For(setting), mut readout) in &mut readouts {
+        readout.0 = match setting.unit {
+            Count => format!("{:.0}", value(setting)),
+            Pixels => format!("{:.0} px", value(setting)),
+            Share => format!("{:.0}%", 100.0 * value(setting)),
+        };
+    }
+}
+
+/// The buttons first add something, and then replace it.
+fn show_add_captions(
+    continents: Res<Continents>,
+    mountains: Res<Mountains>,
+    mut for_continents: Single<&mut Text, (With<AddCaption>, Without<AddMountainsCaption>)>,
+    mut for_mountains: Single<&mut Text, With<AddMountainsCaption>>,
+) {
+    let verb = |added| if added { "New" } else { "Add" };
+    for_continents.set_if_neq(Text(format!("{} continents", verb(continents.added))));
+    for_mountains.set_if_neq(Text(format!("{} mountains", verb(mountains.added))));
+}
+
+fn show_status(
+    work: Res<Work>,
+    mountain_work: Res<MountainWork>,
+    mut status: Single<&mut Text, With<Status>>,
+) {
+    let message = if work.is_slow() {
+        "Working...".into()
+    } else if let Some(progress) = mountain_work.progress() {
+        raising(progress)
+    } else if let Some(facts) = work.facts() {
+        let islands = match facts.islands {
+            0 => "no islands".into(),
+            1 => "1 island".into(),
+            count => format!("{count} islands"),
+        };
+        format!(
+            "The continents cover {:.0}% of the map, with {islands}",
+            100.0 * facts.land
+        )
+    } else {
+        "The map has no continents yet".into()
+    };
+    status.set_if_neq(Text(message));
+}
+
+fn raising(progress: f32) -> String {
+    format!("Raising mountains... {:.0}%", 100.0 * progress)
+}
+
+fn show_mountain_status(
+    mountains: Res<Mountains>,
+    work: Res<MountainWork>,
+    mut status: Single<&mut Text, With<MountainStatus>>,
+) {
+    let message = match (work.progress(), work.facts()) {
+        (Some(progress), _) => raising(progress),
+        (None, None) if mountains.added => raising(0.0),
+        (None, None) => "All land is flat so far.".into(),
+        (None, Some(facts)) => {
+            let percent = |share: f32| (100.0 * share).round();
+            let (open, hills) = (percent(facts.lowlands + facts.hills), percent(facts.hills));
+            if open + percent(facts.mountains) == 0.0 {
+                "There is no land yet.".into()
+            } else {
+                let passes = match facts.passes {
+                    1 => "1 pass".into(),
+                    count => format!("{count} passes"),
+                };
+                let mut message = format!(
+                    "Open land: {open}% ({}% lowland, {hills}% hills)\nMountains: {}%, with {passes}",
+                    open - hills,
+                    percent(facts.mountains),
+                );
+                if mountains.settings.mountains - facts.mountains > MISSING_MOUNTAINS {
+                    message += "\nThere is no room for more with these settings.";
+                }
+                message
+            }
+        }
+    };
+    status.set_if_neq(Text(message));
+}

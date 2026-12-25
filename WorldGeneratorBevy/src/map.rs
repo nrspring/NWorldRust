@@ -1,0 +1,636 @@
+//! The world itself. Nothing in here knows how the map is drawn.
+
+use bevy::prelude::*;
+
+use crate::{
+    distance::{self, FAR, measure},
+    shallows::{self, Shallows, USUAL},
+};
+
+/// How high something is. The surface of the sea is at 0.
+pub type Elevation = i16;
+
+/// How much something rises that is as high as a map pixel is wide.
+pub const ELEVATIONS_PER_PIXEL: f32 = 100.0;
+
+pub const SEA_LEVEL: Elevation = 0;
+
+/// The elevation of the lowest land.
+pub const LOWEST_LAND: Elevation = 1;
+
+/// The lengths that a side of the map can have, in pixels.
+pub const MAP_SIDE: std::ops::RangeInclusive<u32> = 64..=4096;
+
+/// What a single map pixel is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Terrain {
+    DeepWater,
+    ShallowWater,
+    Lowland,
+    Hills,
+    /// Too steep to cross.
+    Mountains,
+}
+
+impl Terrain {
+    pub fn is_land(self) -> bool {
+        match self {
+            Self::DeepWater | Self::ShallowWater => false,
+            Self::Lowland | Self::Hills | Self::Mountains => true,
+        }
+    }
+}
+
+/// What land is like.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Landform {
+    #[default]
+    Lowland,
+    Hills,
+    Mountains,
+}
+
+/// The shape of the ground, pixel by pixel.
+#[derive(Default)]
+pub struct Relief {
+    /// How high land is. Where this is 0, land is as low as it can be.
+    pub elevations: Vec<Elevation>,
+    pub landforms: Vec<Landform>,
+}
+
+impl Relief {
+    pub fn flat(pixels: usize) -> Self {
+        Self {
+            elevations: vec![0; pixels],
+            landforms: vec![Landform::Lowland; pixels],
+        }
+    }
+}
+
+/// What the user has painted on a pixel. Both parts are there at the same time, but the depth
+/// only shows where there is water.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Paint {
+    pub surface: Surface,
+    pub depth: Depth,
+}
+
+/// Whether a pixel is land or water.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Surface {
+    /// Not painted. What was generated there shows.
+    #[default]
+    Generated,
+    Land,
+    Water,
+}
+
+/// How deep the water on a pixel is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Depth {
+    /// Not painted. Water is shallow if land is near enough.
+    #[default]
+    ByDistance,
+    Shallow,
+    Deep,
+}
+
+/// One of the parts of `Paint`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Surface,
+    Depth,
+}
+
+impl Paint {
+    pub fn has(self, layer: Layer) -> bool {
+        match layer {
+            Layer::Surface => self.surface != Surface::Generated,
+            Layer::Depth => self.depth != Depth::ByDistance,
+        }
+    }
+
+    pub fn without(self, layer: Layer) -> Self {
+        match layer {
+            Layer::Surface => Self {
+                surface: Surface::Generated,
+                ..self
+            },
+            Layer::Depth => Self {
+                depth: Depth::ByDistance,
+                ..self
+            },
+        }
+    }
+}
+
+/// Asks for a new map that is entirely deep water. It replaces the one that is open.
+#[derive(Event)]
+pub struct CreateMap {
+    pub size: UVec2,
+}
+
+/// Tells that there is another map now, wherever it came from.
+#[derive(Event)]
+pub struct MapOpened {
+    pub size: UVec2,
+}
+
+/// Has to be sent after every change to the map, so that the change gets drawn.
+#[derive(Message)]
+pub struct MapChanged {
+    /// Contains every pixel that is different now.
+    pub area: URect,
+}
+
+pub struct MapPlugin;
+
+impl Plugin for MapPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_message::<MapChanged>();
+    }
+}
+
+/// A `width` x `height` grid of pixels, stored row by row from the north-west corner.
+/// It doesn't exist until the user has chosen its size.
+///
+/// `width` runs west to east and `height` runs north to south. Neither is elevation.
+#[derive(Resource)]
+pub struct WorldMap {
+    width: u32,
+    height: u32,
+    /// Where land was generated.
+    generated: Vec<bool>,
+    /// What the user has painted over that.
+    paint: Vec<Paint>,
+    /// How many pixels are painted in each layer.
+    painted: [usize; 2],
+    /// What the ground is like where there is land.
+    relief: Relief,
+    /// What comes of all of these together.
+    elevations: Vec<Elevation>,
+    /// How far land is from each pixel. `distance.rs` explains the numbers.
+    distances: Vec<u16>,
+    /// Up to where the distances are known.
+    farthest: u16,
+    /// Contains every pixel that has become land or water since the distances were measured.
+    unmeasured: URect,
+    shallows: Shallows,
+    /// How wide shallows are around each pixel. `shallows.rs` explains the numbers.
+    widths: Vec<u8>,
+    /// What the widths were made with. Until there is a use for them, they are all the same.
+    widths_seed: Option<u32>,
+    /// Up to which distance from land water is shallow, for each width.
+    reaches: [u16; 256],
+}
+
+impl WorldMap {
+    /// Creates a map that is entirely deep water.
+    pub fn new(width: u32, height: u32) -> Self {
+        assert!(
+            width > 0 && height > 0,
+            "the map must be at least 1 x 1 pixels, got {width} x {height}"
+        );
+        let pixels = width as usize * height as usize;
+        Self {
+            width,
+            height,
+            generated: vec![false; pixels],
+            paint: vec![Paint::default(); pixels],
+            painted: [0; 2],
+            relief: Relief::flat(pixels),
+            elevations: vec![SEA_LEVEL; pixels],
+            distances: vec![FAR; pixels],
+            farthest: 0,
+            unmeasured: URect::EMPTY,
+            shallows: Shallows::default(),
+            widths: vec![USUAL; pixels],
+            widths_seed: None,
+            reaches: [0; 256],
+        }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Width and height together, for working out positions.
+    pub fn size(&self) -> Vec2 {
+        Vec2::new(self.width as f32, self.height as f32)
+    }
+
+    /// Every pixel of the map.
+    pub fn area(&self) -> URect {
+        URect::new(0, 0, self.width, self.height)
+    }
+
+    /// What the pixels in an area are made of, row by row from its north-west corner. The
+    /// distances have to be up to date for that. See `measure_distances`.
+    pub fn terrain(&self, area: URect) -> impl Iterator<Item = Terrain> {
+        (area.min.y..area.max.y).flat_map(move |y| {
+            let row = self.index(area.min.x, y)..self.index(area.max.x, y);
+            let elevations = &self.elevations[row.clone()];
+            let landforms = &self.relief.landforms[row.clone()];
+            let paint = &self.paint[row.clone()];
+            let near = self.distances[row.clone()]
+                .iter()
+                .zip(&self.widths[row])
+                .map(|(&distance, &width)| distance <= self.reaches[usize::from(width)]);
+            let land = elevations.iter().zip(landforms);
+            let pixels = land.zip(paint.iter().zip(near));
+            pixels.map(|((&elevation, landform), (paint, is_near))| {
+                if is_land(elevation) {
+                    return match landform {
+                        Landform::Lowland => Terrain::Lowland,
+                        Landform::Hills => Terrain::Hills,
+                        Landform::Mountains => Terrain::Mountains,
+                    };
+                }
+                match paint.depth {
+                    Depth::Shallow => Terrain::ShallowWater,
+                    Depth::ByDistance if is_near => Terrain::ShallowWater,
+                    Depth::ByDistance | Depth::Deep => Terrain::DeepWater,
+                }
+            })
+        })
+    }
+
+    /// How high every pixel is, row by row from the north-west corner.
+    pub fn elevations(&self) -> &[Elevation] {
+        &self.elevations
+    }
+
+    /// Whether there is land on a pixel, generated or painted.
+    pub fn is_land(&self, index: usize) -> bool {
+        is_land(self.elevations[index])
+    }
+
+    pub fn shallows(&self) -> Shallows {
+        self.shallows
+    }
+
+    /// Changes where water is shallow. The distances may have to be measured after that.
+    pub fn set_shallows(&mut self, shallows: Shallows) {
+        self.shallows = shallows;
+        self.reaches = shallows.reaches();
+        if shallows.variability > 0.0 && self.widths_seed != Some(shallows.seed) {
+            self.widths = shallows::widths(self.area().size(), shallows.seed);
+            self.widths_seed = Some(shallows.seed);
+        }
+        let farthest = self.farthest_shallows();
+        if farthest > self.farthest {
+            // With some room to spare, so that moving a slider doesn't lead here every time.
+            self.farthest = farthest.next_power_of_two();
+            self.unmeasured = self.area();
+        }
+    }
+
+    /// How far from land there can be shallow water.
+    fn farthest_shallows(&self) -> u16 {
+        self.reaches[self.reaches.len() - 1]
+    }
+
+    /// Whether the distances have to be measured again.
+    pub fn is_unmeasured(&self) -> bool {
+        !self.unmeasured.is_empty()
+    }
+
+    /// Finds out how far all water is from land now. Returns the area that has every pixel in
+    /// it whose depth may be different because of that.
+    pub fn measure_distances(&mut self) -> URect {
+        let changed = std::mem::replace(&mut self.unmeasured, URect::EMPTY);
+        measure(
+            &self.elevations,
+            is_land,
+            self.width,
+            changed,
+            self.farthest,
+            &mut self.distances,
+        );
+        distance::inflate(changed, self.farthest_shallows().into()).intersect(self.area())
+    }
+
+    /// Where a pixel is in the lists.
+    pub fn index(&self, x: u32, y: u32) -> usize {
+        y as usize * self.width as usize + x as usize
+    }
+
+    /// Replaces all generated land and what it is like. Whatever the user has painted stays on
+    /// top of it.
+    pub fn set_land(&mut self, land: Vec<bool>, relief: Relief) {
+        let paint = std::mem::take(&mut self.paint);
+        self.set_layers(land, relief, paint);
+    }
+
+    /// Replaces what the ground is like. Land stays where it is.
+    pub fn set_relief(&mut self, relief: Relief) {
+        assert_eq!(relief.elevations.len(), self.elevations.len());
+        assert_eq!(relief.landforms.len(), self.elevations.len());
+        self.relief = relief;
+        self.combine_layers();
+    }
+
+    /// Replaces everything that is generated and all paint.
+    pub fn set_layers(&mut self, generated: Vec<bool>, relief: Relief, paint: Vec<Paint>) {
+        assert_eq!(generated.len(), self.elevations.len());
+        assert_eq!(paint.len(), self.elevations.len());
+        self.painted = [Layer::Surface, Layer::Depth]
+            .map(|layer| paint.iter().filter(|paint| paint.has(layer)).count());
+        self.generated = generated;
+        self.paint = paint;
+        self.set_relief(relief);
+        self.unmeasured = self.area();
+    }
+
+    fn combine_layers(&mut self) {
+        let layers = self.generated.iter().zip(&self.paint);
+        let pixels = layers.zip(&self.relief.elevations);
+        let elevations = self.elevations.iter_mut();
+        for (elevation, ((&generated, paint), &height)) in elevations.zip(pixels) {
+            *elevation = combine(generated, paint.surface, height);
+        }
+    }
+
+    /// Where land was generated, pixel by pixel.
+    pub fn generated(&self) -> &[bool] {
+        &self.generated
+    }
+
+    /// What has been painted, pixel by pixel.
+    pub fn paint(&self) -> &[Paint] {
+        &self.paint
+    }
+
+    pub fn paint_at(&self, index: usize) -> Paint {
+        self.paint[index]
+    }
+
+    /// Paints a single pixel, or removes its paint.
+    pub fn set_paint(&mut self, index: usize, paint: Paint) {
+        let before = std::mem::replace(&mut self.paint[index], paint);
+        for (layer, painted) in [Layer::Surface, Layer::Depth]
+            .into_iter()
+            .zip(&mut self.painted)
+        {
+            *painted = *painted + usize::from(paint.has(layer)) - usize::from(before.has(layer));
+        }
+
+        let was_land = self.is_land(index);
+        let height = self.relief.elevations[index];
+        self.elevations[index] = combine(self.generated[index], paint.surface, height);
+        if self.is_land(index) != was_land {
+            let width = self.width as usize;
+            let pixel = UVec2::new((index % width) as u32, (index / width) as u32);
+            self.unmeasured = self.unmeasured.union(URect {
+                min: pixel,
+                max: pixel + 1,
+            });
+        }
+    }
+
+    /// Whether there is paint in a layer anywhere.
+    pub fn is_painted(&self, layer: Layer) -> bool {
+        self.painted[layer as usize] > 0
+    }
+}
+
+fn is_land(elevation: Elevation) -> bool {
+    elevation > SEA_LEVEL
+}
+
+/// How high a pixel is. The height only counts if there is land.
+fn combine(generated: bool, painted: Surface, height: Elevation) -> Elevation {
+    match painted {
+        Surface::Land => height.max(LOWEST_LAND),
+        Surface::Generated if generated => height.max(LOWEST_LAND),
+        Surface::Generated | Surface::Water => SEA_LEVEL,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UNPAINTED: Paint = Paint {
+        surface: Surface::Generated,
+        depth: Depth::ByDistance,
+    };
+    const LAND: Paint = Paint {
+        surface: Surface::Land,
+        ..UNPAINTED
+    };
+    const WATER: Paint = Paint {
+        surface: Surface::Water,
+        ..UNPAINTED
+    };
+
+    fn set_reach(map: &mut WorldMap, reach: u32) {
+        map.set_shallows(Shallows { reach, ..default() });
+    }
+
+    fn set_land(map: &mut WorldMap, land: &[bool]) {
+        map.set_land(land.to_vec(), Relief::flat(land.len()));
+    }
+
+    /// The whole map with a letter for each pixel.
+    fn picture(map: &WorldMap) -> String {
+        let letters = map.terrain(map.area()).map(|terrain| match terrain {
+            Terrain::DeepWater => 'd',
+            Terrain::ShallowWater => 's',
+            Terrain::Lowland => 'L',
+            Terrain::Hills => 'H',
+            Terrain::Mountains => 'M',
+        });
+        letters.collect()
+    }
+
+    #[test]
+    fn a_new_map_is_all_deep_water() {
+        let map = WorldMap::new(7, 3);
+
+        assert_eq!((map.width(), map.height()), (7, 3));
+        let terrain: Vec<_> = map.terrain(map.area()).collect();
+        assert_eq!(terrain, [Terrain::DeepWater; 21]);
+    }
+
+    #[test]
+    #[should_panic(expected = "at least 1 x 1")]
+    fn an_empty_map_is_rejected() {
+        WorldMap::new(0, 3);
+    }
+
+    #[test]
+    fn new_land_is_one_above_the_sea_and_replaces_the_old() {
+        let mut map = WorldMap::new(3, 1);
+        set_land(&mut map, &[true, false, false]);
+        set_land(&mut map, &[false, true, false]);
+
+        assert_eq!(map.elevations, [0, 1, 0]);
+        assert_eq!(picture(&map), "dLd");
+    }
+
+    #[test]
+    fn relief_shows_wherever_there_is_land() {
+        let mut map = WorldMap::new(5, 1);
+        set_land(&mut map, &[true, true, true, true, false]);
+        map.set_relief(Relief {
+            elevations: vec![0, 30, 200, 900, 700],
+            landforms: vec![
+                Landform::Lowland,
+                Landform::Lowland,
+                Landform::Hills,
+                Landform::Mountains,
+                Landform::Mountains,
+            ],
+        });
+        assert_eq!(map.elevations, [1, 30, 200, 900, 0]);
+        assert_eq!(picture(&map), "LLHMd");
+
+        // Paint only decides where land is.
+        map.set_paint(3, WATER);
+        map.set_paint(4, LAND);
+        assert_eq!(map.elevations, [1, 30, 200, 0, 700]);
+        assert_eq!(picture(&map), "LLHdM");
+        map.set_paint(3, UNPAINTED);
+        map.set_paint(4, UNPAINTED);
+        assert_eq!(picture(&map), "LLHMd");
+
+        // New land has a new relief.
+        set_land(&mut map, &[true; 5]);
+        assert_eq!(map.elevations, [1; 5]);
+        assert_eq!(picture(&map), "LLLLL");
+    }
+
+    #[test]
+    fn paint_hides_what_is_generated_until_it_is_removed() {
+        let mut map = WorldMap::new(4, 1);
+        set_land(&mut map, &[true, true, false, false]);
+        map.set_paint(1, WATER);
+        map.set_paint(2, LAND);
+        assert_eq!(map.elevations, [1, 0, 1, 0]);
+        assert!(map.is_painted(Layer::Surface));
+
+        set_land(&mut map, &[false, true, false, true]);
+        assert_eq!(map.elevations, [0, 0, 1, 1]);
+
+        map.set_paint(1, UNPAINTED);
+        map.set_paint(2, UNPAINTED);
+        assert_eq!(map.elevations, [0, 1, 0, 1]);
+        assert!(!map.is_painted(Layer::Surface));
+    }
+
+    #[test]
+    fn water_is_shallow_up_to_the_distance_from_land() {
+        let mut map = WorldMap::new(9, 1);
+        set_reach(&mut map, 2);
+        map.measure_distances();
+        assert_eq!(picture(&map), "ddddddddd");
+        map.set_paint(3, LAND);
+        assert!(map.is_unmeasured());
+        assert_eq!(map.measure_distances(), URect::new(1, 0, 6, 1));
+        assert!(!map.is_unmeasured());
+        assert_eq!(picture(&map), "dssLssddd");
+
+        // Only a larger reach needs measuring.
+        set_reach(&mut map, 4);
+        assert_eq!(map.measure_distances(), map.area());
+        assert_eq!(picture(&map), "sssLssssd");
+        for (reach, expected) in [(0, "dddLddddd"), (3, "sssLsssdd"), (1, "ddsLsdddd")] {
+            set_reach(&mut map, reach);
+            assert!(!map.is_unmeasured());
+            assert_eq!(picture(&map), expected);
+        }
+
+        let land = [true, false, false, false, false, false, false, false, true];
+        set_land(&mut map, &land);
+        map.set_paint(3, UNPAINTED);
+        assert_eq!(map.measure_distances(), map.area());
+        assert_eq!(picture(&map), "LsdddddsL");
+    }
+
+    #[test]
+    fn variability_changes_the_reach_from_place_to_place() {
+        let mut map = WorldMap::new(400, 300);
+        // A straight coast in the south.
+        let coast = map.index(0, 299);
+        for index in coast..coast + 400 {
+            map.set_paint(index, LAND);
+        }
+        // The number of shallow pixels in each column.
+        let reaches = |map: &mut WorldMap, variability, seed| {
+            map.set_shallows(Shallows {
+                reach: 20,
+                variability,
+                seed,
+            });
+            map.measure_distances();
+            let columns = (0..400).map(|x| {
+                let column = map.terrain(URect::new(x, 0, x + 1, 300));
+                column.filter(|&it| it == Terrain::ShallowWater).count()
+            });
+            columns.collect::<Vec<_>>()
+        };
+
+        assert_eq!(reaches(&mut map, 0.0, 1), [20; 400]);
+        let varied = reaches(&mut map, 1.0, 1);
+        assert!(varied.iter().any(|&reach| reach < 14));
+        assert!(varied.iter().any(|&reach| reach > 28));
+        assert!(varied.iter().all(|reach| (5..=80).contains(reach)));
+        assert_ne!(reaches(&mut map, 1.0, 2), varied);
+        assert_eq!(reaches(&mut map, 1.0, 1), varied);
+    }
+
+    #[test]
+    fn a_painted_depth_counts_more_than_the_distance_but_only_in_water() {
+        let mut map = WorldMap::new(6, 1);
+        set_reach(&mut map, 2);
+        map.measure_distances();
+        map.set_paint(0, LAND);
+        let with_depth = |depth| Paint { depth, ..UNPAINTED };
+        map.set_paint(1, with_depth(Depth::Deep));
+        map.set_paint(5, with_depth(Depth::Shallow));
+        // Depth doesn't change where land is.
+        assert_eq!(map.measure_distances(), URect::new(0, 0, 3, 1));
+        assert_eq!(picture(&map), "Ldsdds");
+        assert!(map.is_painted(Layer::Depth));
+
+        // Land hides the depth until it is gone again.
+        map.set_paint(
+            1,
+            Paint {
+                surface: Surface::Land,
+                depth: Depth::Deep,
+            },
+        );
+        map.measure_distances();
+        assert_eq!(picture(&map), "LLssds");
+        let paint = map.paint_at(1).without(Layer::Surface);
+        map.set_paint(1, paint);
+        map.measure_distances();
+        assert_eq!(picture(&map), "Ldsdds");
+
+        for index in [1, 5] {
+            map.set_paint(index, UNPAINTED);
+        }
+        assert_eq!(picture(&map), "Lssddd");
+        assert!(!map.is_painted(Layer::Depth));
+        assert!(map.is_painted(Layer::Surface));
+    }
+
+    #[test]
+    fn terrain_can_be_read_from_a_part_of_the_map() {
+        let mut map = WorldMap::new(4, 3);
+        map.set_paint(map.index(2, 1), LAND);
+
+        let area = URect::new(1, 1, 3, 3);
+        let expected = [
+            [Terrain::DeepWater, Terrain::Lowland],
+            [Terrain::DeepWater, Terrain::DeepWater],
+        ];
+        assert_eq!(map.terrain(area).collect::<Vec<_>>(), expected.concat());
+    }
+}

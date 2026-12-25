@@ -1,0 +1,379 @@
+//! The look of the menus: colors, text, buttons, number fields and sliders.
+
+use bevy::{
+    asset::uuid_handle,
+    input_focus::{InputFocus, InputFocusVisible, tab_navigation::TabIndex},
+    picking::hover::Hovered,
+    prelude::*,
+    text::{EditableText, EditableTextFilter, TextCursorStyle},
+    ui::{InteractionDisabled, Pressed, RelativeCursorPosition},
+    ui_widgets::{
+        Button, SelectAllOnFocus, Slider, SliderPrecision, SliderRange, SliderStep, SliderThumb,
+        SliderValue, TextInput, TrackClick,
+    },
+};
+
+/// The background of everything that floats over the map.
+pub const INK: Color = Color::srgba(0.055, 0.08, 0.13, 0.95);
+/// Thin borders on that background.
+pub const LINE: Color = Color::srgba(1.0, 1.0, 1.0, 0.13);
+pub const PAPER: Color = Color::srgb(0.93, 0.91, 0.86);
+pub const MUTED: Color = Color::srgb(0.58, 0.63, 0.71);
+pub const BRASS: Color = Color::srgb(0.89, 0.71, 0.4);
+pub const WARNING: Color = Color::srgb(0.93, 0.5, 0.42);
+/// Hollows in the background, such as number fields.
+const WELL: Color = Color::srgba(0.0, 0.0, 0.0, 0.35);
+
+/// Space between the edges of the window and what floats over the map, in window pixels.
+pub const GAP: f32 = 16.0;
+
+/// Width and height of the round part of a slider, in window pixels.
+const THUMB: f32 = 12.0;
+
+const BOLD: Handle<Font> = uuid_handle!("6d0f3f0e-3a52-4a43-9a0b-9d1f7f0f6a11");
+
+pub struct WidgetsPlugin;
+
+impl Plugin for WidgetsPlugin {
+    fn build(&self, app: &mut App) {
+        let regular = include_bytes!("../assets/fonts/FiraSans-Regular.ttf").to_vec();
+        let bold = include_bytes!("../assets/fonts/FiraSans-Bold.ttf").to_vec();
+        let mut fonts = app.world_mut().resource_mut::<Assets<Font>>();
+        // The first one replaces Bevy's default font.
+        for (id, data) in [(AssetId::default(), regular), (BOLD.id(), bold)] {
+            fonts
+                .insert(id, Font::from_bytes(data))
+                .expect("both ids are always valid");
+        }
+        app.add_systems(PostUpdate, (color_buttons, color_fields, outline_focus));
+    }
+}
+
+/// Something that lies on top of the map. The mouse doesn't reach the map through it.
+#[derive(Component)]
+#[require(RelativeCursorPosition)]
+pub struct CoversMap;
+
+pub fn text(content: impl Into<String>, size: f32, color: Color) -> (Text, TextFont, TextColor) {
+    (
+        Text::new(content),
+        TextFont::from_font_size(size),
+        TextColor(color),
+    )
+}
+
+pub fn bold(content: impl Into<String>, size: f32, color: Color) -> (Text, TextFont, TextColor) {
+    let (content, font, color) = text(content, size, color);
+    (content, font.with_font(BOLD), color)
+}
+
+pub fn shadow() -> BoxShadow {
+    let color = Color::BLACK.with_alpha(0.45);
+    BoxShadow::new(color, px(0), px(6), px(0), px(18))
+}
+
+/// The ring around a widget that the keyboard acts on. See `outline_focus`.
+fn focus_ring() -> Outline {
+    Outline::new(px(1.5), px(2), Color::NONE)
+}
+
+/// The style of a button.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// Opens a menu.
+    Menu,
+    /// The main thing to do in a menu.
+    Primary,
+    /// Anything else to do in a menu.
+    Quiet,
+    /// One of the options in a row of `options`.
+    Option,
+}
+
+/// Marks a button that is lit, because its menu is open or its option is in use.
+#[derive(Component)]
+pub struct Lit;
+
+/// A button without anything on it. Its contents belong in its children.
+pub fn button(look: Look) -> impl Bundle {
+    let (padding, radius) = match look {
+        Look::Menu => (UiRect::axes(px(14), px(9)), px(9)),
+        Look::Primary | Look::Quiet => (UiRect::axes(px(14), px(8)), px(7)),
+        Look::Option => (UiRect::axes(px(8), px(5)), px(5)),
+    };
+    (
+        Button,
+        look,
+        Hovered::default(),
+        TabIndex(0),
+        Node {
+            // Options share the width of their row.
+            flex_grow: if look == Look::Option { 1.0 } else { 0.0 },
+            flex_basis: if look == Look::Option { px(0) } else { auto() },
+            padding,
+            column_gap: px(if look == Look::Option { 7 } else { 10 }),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(radius),
+            ..default()
+        },
+        BackgroundColor(INK),
+        BorderColor::all(LINE),
+        focus_ring(),
+    )
+}
+
+/// The box around a row of buttons of which exactly one is chosen.
+pub fn options() -> impl Bundle {
+    (
+        Node {
+            flex_grow: 1.0,
+            flex_shrink: 0.0,
+            padding: UiRect::all(px(3)),
+            column_gap: px(3),
+            border_radius: BorderRadius::all(px(8)),
+            ..default()
+        },
+        BackgroundColor(WELL),
+    )
+}
+
+/// A dot in the color of something on the map.
+pub fn swatch(color: Color) -> impl Bundle {
+    (
+        Node {
+            width: px(10),
+            height: px(10),
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::MAX,
+            ..default()
+        },
+        BackgroundColor(color),
+        BorderColor::all(PAPER.with_alpha(0.45)),
+    )
+}
+
+/// The small arrow on a menu button. It points down, or up while the menu is open.
+#[derive(Component)]
+pub struct Chevron;
+
+pub fn chevron() -> impl Bundle {
+    (
+        Chevron,
+        // Two sides of a square that is turned onto its corner.
+        Node {
+            width: px(7),
+            height: px(7),
+            border: UiRect {
+                right: px(1.5),
+                bottom: px(1.5),
+                ..default()
+            },
+            ..default()
+        },
+        BorderColor::all(PAPER),
+        UiTransform::default(),
+    )
+}
+
+fn color_buttons(
+    mut buttons: Query<(
+        &Look,
+        &Hovered,
+        Has<Pressed>,
+        Has<InteractionDisabled>,
+        Has<Lit>,
+        &mut BackgroundColor,
+        &mut BorderColor,
+        &Children,
+    )>,
+    mut captions: Query<&mut TextColor>,
+    mut chevrons: Query<(&mut BorderColor, &mut UiTransform), (With<Chevron>, Without<Look>)>,
+) {
+    for (look, hovered, pressed, disabled, lit, mut background, mut border, children) in
+        &mut buttons
+    {
+        let hovered = hovered.get();
+        let (fill, edge, content) = match look {
+            Look::Primary if disabled => (MUTED.with_alpha(0.12), Color::NONE, MUTED),
+            Look::Primary if pressed => (BRASS.darker(0.12), BRASS.darker(0.12), INK),
+            Look::Primary if hovered => (BRASS.lighter(0.08), BRASS.lighter(0.08), INK),
+            Look::Primary => (BRASS, BRASS, INK),
+            Look::Quiet if disabled => (
+                MUTED.with_alpha(0.06),
+                LINE.with_alpha(0.06),
+                MUTED.with_alpha(0.5),
+            ),
+            Look::Quiet if pressed => (MUTED.with_alpha(0.05), LINE, PAPER),
+            Look::Quiet if hovered => (MUTED.with_alpha(0.22), LINE, PAPER),
+            Look::Quiet => (MUTED.with_alpha(0.12), LINE, PAPER),
+            Look::Menu if disabled => (INK.with_alpha(0.6), LINE, MUTED.with_alpha(0.55)),
+            Look::Option if lit => (MUTED.with_alpha(0.28), LINE, PAPER),
+            Look::Option if hovered => (MUTED.with_alpha(0.1), Color::NONE, PAPER),
+            Look::Option => (Color::NONE, Color::NONE, MUTED),
+            Look::Menu if lit => (INK, BRASS, BRASS),
+            Look::Menu if hovered => (INK.lighter(0.06), LINE.with_alpha(0.3), PAPER),
+            Look::Menu => (INK, LINE, PAPER),
+        };
+        background.set_if_neq(BackgroundColor(fill));
+        border.set_if_neq(BorderColor::all(edge));
+        for child in children {
+            if let Ok(mut caption) = captions.get_mut(*child) {
+                caption.set_if_neq(TextColor(content));
+            }
+            if let Ok((mut stroke, mut transform)) = chevrons.get_mut(*child) {
+                stroke.set_if_neq(BorderColor::all(content));
+                // Nudged, because the drawn corner is off to one side of the square.
+                let (degrees, nudge) = if lit { (225.0, 2.0) } else { (45.0, -2.0) };
+                transform.set_if_neq(UiTransform {
+                    rotation: Rot2::degrees(degrees),
+                    translation: Val2::px(0.0, nudge),
+                    ..default()
+                });
+            }
+        }
+    }
+}
+
+/// A box to type a whole number into.
+pub fn number_field(value: u32, max_digits: usize, width: f32) -> impl Bundle {
+    (
+        TextInput,
+        EditableText {
+            max_characters: Some(max_digits),
+            ..EditableText::new(value.to_string())
+        },
+        EditableTextFilter::new(|letter| letter.is_ascii_digit()),
+        SelectAllOnFocus,
+        TextFont::from_font_size(14.0),
+        TextColor(PAPER),
+        TextCursorStyle {
+            color: BRASS,
+            selection_color: BRASS.with_alpha(0.35),
+            unfocused_selection_color: Color::NONE,
+            ..default()
+        },
+        TabIndex(0),
+        Hovered::default(),
+        Node {
+            width: px(width),
+            padding: UiRect::axes(px(9), px(5)),
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(6)),
+            ..default()
+        },
+        BackgroundColor(WELL),
+        BorderColor::all(LINE),
+    )
+}
+
+/// The number in a field, unless it is empty or too large.
+pub fn number_in(field: &EditableText) -> Option<u32> {
+    field.value().to_string().parse().ok()
+}
+
+fn color_fields(
+    focus: Res<InputFocus>,
+    mut fields: Query<(Entity, &Hovered, &mut BorderColor), With<TextInput>>,
+) {
+    for (field, hovered, mut border) in &mut fields {
+        let color = if focus.get() == Some(field) {
+            BRASS
+        } else if hovered.get() {
+            LINE.with_alpha(0.35)
+        } else {
+            LINE
+        };
+        border.set_if_neq(BorderColor::all(color));
+    }
+}
+
+/// The filled part of a slider's rail.
+#[derive(Component)]
+pub struct Fill;
+
+/// A slider at the start of its range. The slider, its `Fill` and its `SliderThumb` all get
+/// the `tag`, so that they can be found and moved when the value changes.
+pub fn slider(
+    range: SliderRange,
+    step: f32,
+    decimals: i32,
+    tag: impl Component + Copy,
+) -> impl Bundle {
+    let rail = Node {
+        flex_grow: 1.0,
+        height: px(4),
+        border_radius: BorderRadius::MAX,
+        ..default()
+    };
+    // Narrower than the slider, so that the thumb stays inside at both ends.
+    let travel = Node {
+        position_type: PositionType::Absolute,
+        left: px(0),
+        right: px(THUMB),
+        height: percent(100),
+        align_items: AlignItems::Center,
+        ..default()
+    };
+    let fill = Node {
+        height: px(4),
+        border_radius: BorderRadius::MAX,
+        ..default()
+    };
+    let thumb = Node {
+        position_type: PositionType::Absolute,
+        width: px(THUMB),
+        height: px(THUMB),
+        border_radius: BorderRadius::MAX,
+        ..default()
+    };
+    (
+        Slider {
+            track_click: TrackClick::Snap,
+            ..default()
+        },
+        SliderValue(range.start()),
+        range,
+        SliderStep(step),
+        SliderPrecision(decimals),
+        tag,
+        TabIndex(0),
+        focus_ring(),
+        Node {
+            flex_grow: 1.0,
+            height: px(18),
+            align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(px(4)),
+            ..default()
+        },
+        children![
+            (rail, BackgroundColor(MUTED.with_alpha(0.2))),
+            (
+                travel,
+                children![
+                    (Fill, tag, fill, BackgroundColor(BRASS)),
+                    (SliderThumb, tag, thumb, BackgroundColor(PAPER)),
+                ],
+            ),
+        ],
+    )
+}
+
+/// Rings only show while the keyboard is in use, so clicking doesn't leave them behind.
+fn outline_focus(
+    focus: Res<InputFocus>,
+    visible: Res<InputFocusVisible>,
+    mut widgets: Query<(Entity, &mut Outline), With<TabIndex>>,
+) {
+    for (widget, mut outline) in &mut widgets {
+        let color = if visible.0 && focus.get() == Some(widget) {
+            BRASS
+        } else {
+            Color::NONE
+        };
+        if outline.color != color {
+            outline.color = color;
+        }
+    }
+}
