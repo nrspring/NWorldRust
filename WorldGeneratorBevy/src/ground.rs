@@ -1,8 +1,9 @@
 //! Keeps the ground on the map in step with what the user wants.
 //!
-//! Mountains and hills come first, then what the user has painted over them, and then lakes and
-//! rivers. Each of these is made for the ones before it. So whenever something changes, that and
-//! everything after it is made again in the background, and all of it reaches the map at once.
+//! Mountains and hills come first, then what the user has painted over them, then lakes and
+//! rivers, and finally the climate with its forests. Each of these is made for the ones before
+//! it. So whenever something changes, that and everything after it is made again in the
+//! background, and all of it reaches the map at once.
 
 use std::{
     sync::Arc,
@@ -16,6 +17,7 @@ use bevy::{
 };
 
 use crate::{
+    climate::{Climate, Weathered},
     generation::{Continents, Work, grow_continents},
     history::{Change, History},
     landscape::{self, Progress},
@@ -25,7 +27,7 @@ use crate::{
     paint::{Painting, paint_strokes},
     rivers::{Laid, Rivers},
     water::update_depths,
-    waterways,
+    waterways, weather,
 };
 
 /// Work that takes longer than this is worth telling the user about.
@@ -41,6 +43,7 @@ impl Plugin for GroundPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Mountains>()
             .init_resource::<Rivers>()
+            .init_resource::<Climate>()
             .init_resource::<GroundWork>()
             .add_systems(
                 Update,
@@ -53,12 +56,13 @@ impl Plugin for GroundPlugin {
     }
 }
 
-/// What the ground on the map consists of. Any part can be missing, and flat land has none.
+/// What the ground on the map consists of. Any part can be missing, and flat grassland has none.
 #[derive(Clone, Default)]
 pub struct Ground {
     pub raised: Option<Raised>,
     pub molded: Option<Molded>,
     pub laid: Option<Laid>,
+    pub weathered: Option<Weathered>,
 }
 
 impl Ground {
@@ -73,6 +77,9 @@ impl Ground {
         }
         if let Some(laid) = &self.laid {
             laid.apply(&mut relief, size)?;
+        }
+        if let Some(weathered) = &self.weathered {
+            weathered.apply(&mut relief, size)?;
         }
         Some(relief)
     }
@@ -121,6 +128,7 @@ enum Stage {
     Mountains,
     Forms,
     Rivers,
+    Climate,
 }
 
 #[derive(Resource, Default)]
@@ -139,6 +147,7 @@ struct Job {
     started: Instant,
     raising: Arc<Progress>,
     laying: Arc<Progress>,
+    growing: Arc<Progress>,
     task: Task<Option<(Ground, Relief)>>,
 }
 
@@ -146,6 +155,7 @@ impl Job {
     fn cancel(&self) {
         self.raising.cancel();
         self.laying.cancel();
+        self.growing.cancel();
     }
 }
 
@@ -154,13 +164,20 @@ impl GroundWork {
     /// while.
     pub fn raising(&self) -> Option<f32> {
         let job = self.noticeable()?;
-        let is_first = job.from < Stage::Rivers && job.laying.share() == 0.0;
+        let is_first = job.from < Stage::Rivers && job.laying.share() + job.growing.share() == 0.0;
         is_first.then(|| job.raising.share())
     }
 
     /// The same for lakes and rivers.
     pub fn laying(&self) -> Option<f32> {
-        let share = self.noticeable()?.laying.share();
+        let job = self.noticeable()?;
+        let share = job.laying.share();
+        (share > 0.0 && job.growing.share() == 0.0).then_some(share)
+    }
+
+    /// The same for the climate and the forests.
+    pub fn growing(&self) -> Option<f32> {
+        let share = self.noticeable()?.growing.share();
         (share > 0.0).then_some(share)
     }
 
@@ -204,11 +221,16 @@ impl GroundWork {
     }
 
     /// The first part that isn't what the user wants.
-    fn outdated(&self, mountains: &Mountains, rivers: &Rivers, map: &WorldMap) -> Option<Stage> {
+    fn outdated(
+        &self,
+        (mountains, rivers, climate): (&Mountains, &Rivers, &Climate),
+        map: &WorldMap,
+    ) -> Option<Stage> {
         let Ground {
             raised,
             molded,
             laid,
+            weathered,
         } = &self.ground;
         let settings = &mountains.settings;
         let wanted = mountains.added.then_some(settings);
@@ -217,12 +239,15 @@ impl GroundWork {
             Some(laid) => rivers.are_wanted() && laid.fits(rivers),
             None => !rivers.are_wanted(),
         };
+        let wanted_climate = climate.added.then_some(&climate.settings);
         if raised.as_ref().map(|raised| &raised.settings) != wanted {
             Some(Stage::Mountains)
         } else if !self.is_molded(map) || style.is_some_and(|style| style != settings.into()) {
             Some(Stage::Forms)
         } else if !are_rivers_fine {
             Some(Stage::Rivers)
+        } else if weathered.as_ref().map(|it| &it.settings) != wanted_climate {
+            Some(Stage::Climate)
         } else {
             None
         }
@@ -231,7 +256,7 @@ impl GroundWork {
 
 /// Runs one job at a time, and only while the land isn't about to change.
 fn shape_ground(
-    (mountains, rivers): (Res<Mountains>, Res<Rivers>),
+    (mountains, rivers, climate): (Res<Mountains>, Res<Rivers>, Res<Climate>),
     (continents, continent_work): (Res<Continents>, Res<Work>),
     painting: Res<Painting>,
     mut work: ResMut<GroundWork>,
@@ -265,8 +290,9 @@ fn shape_ground(
     if !is_land_ready || work.running.is_some() || painting.is_busy() {
         return;
     }
-    if let Some(from) = work.outdated(&mountains, &rivers, &map) {
-        let plan = Plan::new(from, &work.ground, &mountains, &rivers, &map);
+    let wanted = (&*mountains, &*rivers, &*climate);
+    if let Some(from) = work.outdated(wanted, &map) {
+        let plan = Plan::new(from, &work.ground, wanted, &map);
         work.running = Some(Job {
             from,
             mountains: mountains.clone(),
@@ -274,6 +300,7 @@ fn shape_ground(
             started: Instant::now(),
             raising: plan.raising.clone(),
             laying: plan.laying.clone(),
+            growing: plan.growing.clone(),
             task: AsyncComputeTaskPool::get().spawn(async move { plan.carry_out() }),
         });
     }
@@ -286,6 +313,7 @@ struct Plan {
     ground: Ground,
     mountains: Mountains,
     rivers: Rivers,
+    climate: Climate,
     size: UVec2,
     land: Vec<bool>,
     /// Is empty if nothing is painted.
@@ -293,14 +321,14 @@ struct Plan {
     on_paint: Vec<bool>,
     raising: Arc<Progress>,
     laying: Arc<Progress>,
+    growing: Arc<Progress>,
 }
 
 impl Plan {
     fn new(
         from: Stage,
         ground: &Ground,
-        mountains: &Mountains,
-        rivers: &Rivers,
+        (mountains, rivers, climate): (&Mountains, &Rivers, &Climate),
         map: &WorldMap,
     ) -> Self {
         let pixels = 0..map.elevations().len();
@@ -310,6 +338,7 @@ impl Plan {
             ground: ground.clone(),
             mountains: mountains.clone(),
             rivers: rivers.clone(),
+            climate: climate.clone(),
             size: map.area().size(),
             land: pixels.map(|index| map.is_land(index)).collect(),
             forms: match map.is_painted(Layer::Form) {
@@ -319,6 +348,7 @@ impl Plan {
             on_paint: paint.map(|it| it.surface == Surface::Land).collect(),
             raising: default(),
             laying: default(),
+            growing: default(),
         }
     }
 
@@ -329,7 +359,8 @@ impl Plan {
         let mut ground = Ground {
             raised: self.ground.raised.filter(|_| is_kept(Stage::Mountains)),
             molded: self.ground.molded.filter(|_| is_kept(Stage::Forms)),
-            laid: None,
+            laid: self.ground.laid.filter(|_| is_kept(Stage::Rivers)),
+            weathered: None,
         };
         let mut relief = ground.relief(size).expect(SAME_MAP);
 
@@ -357,34 +388,46 @@ impl Plan {
             ground.molded = Some(molded);
         }
 
-        if self.rivers.are_wanted() {
+        // What comes now doesn't care whether hills and mountains are painted.
+        let generated = has_forms.then(|| relief.landforms.clone());
+        for (landform, form) in relief.landforms.iter_mut().zip(&self.forms) {
+            *landform = form.over(*landform);
+        }
+        if !is_kept(Stage::Rivers) && self.rivers.are_wanted() {
             // From now on, the user can see that this is about the rivers.
             self.laying.add(0.01);
             let before = relief.elevations.clone();
-            let generated = has_forms.then(|| relief.landforms.clone());
-            for (landform, form) in relief.landforms.iter_mut().zip(&self.forms) {
-                *landform = form.over(*landform);
-            }
             relief.on_paint = self.on_paint;
             let (settings, by_hand) = (self.rivers.settings(), &self.rivers.by_hand);
             let made =
                 waterways::generate(&settings, by_hand, size, &self.land, relief, &self.laying)?;
             relief = made.relief;
-            if let Some(landforms) = generated {
-                relief.landforms = landforms;
-            }
             let laid = Laid::new(&self.rivers, made.facts, &before, &relief, size.x);
             ground.laid = Some(laid);
+        }
+
+        if self.climate.added {
+            self.growing.add(0.01);
+            let settings = &self.climate.settings;
+            let outcome = weather::generate(settings, size, &self.land, &relief, &self.growing)?;
+            let weathered = Weathered::new(settings.clone(), &outcome);
+            // The map gets it the same way as when it is opened later.
+            weathered.apply(&mut relief, size).expect(SAME_MAP);
+            ground.weathered = Some(weathered);
+        }
+        if let Some(landforms) = generated {
+            relief.landforms = landforms;
         }
         Some((ground, relief))
     }
 }
 
-/// Changes the mountains or the rivers in a way that can be undone.
+/// Changes the mountains, the rivers or the climate in a way that can be undone.
 #[derive(SystemParam)]
 pub struct EditGround<'w> {
     mountains: ResMut<'w, Mountains>,
     rivers: ResMut<'w, Rivers>,
+    climate: ResMut<'w, Climate>,
     work: Res<'w, GroundWork>,
     map: Option<Res<'w, WorldMap>>,
     history: ResMut<'w, History>,
@@ -426,6 +469,19 @@ impl EditGround<'_> {
         *self.rivers = wanted;
     }
 
+    /// The same for the climate and the forests.
+    pub fn climate(&mut self, control: Option<Entity>, change: impl FnOnce(&mut Climate)) {
+        let mut wanted = self.climate.clone();
+        change(&mut wanted);
+        if wanted == *self.climate {
+            return;
+        }
+        if self.climate.added || wanted.added {
+            self.record(control, Settings::Climate(self.climate.clone()));
+        }
+        *self.climate = wanted;
+    }
+
     fn record(&mut self, control: Option<Entity>, settings: Settings) {
         if let Some(map) = &self.map {
             let held = self.buttons.pressed(MouseButton::Left);
@@ -439,7 +495,7 @@ impl EditGround<'_> {
     }
 }
 
-/// The mountains or the rivers as they were at some point.
+/// The mountains, the rivers or the climate as they were at some point.
 pub struct PastSettings {
     settings: Settings,
     ground: PastGround,
@@ -448,6 +504,7 @@ pub struct PastSettings {
 enum Settings {
     Mountains(Mountains),
     Rivers(Rivers),
+    Climate(Climate),
 }
 
 impl PastSettings {
@@ -460,6 +517,9 @@ impl PastSettings {
             }
             Settings::Rivers(past) => {
                 Settings::Rivers(std::mem::replace(&mut *world.resource_mut(), past))
+            }
+            Settings::Climate(past) => {
+                Settings::Climate(std::mem::replace(&mut *world.resource_mut(), past))
             }
         };
         self.ground.bring_back(world);

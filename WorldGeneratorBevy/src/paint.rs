@@ -13,6 +13,7 @@ use crate::{
     ground::{GroundWork, PastGround},
     history::{Change, History},
     map::{Depth, Form, Layer, MapChanged, MapOpened, Paint, Surface, Terrain, WorldMap},
+    picture::{self, color, color_of_coating},
     river_tools::{RiverTools, Tool},
     water::update_depths,
 };
@@ -227,8 +228,8 @@ pub struct Marked {
     /// How far it reaches from there, in map pixels.
     pub reach: f32,
     pub shape: Shape,
-    /// What it becomes, unless that is different everywhere.
-    pub terrain: Option<Terrain>,
+    /// The color of what it becomes, unless that is different everywhere.
+    pub color: Option<picture::Color>,
 }
 
 impl Marked {
@@ -250,12 +251,17 @@ impl Marked {
                 Form::Mountains => Some(Terrain::Mountains),
                 Form::Generated => None,
             },
+            Layer::Cover => None,
+        };
+        let color = match brush.layer {
+            Layer::Cover => color_of_coating(brush.coating),
+            _ => terrain.map(color),
         };
         Self {
             center: brush.snap(place),
             reach: brush.width as f32 / 2.0,
             shape: brush.shape,
-            terrain,
+            color,
         }
     }
 
@@ -271,7 +277,7 @@ impl Marked {
             center: place,
             reach,
             shape: Shape::Round,
-            terrain,
+            color: terrain.map(color),
         }
     }
 }

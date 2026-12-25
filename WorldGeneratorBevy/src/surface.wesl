@@ -7,43 +7,12 @@
 import bevy_pbr::render::mesh_functions::get_world_from_local;
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::air::{Air, through_air, mirror};
-import package::noise::{detail, visible, waves};
-
-struct Look {
-    air: Air,
-    sun: vec3<f32>,
-    /// How much light there is where the sun doesn't shine.
-    shade: f32,
-    /// The size of the map in map pixels.
-    size: vec2<f32>,
-    /// How high one step in a ground code is.
-    step_height: f32,
-    snow_line: f32,
-    /// Where the brush is, and how far it reaches. That is 0 while there is none.
-    brush_center: vec2<f32>,
-    brush_reach: f32,
-    /// 1 for a square brush, and 0 for a round one.
-    brush_square: f32,
-    /// What the brush paints, and how much of that color shows under it.
-    brush_color: vec4<f32>,
-    deep: vec3<f32>,
-    shallow: vec3<f32>,
-    lowland: vec3<f32>,
-    hills: vec3<f32>,
-    mountains: vec3<f32>,
-    snow: vec3<f32>,
-    /// How far from the shore lakes and rivers are deep, and what they look like.
-    deep_from: f32,
-    fresh: vec3<f32>,
-    deep_fresh: vec3<f32>,
-}
-
-@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> look: Look;
-@group(constants::MATERIAL_BIND_GROUP) @binding(1) var colors: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(2) var colors_sampler: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(3) var ground: texture_2d<u32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(4) var shores: texture_2d<f32>;
+import package::air::{through_air, mirror};
+import package::land::{
+    look, colors, colors_sampler, HEIGHT_BITS, code_at, height_at, slope_at, inside_fresh, cover_near,
+    weather_in, forest_color, light_on,
+};
+import package::noise::{noise, detail, visible, waves};
 
 /// How many squares a tile has from one side to the other. `surface.rs` has the same number.
 const SQUARES: f32 = 32.0;
@@ -56,42 +25,6 @@ const CHANGING: f32 = 0.75;
 
 /// How far the walls at the edges of the map go down below the sea.
 const WALL: f32 = 0.2;
-
-/// How many bits of a ground code are for the height. `picture.rs` has the same number.
-const HEIGHT_BITS: u32 = 14u;
-
-/// The number in the picture of the shores that stands for the shore itself, and how much higher
-/// it is for every map pixel further into the water. `map.rs` has the same numbers.
-const SHORE: f32 = 128.0;
-const FRESH_PER_PIXEL: f32 = 16.0;
-
-fn code_at(pixel: vec2<i32>) -> u32 {
-    return textureLoad(ground, clamp(pixel, vec2(0), vec2<i32>(look.size) - 1), 0).r;
-}
-
-fn height_in(code: u32) -> f32 {
-    let height = f32(code & ((1u << HEIGHT_BITS) - 1u)) * look.step_height;
-    // Without a terrain, the number is a kind of water.
-    return select(0.0, height, code >= (1u << HEIGHT_BITS));
-}
-
-/// The height at a map position. It rises evenly from the middle of one pixel to the next.
-fn height_at(position: vec2<f32>) -> f32 {
-    let place = position - 0.5;
-    let pixel = vec2<i32>(floor(place));
-    let share = fract(place);
-    let north = mix(
-        height_in(code_at(pixel)),
-        height_in(code_at(pixel + vec2(1, 0))),
-        share.x,
-    );
-    let south = mix(
-        height_in(code_at(pixel + vec2(0, 1))),
-        height_in(code_at(pixel + vec2(1, 1))),
-        share.x,
-    );
-    return mix(north, south, share.y);
-}
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -127,27 +60,6 @@ fn vertex(
     return out;
 }
 
-/// How steeply the ground rises to the east and to the south. This changes smoothly, which
-/// the triangles of the mesh don't.
-fn slope_at(position: vec2<f32>) -> vec2<f32> {
-    let pixel = vec2<i32>(floor(position));
-    let share = fract(position) - 0.5;
-    let weights = array<vec2<f32>, 3>(
-        0.5 * (0.5 - share) * (0.5 - share),
-        0.75 - share * share,
-        0.5 * (0.5 + share) * (0.5 + share),
-    );
-    let changes = array<vec2<f32>, 3>(share - 0.5, -2.0 * share, share + 0.5);
-    var slope = vec2(0.0);
-    for (var y = 0; y < 3; y++) {
-        for (var x = 0; x < 3; x++) {
-            let height = height_in(code_at(pixel + vec2(x, y) - 1));
-            slope += height * vec2(changes[x].x * weights[y].y, weights[x].x * changes[y].y);
-        }
-    }
-    return slope;
-}
-
 /// What the ground is made of around a map position, as shares.
 struct Cover {
     land: f32,
@@ -176,23 +88,24 @@ fn cover_at(position: vec2<f32>) -> Cover {
     return cover;
 }
 
-/// How far a map position is inside of a lake or river, in map pixels. On land, that is below 0.
-fn inside_fresh(position: vec2<f32>) -> f32 {
-    let value = textureSampleLevel(shores, colors_sampler, position / look.size, 0.0).r;
-    return (value * 255.0 - SHORE) / FRESH_PER_PIXEL;
-}
-
 // The same as `BARE` in `picture.rs`.
 const BARE_FROM: f32 = 1.2;
 const BARE_TO: f32 = 2.0;
 
-fn light_on(up: vec3<f32>) -> f32 {
-    return (look.shade + max(dot(up, look.sun), 0.0)) / (look.shade + look.sun.y);
-}
+// From which distance on there are fewer and fewer trees, and where there are none left.
+// `trees.wesl` has the same numbers.
+const FADE_FROM: f32 = 300.0;
+const FADE_TO: f32 = 440.0;
+
+/// How far the shadows of trees reach.
+const SHADOWS: f32 = 0.7;
+
+/// How much of the ground forests hide from afar, as in `picture.rs`.
+const CANOPY: f32 = 0.94;
 
 /// The color of the ground from close up, and how much of it is water. `footprint` is how many
-/// map pixels there are in a pixel of the window.
-fn close_up(position: vec2<f32>, height: f32, footprint: f32) -> vec4<f32> {
+/// map pixels there are in a pixel of the window, and `distance` how far the eye is away.
+fn close_up(position: vec2<f32>, height: f32, footprint: f32, distance: f32) -> vec4<f32> {
     // Coasts and other borders would follow the square pixels of the map without this.
     let bend = detail(position, 0.9, footprint).x * 0.3 * vec2(1.0, -1.0)
         + detail(position.yx + 91.7, 0.7, footprint).x * 0.3;
@@ -207,42 +120,79 @@ fn close_up(position: vec2<f32>, height: f32, footprint: f32) -> vec4<f32> {
     let hills = smoothstep(0.3, 0.7, (cover.hills + cover.mountains) / land + patches * 0.25);
     let mountains = smoothstep(0.35, 0.65, cover.mountains / land + rough.x * 0.3);
 
+    // What the weather is like changes slowly, but not in straight lines.
+    let weather = weather_in(cover_near(position + 2.0 * bend, 1.5), 45.0 * patches + 30.0 * rough.x + 25.0 * fine.x);
+    let woods = smoothstep(0.35, 0.65, cover_near(position + bend, 0.0).b);
+
     // Lush and dry grass, in patches of all sizes. Close to a river, it is lush.
     let damp = smoothstep(-6.0, -0.5, inside);
     let dry = 0.9 * patches + 0.5 * rough.x + 0.35 * fine.x - 0.35 * damp;
-    let grass = look.lowland * (1.0 + vec3(0.42, 0.2, 0.08) * dry);
-    var color = grass;
-    let scrub = look.hills * (1.0 + 0.2 * patches + 0.25 * rough.x + 0.25 * fine.x);
+    let grass = mix(look.lowland, look.steppe, weather.steppe);
+    var color = grass * (1.0 + vec3(0.42, 0.2, 0.08) * dry);
+    let sand = look.desert * (1.0 + 0.1 * patches + 0.06 * rough.x + 0.05 * fine.x);
+    color = mix(color, sand, weather.desert);
+    let moss = look.tundra * (1.0 + 0.25 * patches + 0.3 * rough.x + 0.3 * fine.x);
+    color = mix(color, moss, weather.tundra);
+    var scrub = mix(look.hills, look.steppe, 0.5 * weather.steppe);
+    scrub = mix(scrub, look.desert_hills, weather.desert);
+    scrub = mix(scrub, look.tundra, 0.6 * weather.tundra);
+    scrub *= 1.0 + 0.2 * patches + 0.25 * rough.x + 0.25 * fine.x;
     color = mix(color, scrub, hills);
     // Strips of sand along the water, as far as there is flat land.
     let beach = (1.0 - smoothstep(0.55, 0.85, cover.land)) * (1.0 - hills);
     let bank = 0.6 * smoothstep(-0.5, -0.05, inside) * (1.0 - hills);
     color = mix(color, look.hills * vec3(1.45, 1.4, 1.35), 0.7 * max(beach, bank));
-    let rock = look.mountains * (1.0 + 0.35 * rough.x + 0.12 * patches + 0.3 * fine.x);
+    // The rock in deserts has layers.
+    let layers = sin(height * 2.6 + 3.0 * rough.x + 5.0 * patches) * visible(0.8, footprint);
+    var rock = mix(look.mountains, look.desert_rock * (1.0 + 0.1 * layers), weather.desert);
+    rock *= 1.0 + 0.35 * rough.x + 0.12 * patches + 0.3 * fine.x;
     color = mix(color, rock, mountains);
 
     let bumps = rough.yz * mix(mix(0.03, 0.09, hills), 0.25, mountains)
         + fine.yz * mix(mix(0.008, 0.012, hills), 0.03, mountains);
-    let slope = slope_at(position) + bumps;
+    // The wind piles sand up into dunes.
+    let dune = noise(position * vec2(0.5, 0.15) + 1.5 * patches);
+    let dunes = weather.desert * (1.0 - hills) * visible(0.5, footprint);
+    // Far away there are only the tops of the trees, without the trees themselves.
+    let fading = smoothstep(FADE_FROM, FADE_TO, distance);
+    let tops = detail(position + 5.9, 1.7, footprint);
+    let slope = slope_at(position) + bumps * (1.0 - 0.6 * max(weather.snow, dunes))
+        + dune.yz * vec2(0.5, 0.15) * 0.5 * dunes
+        + tops.yz * 0.22 * woods;
     // There is no hold for snow where it is too steep.
     let bare = smoothstep(BARE_FROM, BARE_TO, length(slope));
-    let snow = smoothstep(0.9, 1.1, height / look.snow_line + 0.12 * rough.x) * (1.0 - bare);
-    color = mix(color, look.snow, snow * mountains);
+    // In cold regions, the snow line is further down, and in deserts further up.
+    let line = height / look.snow_line + 1.1 * weather.tundra - 0.35 * weather.desert;
+    let peaks = smoothstep(0.9, 1.1, line + 0.12 * rough.x) * mountains;
+    let snow = max(peaks, smoothstep(0.2, 0.8, weather.snow)) * (1.0 - bare);
+    color = mix(color, mix(look.snow, look.snowy_hills, hills * (1.0 - mountains)), snow);
+    // Under the trees, it is dark.
+    let groups = noise(position * 0.55).x * visible(0.55, footprint);
+    let canopy = 1.0 + 0.5 * tops.x + 0.35 * rough.x + 0.25 * groups;
+    let trees = forest_color(weather) * mix(0.6 + 0.3 * rough.x, canopy, fading);
+    color = mix(color, trees, woods * mix(0.85 - 0.45 * weather.snow, CANOPY - 0.2 * weather.snow, fading));
+    let shaded = cover_near(position + SHADOWS * normalize(look.sun.xz), 0.0).b * (1.0 - woods);
+    color *= 1.0 - 0.4 * shaded * (1.0 - fading);
     color *= light_on(normalize(vec3(-slope.x, 1.0, -slope.y)));
 
     // Shallow water gets deeper toward the open sea.
     let shallow = smoothstep(0.15, 0.85, cover.shallow / max(1.0 - cover.land, 1e-3));
     let swell = detail(position + vec2(globals.time * 0.12, globals.time * 0.07), 0.35, footprint);
     var water = mix(look.deep, look.shallow, shallow) * (1.0 + 0.1 * swell.x);
-    let foam = smoothstep(0.32, 0.5, cover.land + 0.1 * swell.x) * visible(1.0, footprint);
+    let mouth = smoothstep(-1.5, 0.0, inside);
+    let foam = smoothstep(0.32, 0.5, cover.land + 0.1 * swell.x) * visible(1.0, footprint)
+        * (1.0 - mouth);
     water = mix(water, vec3(0.75, 0.85, 0.88), 0.35 * foam);
 
     var fresh = mix(look.fresh, look.deep_fresh, clamp(inside / look.deep_from, 0.0, 1.0));
     fresh *= 1.0 + 0.1 * swell.x;
+    // It is frozen where there is always snow.
+    let ice = 0.85 * smoothstep(0.35, 0.65, weather.snow + 0.2 * rough.x);
+    fresh = mix(fresh, look.snowy_hills * vec3(0.72, 0.83, 0.92) * (1.0 + 0.2 * patches), ice);
     let shore = clamp(footprint * 0.6, 0.02, 0.5);
     let fresh_share = smoothstep(-shore, shore, inside);
     let land_share = smoothstep(0.5 - edge, 0.5 + edge, cover.land);
-    let dry_share = land_share * (1.0 - fresh_share);
+    let dry_share = land_share * (1.0 - fresh_share * (1.0 - ice));
     return vec4(mix(water, mix(color, fresh, fresh_share), land_share), 1.0 - dry_share);
 }
 
@@ -277,7 +227,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var ground_color = vec4(from_afar, select(lake, 1.0, is_sea));
     let closeness = 1.0 - smoothstep(0.8, 1.6, footprint);
     if closeness > 0.0 {
-        ground_color = mix(ground_color, close_up(position, in.world.y, footprint), closeness);
+        let near = close_up(position, in.world.y, footprint, length(way));
+        ground_color = mix(ground_color, near, closeness);
     }
     var color = ground_color.rgb;
     if ground_color.a > 0.0 {

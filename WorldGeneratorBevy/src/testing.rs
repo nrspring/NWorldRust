@@ -21,6 +21,7 @@ use bevy::{
 
 use crate::{
     camera::Viewpoint,
+    climate::Climate,
     closing::ClosingPlugin,
     controls::ControlsPlugin,
     files::{FilesPlugin, SaveTo},
@@ -122,6 +123,14 @@ pub fn edit_rivers(app: &mut App, slider: Option<Entity>, change: impl FnOnce(&m
     settle(app);
 }
 
+/// The same for the climate and the forests.
+pub fn edit_climate(app: &mut App, slider: Option<Entity>, change: fn(&mut Climate)) {
+    app.world_mut()
+        .run_system_once(move |mut edit: EditGround| edit.climate(slider, change))
+        .unwrap();
+    settle(app);
+}
+
 /// Undoes or redoes a change, and waits for whatever is still missing then.
 pub fn step(app: &mut App, direction: Direction) {
     go(app.world_mut(), direction);
@@ -171,6 +180,16 @@ pub fn paint(app: &mut App, pixels: Range<usize>, surface: Surface) {
 pub fn paint_form(app: &mut App, pixels: impl IntoIterator<Item = usize>, form: Form) {
     let change = |before| Paint { form, ..before };
     paint_layer(app, Layer::Form, pixels, change);
+    settle(app);
+}
+
+/// The same for what covers the land.
+pub fn paint_cover(
+    app: &mut App,
+    pixels: impl IntoIterator<Item = usize>,
+    change: fn(Paint) -> Paint,
+) {
+    paint_layer(app, Layer::Cover, pixels, change);
     settle(app);
 }
 

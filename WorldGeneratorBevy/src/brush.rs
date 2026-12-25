@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use crate::{
-    map::{Depth, Form, Landform, Layer, Paint, Surface, WorldMap},
+    map::{Depth, Form, Landform, Layer, Paint, Region, Surface, WorldMap},
     noise::Noise,
 };
 
@@ -22,16 +22,29 @@ pub enum Shape {
     Square,
 }
 
+/// What the brush covers land with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coating {
+    Region(Region),
+    Forest,
+    /// A clearing in a forest.
+    Open,
+    /// Not painted. It is what was generated there.
+    Generated,
+}
+
 #[derive(Resource)]
 pub struct Brush {
     /// Whether the left mouse button paints on the map. Otherwise it moves the map.
     pub active: bool,
-    /// What the brush paints: land and water, how deep the water is, or what the land is like.
+    /// What the brush paints: land and water, how deep the water is, what the land is like, or
+    /// what covers it.
     pub layer: Layer,
     /// What it paints in each of these cases.
     pub surface: Surface,
     pub depth: Depth,
     pub form: Form,
+    pub coating: Coating,
     pub shape: Shape,
     /// In map pixels.
     pub width: u32,
@@ -47,6 +60,7 @@ impl Default for Brush {
             surface: Surface::Land,
             depth: Depth::Shallow,
             form: Form::Mountains,
+            coating: Coating::Forest,
             shape: Shape::Round,
             width: 40,
             raggedness: 0.5,
@@ -70,6 +84,27 @@ impl Brush {
                 form: self.form,
                 ..paint
             },
+            Layer::Cover => match self.coating {
+                // A new desert is empty, but the user can still paint forests on it.
+                Coating::Region(Region::Desert) => Paint {
+                    region: Some(Region::Desert),
+                    woods: paint.woods.filter(|is_there| !is_there),
+                    ..paint
+                },
+                Coating::Region(region) => Paint {
+                    region: Some(region),
+                    ..paint
+                },
+                Coating::Forest => Paint {
+                    woods: Some(true),
+                    ..paint
+                },
+                Coating::Open => Paint {
+                    woods: Some(false),
+                    ..paint
+                },
+                Coating::Generated => paint.without(Layer::Cover),
+            },
         }
     }
 
@@ -83,7 +118,7 @@ impl Brush {
             Layer::Form if self.form == Form::Pass => {
                 map.is_land(index) && map.landform(index) == Landform::Mountains
             }
-            Layer::Form => map.is_land(index),
+            Layer::Form | Layer::Cover => map.is_land(index),
         }
     }
 
@@ -206,6 +241,36 @@ mod tests {
             width,
             raggedness,
             ..default()
+        }
+    }
+
+    #[test]
+    fn a_new_desert_is_empty() {
+        let mut brush = Brush {
+            layer: Layer::Cover,
+            ..default()
+        };
+        let wooded = brush.over(Paint::default());
+        assert_eq!((wooded.region, wooded.woods), (None, Some(true)));
+        brush.coating = Coating::Region(Region::Snow);
+        let snowy = brush.over(wooded);
+        assert_eq!(
+            (snowy.region, snowy.woods),
+            (brush_region(&brush), Some(true))
+        );
+        brush.coating = Coating::Region(Region::Desert);
+        let desert = brush.over(snowy);
+        assert_eq!((desert.region, desert.woods), (brush_region(&brush), None));
+        brush.coating = Coating::Open;
+        assert_eq!(brush.over(desert).woods, Some(false));
+        brush.coating = Coating::Generated;
+        assert_eq!(brush.over(desert), Paint::default());
+    }
+
+    fn brush_region(brush: &Brush) -> Option<Region> {
+        match brush.coating {
+            Coating::Region(region) => Some(region),
+            _ => None,
         }
     }
 

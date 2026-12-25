@@ -1,6 +1,7 @@
 mod brush;
 mod by_hand;
 mod camera;
+mod climate;
 mod closing;
 mod continents;
 mod controls;
@@ -41,9 +42,12 @@ mod sky;
 mod surface;
 #[cfg(test)]
 mod testing;
+mod trees;
 mod water;
 mod waterways;
+mod weather;
 mod widgets;
+mod woods;
 
 use bevy::prelude::*;
 use camera::CameraPlugin;
@@ -62,6 +66,7 @@ use picture::PicturePlugin;
 use river_tools::RiverToolsPlugin;
 use sky::SkyPlugin;
 use surface::SurfacePlugin;
+use trees::TreesPlugin;
 use water::WaterPlugin;
 use widgets::WidgetsPlugin;
 
@@ -85,7 +90,7 @@ fn main() {
         }))
         .add_plugins((
             MapPlugin,
-            (PicturePlugin, SurfacePlugin, SkyPlugin),
+            (PicturePlugin, SurfacePlugin, TreesPlugin, SkyPlugin),
             CameraPlugin,
             ControlsPlugin,
             MinimapPlugin,

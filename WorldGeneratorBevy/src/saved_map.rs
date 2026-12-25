@@ -9,9 +9,10 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    climate::{Climate, Weathered},
     generation::{Continents, Grown},
     ground::{Ground, PastGround},
-    map::{Depth, Form, MAP_SIDE, Paint, Relief, Surface, WorldMap},
+    map::{Depth, Form, MAP_SIDE, Paint, Region, Relief, Surface, WorldMap},
     mountains::{Molded, Mountains, Raised},
     rivers::{Laid, Rivers},
     runs,
@@ -23,8 +24,9 @@ pub const EXTENSION: &str = "worldmap";
 
 /// Goes up when older versions of this program would misunderstand the file. Since 2, water can
 /// be shallow, since 3, that can vary from place to place, since 4, there are mountains, since 5,
-/// there are lakes and rivers, and since 6, all of these can also be made by hand.
-const FORMAT: u32 = 6;
+/// there are lakes and rivers, since 6, all of these can also be made by hand, and since 7, there
+/// are regions and forests.
+const FORMAT: u32 = 7;
 
 /// A map as it is in a file. It takes up little space, so maps are also kept this way when
 /// they aren't on the screen.
@@ -63,6 +65,20 @@ pub struct PackedMap {
     painted_passes: Vec<u32>,
     #[serde(default)]
     molded: Option<Molded>,
+    #[serde(default)]
+    climate: Climate,
+    #[serde(default)]
+    weathered: Option<Weathered>,
+    #[serde(default)]
+    painted_grassland: Vec<u32>,
+    #[serde(default)]
+    painted_deserts: Vec<u32>,
+    #[serde(default)]
+    painted_snow: Vec<u32>,
+    #[serde(default)]
+    painted_forests: Vec<u32>,
+    #[serde(default)]
+    painted_clearings: Vec<u32>,
     /// Whether the ground doesn't have everything yet that is painted.
     #[serde(default)]
     is_unfinished: bool,
@@ -85,6 +101,7 @@ pub struct SavedMap {
     pub water: Water,
     pub mountains: Mountains,
     pub rivers: Rivers,
+    pub climate: Climate,
     pub ground: PastGround,
     /// The same in full.
     pub relief: Relief,
@@ -96,12 +113,13 @@ impl PackedMap {
         continents: &Continents,
         grown: Option<&Grown>,
         water: &Water,
-        mountains: &Mountains,
-        rivers: &Rivers,
+        (mountains, rivers, climate): (&Mountains, &Rivers, &Climate),
         ground: PastGround,
     ) -> Self {
         let paint = || map.paint().iter();
         let painted_as = |form| runs::pack(paint().map(|paint| paint.form == form));
+        let covered_as = |region| runs::pack(paint().map(|paint| paint.region == Some(region)));
+        let wooded_as = |is_there| runs::pack(paint().map(|paint| paint.woods == Some(is_there)));
         let PastGround { ground, is_molded } = ground;
         Self {
             format: FORMAT,
@@ -124,6 +142,13 @@ impl PackedMap {
             painted_mountains: painted_as(Form::Mountains),
             painted_passes: painted_as(Form::Pass),
             molded: ground.molded,
+            climate: climate.clone(),
+            weathered: ground.weathered,
+            painted_grassland: covered_as(Region::Grassland),
+            painted_deserts: covered_as(Region::Desert),
+            painted_snow: covered_as(Region::Snow),
+            painted_forests: wooded_as(true),
+            painted_clearings: wooded_as(false),
             is_unfinished: !is_molded,
         }
     }
@@ -170,23 +195,46 @@ impl PackedMap {
             surface,
             depth,
             form,
+            ..default()
         });
+        let mut paint: Vec<Paint> = paint.collect();
+        for (lengths, region) in [
+            (&self.painted_grassland, Region::Grassland),
+            (&self.painted_deserts, Region::Desert),
+            (&self.painted_snow, Region::Snow),
+        ] {
+            let targets = paint.iter_mut().zip(layer(lengths)?);
+            for (target, _) in targets.filter(|(_, is_painted)| *is_painted) {
+                target.region = Some(region);
+            }
+        }
+        for (lengths, is_there) in [
+            (&self.painted_forests, true),
+            (&self.painted_clearings, false),
+        ] {
+            let targets = paint.iter_mut().zip(layer(lengths)?);
+            for (target, _) in targets.filter(|(_, is_painted)| *is_painted) {
+                target.woods = Some(is_there);
+            }
+        }
         let ground = Ground {
             raised: self.raised,
             molded: self.molded,
             laid: self.laid,
+            weathered: self.weathered,
         };
         let size = UVec2::new(self.width, self.height);
         Some(SavedMap {
             size,
             generated: runs::unpack(&self.generated_land, pixels)?,
-            paint: paint.collect(),
+            paint,
             continents: self.continents,
             grown: self.grown,
             water: self.water,
             mountains: self.mountains,
             relief: ground.relief(size)?,
             rivers: self.rivers,
+            climate: self.climate,
             ground: PastGround {
                 ground,
                 is_molded: !self.is_unfinished,
@@ -230,7 +278,7 @@ const DAMAGED: &str = "The file is damaged.";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{map::Landform, numbers};
+    use crate::{map::Landform, numbers, weather};
 
     fn json(change: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
         let mut file = serde_json::json!({
@@ -337,6 +385,43 @@ mod tests {
     }
 
     #[test]
+    fn older_maps_have_no_climate() {
+        let map = parse(&json(|file| file["format"] = 6.into())).ok().unwrap();
+        assert!(!map.climate.added && map.ground.ground.weathered.is_none());
+        assert!(map.relief.cover.woods.iter().all(|is_wooded| !is_wooded));
+        let is_unpainted = |paint: &Paint| paint.region.is_none() && paint.woods.is_none();
+        assert!(map.paint.iter().all(is_unpainted));
+    }
+
+    #[test]
+    fn a_climate_has_to_fit_the_map() {
+        let grid = weather::grid(UVec2::new(64, 100));
+        let with_climate = |dryness: i16, woods: &[u32]| {
+            json(|file| {
+                let weather = |byte| numbers::pack(&vec![byte; grid.len()], grid.width);
+                file["format"] = 7.into();
+                file["climate"] = serde_json::json!({ "settings": {}, "added": true });
+                file["weathered"] = serde_json::json!({
+                    "settings": { "seed": 5 },
+                    "cover": {
+                        "dryness": weather(dryness),
+                        "coldness": weather(0),
+                        "woods": woods,
+                    },
+                });
+            })
+        };
+        let map = parse(&with_climate(200, &[6300, 100])).ok().unwrap();
+        assert!(map.climate.added);
+        assert_eq!(map.relief.cover.dryness, [200; 6400]);
+        let woods = &map.relief.cover.woods;
+        assert_eq!((woods[6299], woods[6300]), (false, true));
+        assert_eq!(problem(&with_climate(256, &[6400])), DAMAGED);
+        assert_eq!(problem(&with_climate(-1, &[6400])), DAMAGED);
+        assert_eq!(problem(&with_climate(200, &[6399])), DAMAGED);
+    }
+
+    #[test]
     fn files_that_make_no_sense_are_rejected() {
         assert!(problem(b"").contains("not a saved map"));
         assert!(problem(b"{\"name\": \"something else\"}").contains("not a saved map"));
@@ -344,13 +429,15 @@ mod tests {
         let cut_off = json(|_| {});
         assert!(problem(&cut_off[..cut_off.len() - 20]).contains("damaged"));
 
-        let damaged: [fn(&mut serde_json::Value); 6] = [
+        let damaged: [fn(&mut serde_json::Value); 8] = [
             |file| file["width"] = 0.into(),
             |file| file["height"] = 4_000_000_000_u32.into(),
             |file| file["generated_land"] = vec![6399].into(),
             |file| file["painted_land"] = vec![4_000_000_000_u32; 9].into(),
             |file| file["painted_deep"] = vec![12].into(),
             |file| file["painted_passes"] = vec![6401].into(),
+            |file| file["painted_snow"] = vec![1].into(),
+            |file| file["painted_forests"] = vec![6401].into(),
         ];
         for damage in damaged {
             assert_eq!(problem(&json(damage)), DAMAGED);

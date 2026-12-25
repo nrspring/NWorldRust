@@ -29,6 +29,15 @@ pub const SHORE: u8 = 128;
 /// How much higher that number is for every pixel further into the water.
 pub const FRESH_PER_PIXEL: f32 = 16.0;
 
+/// How dry a desert is at least, and how cold it is where there is always snow, as in `Cover`.
+pub const EXTREME: u8 = 128;
+
+/// How dry a painted desert is, and how cold painted snow. That is well beyond the borders.
+const PAINTED_WEATHER: u8 = 200;
+
+/// How dry and how cold painted grassland can be.
+const MILD: u8 = 40;
+
 /// The lengths that a side of the map can have, in pixels.
 pub const MAP_SIDE: std::ops::RangeInclusive<u32> = 64..=4096;
 
@@ -89,7 +98,59 @@ impl Form {
     }
 }
 
-/// The shape of the ground, pixel by pixel.
+/// What the weather makes of land.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    Grassland,
+    Desert,
+    /// Snow lies here all year.
+    Snow,
+}
+
+/// What the weather is like and where forests grow, pixel by pixel. It says so for the sea as
+/// well, because there could be painted land.
+#[derive(Clone, Default)]
+pub struct Cover {
+    /// How dry it is. Lush grassland has 0, and there is a desert from `EXTREME` on.
+    pub dryness: Vec<u8>,
+    /// How cold it is, in the same way. There is always snow from `EXTREME` on.
+    pub coldness: Vec<u8>,
+    pub woods: Vec<bool>,
+}
+
+impl Cover {
+    /// Lush grassland without any forests.
+    pub fn mild(pixels: usize) -> Self {
+        Self {
+            dryness: vec![0; pixels],
+            coldness: vec![0; pixels],
+            woods: vec![false; pixels],
+        }
+    }
+}
+
+/// What covers the land on a single pixel, with everything that is painted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Covering {
+    /// As in `Cover`.
+    pub dryness: u8,
+    pub coldness: u8,
+    pub is_wooded: bool,
+}
+
+impl Covering {
+    pub fn region(self) -> Region {
+        if self.coldness >= EXTREME {
+            Region::Snow
+        } else if self.dryness >= EXTREME {
+            Region::Desert
+        } else {
+            Region::Grassland
+        }
+    }
+}
+
+/// What the ground is like and what grows on it, pixel by pixel.
 #[derive(Default)]
 pub struct Relief {
     /// How high land is. Where this is 0, land is as low as it can be. On lakes and rivers, it
@@ -104,6 +165,7 @@ pub struct Relief {
     /// Where the user had already painted land when the lakes and rivers were made. Land that is
     /// painted after that covers them.
     pub on_paint: Vec<bool>,
+    pub cover: Cover,
 }
 
 impl Relief {
@@ -113,17 +175,22 @@ impl Relief {
             landforms: vec![Landform::Lowland; pixels],
             fresh: vec![DRY; pixels],
             on_paint: vec![false; pixels],
+            cover: Cover::mild(pixels),
         }
     }
 }
 
 /// What the user has painted on a pixel. All parts are there at the same time, but the depth only
-/// shows where there is water, and the form where there is land.
+/// shows where there is water, and what comes after it where there is land.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Paint {
     pub surface: Surface,
     pub depth: Depth,
     pub form: Form,
+    /// What the weather makes of the land there, if that is painted.
+    pub region: Option<Region>,
+    /// Whether there is a forest, if that is painted.
+    pub woods: Option<bool>,
 }
 
 /// Whether a pixel is land or water.
@@ -152,10 +219,12 @@ pub enum Layer {
     Surface,
     Depth,
     Form,
+    /// The region and the woods.
+    Cover,
 }
 
 impl Layer {
-    const ALL: [Self; 3] = [Self::Surface, Self::Depth, Self::Form];
+    pub const ALL: [Self; 4] = [Self::Surface, Self::Depth, Self::Form, Self::Cover];
 }
 
 impl Paint {
@@ -164,6 +233,7 @@ impl Paint {
             Layer::Surface => self.surface != Surface::Generated,
             Layer::Depth => self.depth != Depth::ByDistance,
             Layer::Form => self.form != Form::Generated,
+            Layer::Cover => self.region.is_some() || self.woods.is_some(),
         }
     }
 
@@ -179,6 +249,11 @@ impl Paint {
             },
             Layer::Form => Self {
                 form: Form::Generated,
+                ..self
+            },
+            Layer::Cover => Self {
+                region: None,
+                woods: None,
                 ..self
             },
         }
@@ -348,6 +423,48 @@ impl WorldMap {
         self.paint[index].form.over(self.relief.landforms[index])
     }
 
+    /// What covers the land on a pixel, or would cover it if there were any. Forests only count
+    /// where they can be, which isn't in the water.
+    pub fn cover_at(&self, index: usize) -> Covering {
+        let Cover {
+            dryness,
+            coldness,
+            woods,
+        } = &self.relief.cover;
+        let paint = self.paint[index];
+        let (dryness, coldness) = (dryness[index], coldness[index]);
+        let (dryness, coldness) = match paint.region {
+            None => (dryness, coldness),
+            Some(Region::Grassland) => (dryness.min(MILD), coldness.min(MILD)),
+            Some(Region::Desert) => (dryness.max(PAINTED_WEATHER), 0),
+            Some(Region::Snow) => (0, coldness.max(PAINTED_WEATHER)),
+        };
+        // Forests don't turn into deserts, unless that is what the user wants.
+        let grows = woods[index] && paint.region != Some(Region::Desert);
+        Covering {
+            dryness,
+            coldness,
+            is_wooded: paint.woods.unwrap_or(grows)
+                && self.is_land(index)
+                && self.fresh_at(index) < SHORE,
+        }
+    }
+
+    /// Whether there is anything but mild grassland on the land in an area.
+    pub fn has_cover(&self, area: URect) -> bool {
+        (area.min.y..area.max.y).any(|y| {
+            let pixels = self.index(area.min.x, y)..self.index(area.max.x, y);
+            let cover = &self.relief.cover;
+            cover.dryness[pixels.clone()].iter().any(|&it| it > 0)
+                || cover.coldness[pixels.clone()].iter().any(|&it| it > 0)
+                || cover.woods[pixels.clone()].contains(&true)
+                || self.is_painted(Layer::Cover)
+                    && self.paint[pixels]
+                        .iter()
+                        .any(|paint| paint.has(Layer::Cover))
+        })
+    }
+
     /// Whether there is land on a pixel, generated or painted. Lakes and rivers are on land.
     pub fn is_land(&self, index: usize) -> bool {
         is_land(self.elevations[index])
@@ -417,12 +534,15 @@ impl WorldMap {
         assert_eq!(relief.landforms.len(), self.elevations.len());
         assert_eq!(relief.fresh.len(), self.elevations.len());
         assert_eq!(relief.on_paint.len(), self.elevations.len());
+        assert_eq!(relief.cover.dryness.len(), self.elevations.len());
+        assert_eq!(relief.cover.coldness.len(), self.elevations.len());
+        assert_eq!(relief.cover.woods.len(), self.elevations.len());
         let before = std::mem::replace(&mut self.relief, relief);
         self.combine_layers();
         self.differences(&before)
     }
 
-    /// The area in which the ground isn't what it was before.
+    /// The area in which the ground or what grows on it isn't what it was before.
     fn differences(&self, before: &Relief) -> URect {
         let after = &self.relief;
         let is_same = |y: u32, columns: Range<u32>| {
@@ -431,17 +551,29 @@ impl WorldMap {
                 && before.landforms[pixels()] == after.landforms[pixels()]
                 && before.fresh[pixels()] == after.fresh[pixels()]
                 && before.on_paint[pixels()] == after.on_paint[pixels()]
+                && before.cover.dryness[pixels()] == after.cover.dryness[pixels()]
+                && before.cover.coldness[pixels()] == after.cover.coldness[pixels()]
+                && before.cover.woods[pixels()] == after.cover.woods[pixels()]
         };
-        let mut area = URect::EMPTY;
-        // Most rows are the same from one end to the other, which is quick to find out.
-        for y in (0..self.height).filter(|&y| !is_same(y, 0..self.width)) {
-            let mut columns = 0..self.width;
+        let width = self.width;
+        let mut rows = (0..self.height).filter(|&y| !is_same(y, 0..width));
+        let Some(top) = rows.next() else {
+            return URect::EMPTY;
+        };
+        let bottom = rows.next_back().unwrap_or(top) + 1;
+        let (mut left, mut right) = (width, 0);
+        for y in top..bottom {
+            // Only what is further out than in the rows before matters. Whether there is
+            // anything is quick to find out.
             let differs = |x: &u32| !is_same(y, *x..x + 1);
-            let first = columns.find(differs).unwrap_or(0);
-            let last = columns.rfind(differs).unwrap_or(first);
-            area = area.union(URect::new(first, y, last + 1, y + 1));
+            if !is_same(y, 0..left) {
+                left = (0..left).find(differs).unwrap_or(left);
+            }
+            if !is_same(y, right..width) {
+                right = (right..width).rfind(differs).map_or(right, |x| x + 1);
+            }
         }
-        area
+        URect::new(left, top, right, bottom)
     }
 
     /// Replaces everything that is generated and all paint.
@@ -535,6 +667,8 @@ mod tests {
         surface: Surface::Generated,
         depth: Depth::ByDistance,
         form: Form::Generated,
+        region: None,
+        woods: None,
     };
     const LAND: Paint = Paint {
         surface: Surface::Land,
@@ -749,7 +883,7 @@ mod tests {
             Paint {
                 surface: Surface::Land,
                 depth: Depth::Deep,
-                form: Form::Generated,
+                ..UNPAINTED
             },
         );
         map.measure_distances();
@@ -816,6 +950,62 @@ mod tests {
     }
 
     #[test]
+    fn paint_decides_what_covers_the_land() {
+        let mut map = WorldMap::new(6, 1);
+        set_land(&mut map, &[true, true, true, true, true, false]);
+        map.set_relief(Relief {
+            fresh: vec![DRY, DRY, DRY, DRY, SHORE, DRY],
+            cover: Cover {
+                dryness: vec![0, 90, EXTREME, 0, 0, 0],
+                coldness: vec![0, 0, 0, EXTREME, 0, 0],
+                woods: vec![true, false, false, true, true, true],
+            },
+            ..Relief::flat(6)
+        });
+        let regions = |map: &WorldMap| [0, 1, 2, 3].map(|index| map.cover_at(index).region());
+        let woods = |map: &WorldMap| [0, 1, 2, 3, 4, 5].map(|it| map.cover_at(it).is_wooded);
+        let (grassland, desert, snow) = (Region::Grassland, Region::Desert, Region::Snow);
+        assert_eq!(regions(&map), [grassland, grassland, desert, snow]);
+        // There are none in lakes and in the sea.
+        assert_eq!(woods(&map), [true, false, false, true, false, false]);
+
+        for region in [grassland, desert, snow] {
+            for index in 0..6 {
+                let region = Some(region);
+                map.set_paint(
+                    index,
+                    Paint {
+                        region,
+                        ..UNPAINTED
+                    },
+                );
+            }
+            assert_eq!(regions(&map), [region; 4]);
+            let grows = region != desert;
+            assert_eq!(woods(&map), [grows, false, false, grows, false, false]);
+        }
+        for wanted in [true, false] {
+            for index in 0..6 {
+                let paint = Paint {
+                    region: Some(desert),
+                    woods: Some(wanted),
+                    ..UNPAINTED
+                };
+                map.set_paint(index, paint);
+            }
+            let [first, second, third, fourth, rest @ ..] = woods(&map);
+            assert_eq!([first, second, third, fourth], [wanted; 4]);
+            assert_eq!(rest, [false; 2]);
+        }
+        assert!(map.is_painted(Layer::Cover) && !map.is_painted(Layer::Form));
+        for index in 0..6 {
+            map.set_paint(index, map.paint_at(index).without(Layer::Cover));
+        }
+        assert!(!map.is_painted(Layer::Cover));
+        assert_eq!(regions(&map), [grassland, grassland, desert, snow]);
+    }
+
+    #[test]
     fn a_new_relief_only_changes_what_is_different() {
         let mut map = WorldMap::new(64, 64);
         set_land(&mut map, &[true; 64 * 64]);
@@ -828,10 +1018,9 @@ mod tests {
         };
         assert!(map.set_relief(relief(&[])).is_empty());
         let area = map.set_relief(relief(&[(5, 7), (20, 40)]));
-        assert!(area.contains(UVec2::new(5, 7)) && area.contains(UVec2::new(20, 40)));
-        assert!(area.width() < 64 && area.height() < 64);
+        assert_eq!(area, URect::new(5, 7, 21, 41));
         let area = map.set_relief(relief(&[(5, 7)]));
-        assert!(area.contains(UVec2::new(20, 40)) && !area.contains(UVec2::new(5, 7)));
+        assert_eq!(area, URect::new(20, 40, 21, 41));
     }
 
     #[test]

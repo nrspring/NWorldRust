@@ -13,6 +13,7 @@ use rfd::AsyncFileDialog;
 
 use crate::{
     TITLE,
+    climate::Climate,
     generation::{Continents, Work},
     ground::{GroundWork, PastGround},
     history::{Change, History},
@@ -136,9 +137,7 @@ impl Unsaved<'_> {
         };
         let is_blank = self.file.path.is_none()
             && !self.continents.added
-            && !map.is_painted(Layer::Surface)
-            && !map.is_painted(Layer::Depth)
-            && !map.is_painted(Layer::Form);
+            && !Layer::ALL.iter().any(|&layer| map.is_painted(layer));
         // The history only gets to know about a stroke when it is finished.
         let is_changed = self.painting.is_busy() || !self.file.is_up_to_date(&self.history);
         is_changed && !is_blank
@@ -245,6 +244,7 @@ struct Mapped<'w> {
     water: Res<'w, Water>,
     mountains: Res<'w, Mountains>,
     rivers: Res<'w, Rivers>,
+    climate: Res<'w, Climate>,
     ground: Res<'w, GroundWork>,
 }
 
@@ -255,8 +255,7 @@ impl Mapped<'_> {
             &self.continents,
             self.work.grown(),
             &self.water,
-            &self.mountains,
-            &self.rivers,
+            (&self.mountains, &self.rivers, &self.climate),
             PastGround::now(&self.ground, &self.map),
         )
     }
@@ -278,8 +277,7 @@ fn on_save_to(save: On<SaveTo>, world: Mapped, history: Res<History>, mut file: 
 fn create_map(
     create: On<CreateMap>,
     continents: Res<Continents>,
-    mountains: Res<Mountains>,
-    rivers: Res<Rivers>,
+    (mountains, rivers, climate): (Res<Mountains>, Res<Rivers>, Res<Climate>),
     water: Res<Water>,
     mut commands: Commands,
 ) {
@@ -302,6 +300,10 @@ fn create_map(
         rivers: Rivers {
             settings: rivers.settings.clone(),
             ..default()
+        },
+        climate: Climate {
+            added: false,
+            ..climate.clone()
         },
         ground: PastGround::default(),
         relief: Relief::flat(pixels),
@@ -364,6 +366,7 @@ fn replace_map(
     world.insert_resource(next.water);
     world.insert_resource(next.mountains);
     world.insert_resource(next.rivers);
+    world.insert_resource(next.climate);
     world.resource_mut::<Work>().resume(next.grown);
     next.ground.resume(world);
 
@@ -407,8 +410,10 @@ mod tests {
         generation::EditContinents,
         ground::EditGround,
         history::{Direction, go},
-        map::{Depth, Form, Surface, Terrain},
-        testing::{self, Folder, app, paint, paint_form, save, settle, terrain},
+        map::{Covering, Depth, Form, Region, Surface, Terrain},
+        testing::{
+            self, Folder, app, edit_climate, paint, paint_cover, paint_form, save, settle, terrain,
+        },
     };
 
     const WATER: Water = Water {
@@ -452,6 +457,11 @@ mod tests {
             })
             .unwrap();
         settle(app);
+        edit_climate(app, None, |climate| {
+            climate.added = true;
+            climate.settings.seed = 55;
+            climate.settings.forests = 0.45;
+        });
         paint(app, 4800..4830, Surface::Land);
         paint(app, 4830..4850, Surface::Water);
         let map = app.world().resource::<WorldMap>();
@@ -464,6 +474,16 @@ mod tests {
         ]) {
             paint_form(app, part.iter().copied(), form);
         }
+        let covers: [fn(Paint) -> Paint; 5] = [
+            |paint| with_region(paint, Region::Grassland),
+            |paint| with_region(paint, Region::Desert),
+            |paint| with_region(paint, Region::Snow),
+            |paint| with_woods(paint, true),
+            |paint| with_woods(paint, false),
+        ];
+        for (part, change) in land.chunks(land.len() / 12).zip(covers) {
+            paint_cover(app, part.iter().copied(), change);
+        }
         *app.world_mut().resource_mut::<Water>() = WATER;
         let mut map = app.world_mut().resource_mut::<WorldMap>();
         for (pixels, depth) in [(100..160, Depth::Shallow), (4830..4840, Depth::Deep)] {
@@ -473,6 +493,26 @@ mod tests {
             }
         }
         app.update();
+    }
+
+    fn with_region(paint: Paint, region: Region) -> Paint {
+        Paint {
+            region: Some(region),
+            ..paint
+        }
+    }
+
+    fn with_woods(paint: Paint, is_there: bool) -> Paint {
+        Paint {
+            woods: Some(is_there),
+            ..paint
+        }
+    }
+
+    fn covers(app: &App) -> Vec<Covering> {
+        let map = app.world().resource::<WorldMap>();
+        let pixels = 0..map.elevations().len();
+        pixels.map(|index| map.cover_at(index)).collect()
     }
 
     fn open(app: &mut App, path: &Path) {
@@ -518,6 +558,11 @@ mod tests {
             pixels.map(|index| map.fresh_at(index)).collect::<Vec<_>>()
         };
         assert_eq!(shores(&second), shores(&first));
+        let climate = |app: &App| app.world().resource::<Climate>().clone();
+        assert!(climate(&second).added);
+        assert_eq!(climate(&second), climate(&first));
+        assert!(covers(&second) == covers(&first));
+        assert!(covers(&second).iter().any(|cover| cover.is_wooded));
         assert_eq!(*second.world().resource::<Water>(), WATER);
         assert_eq!(settings(&second), settings(&first));
         assert!(second.world().resource::<Work>().grown().is_some());
@@ -531,6 +576,8 @@ mod tests {
             settle(app);
         }
         assert_eq!(terrain(&second), terrain(&first));
+        assert!(covers(&second) == covers(&first));
+        assert!(covers(&second).iter().any(|cover| cover.is_wooded));
 
         // The same settings still make the same continents.
         second.world_mut().resource_mut::<Work>().resume(None);

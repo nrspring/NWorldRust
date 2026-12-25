@@ -1,6 +1,6 @@
 //! The menus at the top of the window. The first creates, opens and saves maps, and the others
-//! are for the land on the map, the mountains and the rivers on it, the depth of the sea, and the
-//! way to look at all of that. Most of them have a page for what the program generates, and one
+//! are for the land on the map, the mountains and rivers on it, the climate with its forests, the
+//! depth of the sea, and the way to look at all of that. Most of them have a page for what the program generates, and one
 //! for painting or placing things by hand.
 //!
 //! A menu opens below its button, and only one is open at a time. The buttons to undo and redo
@@ -22,22 +22,27 @@ use bevy::{
 };
 
 use crate::{
-    brush::{Brush, Shape},
+    brush::{Brush, Coating, Shape},
     camera::{Outlook, Viewpoint},
+    climate::{Climate, Shares},
     continents::ContinentSettings,
     files::{FileAction, MapFile},
     generation::{Continents, EditContinents, Work},
     ground::{EditGround, GroundWork},
     history::{self, Direction, History},
     landscape::MountainSettings,
-    map::{CreateMap, Depth, Form, Layer, MAP_SIDE, MapOpened, Surface, Terrain, WorldMap},
+    map::{
+        CreateMap, Depth, Form, Layer, MAP_SIDE, MapChanged, MapOpened, Region, Surface, Terrain,
+        WorldMap,
+    },
     mountains::Mountains,
     paint::ClearPaint,
-    picture::color,
+    picture::{self, color, color_of_coating},
     river_tools::{RiverTools, Tool},
     rivers::Rivers,
     water::{EditWater, Water},
     waterways::RiverSettings,
+    weather::{ClimateSettings, Cold, Wind},
     widgets::{
         CoversMap, Fill, GAP, INK, LINE, Lit, Look, MUTED, PAPER, WARNING, bold, button, chevron,
         number_field, number_in, options, shadow, slider, swatch, text,
@@ -77,6 +82,7 @@ impl Plugin for MenuPlugin {
                     show_settings::<Continents>.run_if(resource_changed::<Continents>),
                     show_settings::<Mountains>.run_if(resource_changed::<Mountains>),
                     show_settings::<Rivers>.run_if(resource_changed::<Rivers>),
+                    show_settings::<Climate>.run_if(resource_changed::<Climate>),
                     show_settings::<Water>.run_if(resource_changed::<Water>),
                     (
                         show_settings::<Brush>.run_if(resource_changed::<Brush>),
@@ -84,7 +90,12 @@ impl Plugin for MenuPlugin {
                     ),
                     show_add_captions,
                     show_seed,
-                    (show_status, show_mountain_status, show_river_status),
+                    (
+                        show_status,
+                        show_mountain_status,
+                        show_river_status,
+                        show_climate_status.run_if(resource_exists::<WorldMap>),
+                    ),
                 ),
             )
             .add_observer(on_choice)
@@ -93,6 +104,7 @@ impl Plugin for MenuPlugin {
             .add_observer(on_continents_slider_moved)
             .add_observer(on_mountains_slider_moved)
             .add_observer(on_rivers_slider_moved)
+            .add_observer(on_climate_slider_moved)
             .add_observer(on_water_slider_moved)
             .add_observer(on_tool_slider_moved::<Brush>)
             .add_observer(on_tool_slider_moved::<RiverTools>);
@@ -105,6 +117,7 @@ enum Menu {
     Land,
     Mountains,
     Rivers,
+    Climate,
     Water,
     View,
 }
@@ -133,29 +146,41 @@ enum Choice {
     Surface(Surface),
     Depth(Depth),
     Form(Form),
+    Coating(Coating),
     Shape(Shape),
     Tool(Tool),
+    /// Where on the map it is cold.
+    Cold(Cold),
+    /// Where the wind comes from.
+    Wind(Wind),
     /// Whether the view tilts when it gets closer.
     Tilts(bool),
 }
 
-impl Choice {
-    fn is_made(
-        self,
-        menus: &Menus,
-        brush: &Brush,
-        river_tools: &RiverTools,
-        outlook: &Outlook,
-    ) -> bool {
-        match self {
-            Self::Menu(menu) => menus.open == Some(menu),
-            Self::Page(page) => menus.page == page,
-            Self::Surface(surface) => brush.surface == surface,
-            Self::Depth(depth) => brush.depth == depth,
-            Self::Form(form) => brush.form == form,
-            Self::Tool(tool) => river_tools.tool == tool,
-            Self::Shape(shape) => brush.shape == shape,
-            Self::Tilts(tilts) => outlook.tilts == tilts,
+/// Everything that can be chosen with buttons.
+#[derive(SystemParam)]
+struct Chosen<'w> {
+    menus: Res<'w, Menus>,
+    brush: Res<'w, Brush>,
+    river_tools: Res<'w, RiverTools>,
+    climate: Res<'w, Climate>,
+    outlook: Res<'w, Outlook>,
+}
+
+impl Chosen<'_> {
+    fn has(&self, choice: Choice) -> bool {
+        match choice {
+            Choice::Menu(menu) => self.menus.open == Some(menu),
+            Choice::Page(page) => self.menus.page == page,
+            Choice::Surface(surface) => self.brush.surface == surface,
+            Choice::Depth(depth) => self.brush.depth == depth,
+            Choice::Form(form) => self.brush.form == form,
+            Choice::Coating(coating) => self.brush.coating == coating,
+            Choice::Tool(tool) => self.river_tools.tool == tool,
+            Choice::Shape(shape) => self.brush.shape == shape,
+            Choice::Cold(cold) => self.climate.settings.cold == cold,
+            Choice::Wind(wind) => self.climate.settings.wind == wind,
+            Choice::Tilts(tilts) => self.outlook.tilts == tilts,
         }
     }
 }
@@ -212,6 +237,10 @@ struct AddMountainsCaption;
 #[derive(Component)]
 struct AddRiversCaption;
 
+/// The text on the button that adds a climate.
+#[derive(Component)]
+struct AddClimateCaption;
+
 /// The line that says what came of the settings for the continents.
 #[derive(Component)]
 struct Status;
@@ -223,6 +252,10 @@ struct MountainStatus;
 /// The lines that say what came of the settings for the lakes and rivers.
 #[derive(Component)]
 struct RiverStatus;
+
+/// The lines that say what all land is covered with.
+#[derive(Component)]
+struct ClimateStatus;
 
 /// The text that shows the value of a setting.
 #[derive(Component)]
@@ -368,6 +401,27 @@ static RIVER_SETTINGS: [(&str, &[Setting<Rivers>]); 2] = [
     ),
 ];
 
+/// The shares that the climate and the forests have of the land.
+static COVER_SETTINGS: [(&str, &[Setting<Climate>]); 2] = [
+    (
+        "SHARE OF THE LAND",
+        &[
+            setting!("Forests", settings.forests, Share, 0.0 to 0.8),
+            setting!("Deserts", settings.deserts, Share, 0.0 to 0.6),
+            setting!("Snow", settings.snow, Share, 0.0 to 0.6),
+        ],
+    ),
+    (
+        "FORESTS",
+        &[
+            setting!("Size", settings.wood_size, Share, 0.0 to 1.0),
+            setting!("Keep to hills", settings.on_hills, Share, 0.0 to 1.0),
+        ],
+    ),
+];
+
+static WEATHER_VARIETY: Setting<Climate> = setting!("Variety", settings.variety, Share, 0.0 to 1.0);
+
 static WATER_SETTINGS: [Setting<Water>; 2] = [
     setting!("Distance", shallow_reach, Pixels, 0.0 to 200.0),
     setting!("Variability", shallow_variability, Share, 0.0 to 1.0),
@@ -385,7 +439,9 @@ fn spawn_menus(
     mut continents: ResMut<Continents>,
     mut mountains: ResMut<Mountains>,
     mut rivers: ResMut<Rivers>,
+    mut climate: ResMut<Climate>,
 ) {
+    climate.settings.seed = random_seed();
     rivers.settings.seed = random_seed();
     mountains.settings.seed = random_seed();
     continents.settings.seed = random_seed();
@@ -417,6 +473,7 @@ fn spawn_menus(
                     spawn_menu_button(bar, "Mountains", Menu::Mountains)
                         .insert(InteractionDisabled);
                     spawn_menu_button(bar, "Rivers", Menu::Rivers).insert(InteractionDisabled);
+                    spawn_menu_button(bar, "Climate", Menu::Climate).insert(InteractionDisabled);
                     spawn_menu_button(bar, "Water", Menu::Water).insert(InteractionDisabled);
                     spawn_menu_button(bar, "View", Menu::View).insert(InteractionDisabled);
                     let group = Node {
@@ -441,6 +498,9 @@ fn spawn_menus(
             column
                 .spawn(panel(Menu::Rivers, 330.0))
                 .with_children(fill_rivers_panel);
+            column
+                .spawn(panel(Menu::Climate, 330.0))
+                .with_children(fill_climate_panel);
             column
                 .spawn(panel(Menu::Water, 330.0))
                 .with_children(fill_water_panel);
@@ -705,6 +765,62 @@ fn fill_river_tools_page(page: &mut ChildSpawnerCommands) {
     page.spawn((text(hint, 12.0, MUTED), below(6.0)));
 }
 
+fn fill_climate_panel(panel: &mut ChildSpawnerCommands) {
+    spawn_page_options(panel, "Paint");
+    panel
+        .spawn(page(Page::Generate))
+        .with_children(fill_weather_page);
+    panel
+        .spawn(page(Page::ByHand))
+        .with_children(|page| fill_paint_page(page, Layer::Cover));
+    panel.spawn((ClimateStatus, text("", 12.0, PAPER), below(6.0)));
+}
+
+fn fill_weather_page(page: &mut ChildSpawnerCommands) {
+    spawn_settings(page, &COVER_SETTINGS);
+    page.spawn((bold("WEATHER", 10.5, MUTED), below(7.0)));
+    page.spawn(row(23.0))
+        .with_children(|row| spawn_setting(row, &WEATHER_VARIETY));
+    page.spawn((text("Cold in the", 13.0, PAPER), below(3.0)));
+    page.spawn(options()).with_children(|row| {
+        spawn_option(row, "North", None, Choice::Cold(Cold::North));
+        spawn_option(row, "South", None, Choice::Cold(Cold::South));
+        spawn_option(row, "Both", None, Choice::Cold(Cold::Both));
+    });
+    page.spawn((text("Wind and rain from the", 13.0, PAPER), below(3.0)));
+    page.spawn(options()).with_children(|row| {
+        spawn_option(row, "West", None, Choice::Wind(Wind::West));
+        spawn_option(row, "North", None, Choice::Wind(Wind::North));
+        spawn_option(row, "East", None, Choice::Wind(Wind::East));
+        spawn_option(row, "South", None, Choice::Wind(Wind::South));
+    });
+    page.spawn(below(10.0)).with_children(|row| {
+        row.spawn(button(Look::Primary))
+            .with_child((AddClimateCaption, bold("Add climate", 14.0, INK)))
+            .observe(|_: On<Activate>, mut edit: EditGround| {
+                edit.climate(None, |climate| {
+                    if climate.added {
+                        climate.settings.seed = random_seed();
+                    }
+                    climate.added = true;
+                });
+            });
+        row.spawn(button(Look::Quiet))
+            .with_child(text("Reset sliders", 14.0, PAPER))
+            .observe(|_: On<Activate>, mut edit: EditGround| {
+                edit.climate(None, |climate| {
+                    climate.settings = ClimateSettings {
+                        seed: climate.settings.seed,
+                        ..default()
+                    };
+                });
+            });
+    });
+    let hint = "It is dry behind mountains and far from the sea, and green along rivers. So add \
+        mountains and rivers first.";
+    page.spawn((text(hint, 12.0, MUTED), below(6.0)));
+}
+
 /// What the keys and the mouse do to the view.
 const CONTROLS: [(&str, &str); 7] = [
     ("W A S D, arrows", "Fly, faster with Shift"),
@@ -818,59 +934,65 @@ fn fill_shallows_page(page: &mut ChildSpawnerCommands) {
 
 /// The color of something on the map, for a `swatch`.
 fn dot(terrain: Terrain) -> Option<Color> {
-    let [red, green, blue, _] = color(terrain);
-    Some(Color::srgb_u8(red, green, blue))
+    Some(from_picture(color(terrain)))
+}
+
+fn from_picture([red, green, blue, _]: picture::Color) -> Color {
+    Color::srgb_u8(red, green, blue)
 }
 
 fn fill_paint_page(page: &mut ChildSpawnerCommands, layer: Layer) {
     page.spawn((bold("PAINT", 10.5, MUTED), below(2.0)));
-    let rows: &[&[(&str, Option<Terrain>, Choice)]] = match layer {
-        Layer::Surface => &[&[
-            (
-                "Land",
-                Some(Terrain::Lowland),
-                Choice::Surface(Surface::Land),
-            ),
-            (
-                "Water",
-                Some(Terrain::DeepWater),
-                Choice::Surface(Surface::Water),
-            ),
-            ("Restore", None, Choice::Surface(Surface::Generated)),
+    let surface = |caption, terrain: Option<_>, surface| {
+        (caption, terrain.map(color), Choice::Surface(surface))
+    };
+    let depth =
+        |caption, terrain: Option<_>, depth| (caption, terrain.map(color), Choice::Depth(depth));
+    let form =
+        |caption, terrain: Option<_>, form| (caption, terrain.map(color), Choice::Form(form));
+    let coating = |caption, coating| {
+        let color = color_of_coating(coating);
+        (caption, color, Choice::Coating(coating))
+    };
+    let rows = match layer {
+        Layer::Surface => vec![vec![
+            surface("Land", Some(Terrain::Lowland), Surface::Land),
+            surface("Water", Some(Terrain::DeepWater), Surface::Water),
+            surface("Restore", None, Surface::Generated),
         ]],
-        Layer::Depth => &[&[
-            (
-                "Shallow",
-                Some(Terrain::ShallowWater),
-                Choice::Depth(Depth::Shallow),
-            ),
-            ("Deep", Some(Terrain::DeepWater), Choice::Depth(Depth::Deep)),
-            ("Restore", None, Choice::Depth(Depth::ByDistance)),
+        Layer::Depth => vec![vec![
+            depth("Shallow", Some(Terrain::ShallowWater), Depth::Shallow),
+            depth("Deep", Some(Terrain::DeepWater), Depth::Deep),
+            depth("Restore", None, Depth::ByDistance),
         ]],
-        Layer::Form => &[
-            &[
-                (
-                    "Lowland",
-                    Some(Terrain::Lowland),
-                    Choice::Form(Form::Lowland),
-                ),
-                ("Hills", Some(Terrain::Hills), Choice::Form(Form::Hills)),
-                (
-                    "Mountains",
-                    Some(Terrain::Mountains),
-                    Choice::Form(Form::Mountains),
-                ),
+        Layer::Form => vec![
+            vec![
+                form("Lowland", Some(Terrain::Lowland), Form::Lowland),
+                form("Hills", Some(Terrain::Hills), Form::Hills),
+                form("Mountains", Some(Terrain::Mountains), Form::Mountains),
             ],
-            &[
-                ("Pass", None, Choice::Form(Form::Pass)),
-                ("Restore", None, Choice::Form(Form::Generated)),
+            vec![
+                form("Pass", None, Form::Pass),
+                form("Restore", None, Form::Generated),
+            ],
+        ],
+        Layer::Cover => vec![
+            vec![
+                coating("Grassland", Coating::Region(Region::Grassland)),
+                coating("Desert", Coating::Region(Region::Desert)),
+                coating("Snow", Coating::Region(Region::Snow)),
+            ],
+            vec![
+                coating("Forest", Coating::Forest),
+                coating("Clearing", Coating::Open),
+                coating("Restore", Coating::Generated),
             ],
         ],
     };
     for choices in rows {
         page.spawn(options()).with_children(|row| {
-            for &(caption, terrain, choice) in *choices {
-                spawn_option(row, caption, terrain.and_then(dot), choice);
+            for (caption, color, choice) in choices {
+                spawn_option(row, caption, color.map(from_picture), choice);
             }
         });
     }
@@ -902,6 +1024,10 @@ fn fill_paint_page(page: &mut ChildSpawnerCommands, layer: Layer) {
         Layer::Form => {
             "Drag to paint on land, right-drag to move the map. The ground takes shape when you \
             let go. Passes only cut through mountains. Restore brings back what was generated."
+        }
+        Layer::Cover => {
+            "Drag to paint on land, right-drag to move the map. Forests stay when you paint \
+            grassland or snow below them. Restore brings back what was generated."
         }
     };
     page.spawn((text(hint, 12.0, MUTED), below(6.0)));
@@ -941,6 +1067,7 @@ fn on_choice(
     mut brush: ResMut<Brush>,
     mut river_tools: ResMut<RiverTools>,
     mut outlook: ResMut<Outlook>,
+    mut edit: EditGround,
 ) {
     let Ok(choice) = buttons.get(activate.event_target()) else {
         return;
@@ -951,6 +1078,9 @@ fn on_choice(
         Choice::Surface(surface) => brush.surface = surface,
         Choice::Depth(depth) => brush.depth = depth,
         Choice::Form(form) => brush.form = form,
+        Choice::Coating(coating) => brush.coating = coating,
+        Choice::Cold(cold) => edit.climate(None, |climate| climate.settings.cold = cold),
+        Choice::Wind(wind) => edit.climate(None, |climate| climate.settings.wind = wind),
         Choice::Tool(tool) => river_tools.tool = tool,
         Choice::Shape(shape) => brush.shape = shape,
         Choice::Tilts(tilts) => outlook.tilts = tilts,
@@ -958,16 +1088,12 @@ fn on_choice(
 }
 
 fn light_choices(
-    menus: Res<Menus>,
-    brush: Res<Brush>,
-    river_tools: Res<RiverTools>,
-    outlook: Res<Outlook>,
+    chosen: Chosen,
     buttons: Query<(Entity, &Choice, Has<Lit>)>,
     mut commands: Commands,
 ) {
     for (button, choice, lit) in &buttons {
-        let is_made = choice.is_made(&menus, &brush, &river_tools, &outlook);
-        match (is_made, lit) {
+        match (chosen.has(*choice), lit) {
             (true, false) => _ = commands.entity(button).insert(Lit),
             (false, true) => _ = commands.entity(button).remove::<Lit>(),
             _ => {}
@@ -977,16 +1103,13 @@ fn light_choices(
 
 /// Shows the menu and the page that are open, and hides the others.
 fn show_parts(
-    menus: Res<Menus>,
-    brush: Res<Brush>,
-    river_tools: Res<RiverTools>,
-    outlook: Res<Outlook>,
+    chosen: Chosen,
     mut parts: Query<(Entity, &ShownFor, &mut Node, &mut Visibility)>,
     parents: Query<&ChildOf>,
     mut focus: ResMut<InputFocus>,
 ) {
     for (part, ShownFor(choice), mut node, mut visibility) in &mut parts {
-        if choice.is_made(&menus, &brush, &river_tools, &outlook) {
+        if chosen.has(*choice) {
             node.display = Display::Flex;
             *visibility = Visibility::Inherited;
         } else {
@@ -1013,6 +1136,7 @@ fn choose_what_clicks_do(
     let layer = match menus.open {
         Some(Menu::Land) => Some(Layer::Surface),
         Some(Menu::Mountains) => Some(Layer::Form),
+        Some(Menu::Climate) => Some(Layer::Cover),
         Some(Menu::Water) => Some(Layer::Depth),
         Some(Menu::Map | Menu::Rivers | Menu::View) | None => None,
     };
@@ -1248,6 +1372,18 @@ fn on_rivers_slider_moved(
     }
 }
 
+fn on_climate_slider_moved(
+    change: On<ValueChange<f32>>,
+    sliders: Query<&For<Climate>>,
+    mut edit: EditGround,
+) {
+    if let Ok(For(setting)) = sliders.get(change.source) {
+        edit.climate(Some(change.source), |climate| {
+            (setting.set)(climate, change.value);
+        });
+    }
+}
+
 fn on_water_slider_moved(
     change: On<ValueChange<f32>>,
     sliders: Query<&For<Water>>,
@@ -1307,10 +1443,12 @@ fn show_add_captions(
     continents: Res<Continents>,
     mountains: Res<Mountains>,
     rivers: Res<Rivers>,
+    climate: Res<Climate>,
     mut captions: ParamSet<(
         Single<&mut Text, With<AddCaption>>,
         Single<&mut Text, With<AddMountainsCaption>>,
         Single<&mut Text, With<AddRiversCaption>>,
+        Single<&mut Text, With<AddClimateCaption>>,
     )>,
 ) {
     let verb = |added| if added { "New" } else { "Add" };
@@ -1321,6 +1459,8 @@ fn show_add_captions(
     captions.p1().set_if_neq(for_mountains);
     let for_rivers = caption(rivers.added, "rivers");
     captions.p2().set_if_neq(for_rivers);
+    let for_climate = caption(climate.added, "climate");
+    captions.p3().set_if_neq(for_climate);
 }
 
 fn show_status(
@@ -1416,6 +1556,33 @@ fn show_river_status(
                 message += "\nThere is no room for more lakes.";
             }
             message
+        }
+    };
+    status.set_if_neq(Text(message));
+}
+
+/// Painting changes this right away, and so do new mountains and rivers.
+fn show_climate_status(
+    map: Res<WorldMap>,
+    work: Res<GroundWork>,
+    mut changes: MessageReader<MapChanged>,
+    mut shares: Local<Option<Shares>>,
+    mut status: Single<&mut Text, With<ClimateStatus>>,
+) {
+    if changes.read().count() > 0 {
+        *shares = Shares::of(&map);
+    }
+    let percent = |share: f32| (100.0 * share).round();
+    let message = match (work.growing(), *shares) {
+        (Some(progress), _) => format!("Growing forests... {:.0}%", percent(progress)),
+        (None, None) => "There is no land yet.".into(),
+        (None, Some(shares)) => {
+            let (deserts, snow) = (percent(shares.deserts), percent(shares.snow));
+            format!(
+                "Grassland: {}%, deserts: {deserts}%, snow: {snow}%\nForests: {}%",
+                100.0 - deserts - snow,
+                percent(shares.forests),
+            )
         }
     };
     status.set_if_neq(Text(message));

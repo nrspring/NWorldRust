@@ -7,7 +7,10 @@
 //! largest map only takes a few hundred of them. The graphics card gives them their heights,
 //! which it finds in a picture. Changing the map therefore never means making a new mesh.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    marker::PhantomData,
+};
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
@@ -16,7 +19,7 @@ use bevy::{
     pbr::{Material, MaterialPlugin},
     prelude::*,
     render::render_resource::{AsBindGroup, ShaderType},
-    shader::ShaderRef,
+    shader::{ShaderRef, load_shader_library},
 };
 
 use crate::{
@@ -25,8 +28,9 @@ use crate::{
     map::{Terrain, WorldMap},
     paint::{Mark, mark_place},
     picture::{
-        DEEP_FRESH_WATER, DEEP_FROM, MapPictures, SHADE, SNOW, SUN, draw_map, snow_line,
-        step_height,
+        self, COLD_FOREST, DEEP_FRESH_WATER, DEEP_FROM, DESERT, DESERT_HILLS, DESERT_ROCK,
+        DRY_FOREST, FOREST, MapPictures, SHADE, SNOW, SNOWY_HILLS, STEPPE, SUN, TUNDRA, draw_map,
+        snow_line, step_height,
     },
     sky::{Air, linear, linear_color, shader_path},
 };
@@ -52,12 +56,14 @@ pub struct SurfacePlugin;
 
 impl Plugin for SurfacePlugin {
     fn build(&self, app: &mut App) {
+        load_shader_library!(app, "land.wesl");
         embedded_asset!(app, "surface.wesl");
-        app.add_plugins(MaterialPlugin::<SurfaceMaterial>::default())
+        app.add_plugins(MaterialPlugin::<LandMaterial<Surface>>::default())
+            .init_resource::<MaterialFor<Surface>>()
             .init_resource::<Ground>()
             .add_systems(
                 Update,
-                (show_look, lay_tiles)
+                (show_look::<Surface>, lay_tiles)
                     .chain()
                     .after(draw_map)
                     .after(aim_camera)
@@ -68,7 +74,7 @@ impl Plugin for SurfacePlugin {
     }
 }
 
-/// The same as in `surface.wesl`.
+/// The same as in `land.wesl`.
 #[derive(Clone, Copy, PartialEq, ShaderType)]
 struct Look {
     air: Air,
@@ -90,14 +96,26 @@ struct Look {
     deep_from: f32,
     fresh: Vec3,
     deep_fresh: Vec3,
+    steppe: Vec3,
+    desert: Vec3,
+    desert_hills: Vec3,
+    desert_rock: Vec3,
+    tundra: Vec3,
+    snowy_hills: Vec3,
+    forest: Vec3,
+    dry_forest: Vec3,
+    cold_forest: Vec3,
 }
 
 impl Look {
     fn new(viewpoint: &Viewpoint, mark: Mark) -> Self {
         let map = viewpoint.map();
         let from_picture = |color: Vec3| {
-            let [red, green, blue] = color.to_array().map(|part| part as u8);
-            linear(Color::srgb_u8(red, green, blue))
+            let [red, green, blue] = color.to_array().map(|part| part / 255.0);
+            linear(Color::srgb(red, green, blue))
+        };
+        let from_brush = |[red, green, blue, _]: picture::Color| {
+            linear(Color::srgb_u8(red, green, blue)).extend(TINT)
         };
         Self {
             air: Air::new(map, viewpoint.tilt(), viewpoint.distance()),
@@ -112,10 +130,10 @@ impl Look {
                 Some(Shape::Square) => 1.0,
                 Some(Shape::Round) | None => 0.0,
             },
-            brush_color: match mark.0.and_then(|mark| mark.terrain) {
-                Some(terrain) => linear_color(terrain).extend(TINT),
-                None => Vec4::ZERO,
-            },
+            brush_color: mark
+                .0
+                .and_then(|mark| mark.color)
+                .map_or(Vec4::ZERO, from_brush),
             deep: linear_color(Terrain::DeepWater),
             shallow: linear_color(Terrain::ShallowWater),
             lowland: linear_color(Terrain::Lowland),
@@ -125,12 +143,36 @@ impl Look {
             deep_from: DEEP_FROM,
             fresh: linear_color(Terrain::FreshWater),
             deep_fresh: from_picture(DEEP_FRESH_WATER),
+            steppe: from_picture(STEPPE),
+            desert: from_picture(DESERT),
+            desert_hills: from_picture(DESERT_HILLS),
+            desert_rock: from_picture(DESERT_ROCK),
+            tundra: from_picture(TUNDRA),
+            snowy_hills: from_picture(SNOWY_HILLS),
+            forest: from_picture(FOREST),
+            dry_forest: from_picture(DRY_FOREST),
+            cold_forest: from_picture(COLD_FOREST),
         }
     }
 }
 
+/// Something that is drawn with the pictures of the map.
+pub trait OnMap: Clone + Send + Sync + TypePath + 'static {
+    /// The file with its shader.
+    const SHADER: &str;
+}
+
+/// The ground and the water.
+#[derive(Clone, TypePath)]
+struct Surface;
+
+impl OnMap for Surface {
+    const SHADER: &str = "surface.wesl";
+}
+
+/// What a shader for `T` gets to know about the map. `land.wesl` has the names for it.
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
-struct SurfaceMaterial {
+pub struct LandMaterial<T: OnMap> {
     #[uniform(0)]
     look: Look,
     #[texture(1)]
@@ -140,15 +182,18 @@ struct SurfaceMaterial {
     ground: Handle<Image>,
     #[texture(4)]
     fresh: Handle<Image>,
+    #[texture(5)]
+    cover: Handle<Image>,
+    drawn: PhantomData<T>,
 }
 
-impl Material for SurfaceMaterial {
+impl<T: OnMap> Material for LandMaterial<T> {
     fn vertex_shader() -> ShaderRef {
-        shader_path("surface.wesl")
+        shader_path(T::SHADER)
     }
 
     fn fragment_shader() -> ShaderRef {
-        shader_path("surface.wesl")
+        shader_path(T::SHADER)
     }
 
     fn enable_prepass() -> bool {
@@ -160,11 +205,20 @@ impl Material for SurfaceMaterial {
     }
 }
 
+/// The one material for everything of a kind. It is there as soon as there is a map.
+#[derive(Resource)]
+pub struct MaterialFor<T: OnMap>(pub Handle<LandMaterial<T>>);
+
+impl<T: OnMap> Default for MaterialFor<T> {
+    fn default() -> Self {
+        Self(Handle::default())
+    }
+}
+
 /// What all tiles share, and the tiles that there are at the moment.
 #[derive(Resource)]
 struct Ground {
     mesh: Handle<Mesh>,
-    material: Handle<SurfaceMaterial>,
     tiles: HashMap<Tile, Entity>,
     /// The size and the highest place of the map that the tiles were made for.
     map: (Vec2, f32),
@@ -174,8 +228,6 @@ impl FromWorld for Ground {
     fn from_world(world: &mut World) -> Self {
         Self {
             mesh: world.resource_mut::<Assets<Mesh>>().add(tile_mesh()),
-            // It is there as soon as there is a map.
-            material: Handle::default(),
             tiles: HashMap::new(),
             map: default(),
         }
@@ -211,35 +263,38 @@ fn tile_mesh() -> Mesh {
     .with_inserted_indices(Indices::U32(indices))
 }
 
-/// Keeps the material up to date with the pictures, the air and the brush.
-fn show_look(
+/// Keeps the material for something up to date with the pictures, the air and the brush.
+pub fn show_look<T: OnMap>(
     pictures: Res<MapPictures>,
     viewpoint: Res<Viewpoint>,
     mark: Res<Mark>,
-    mut ground: ResMut<Ground>,
-    mut materials: ResMut<Assets<SurfaceMaterial>>,
+    mut current: ResMut<MaterialFor<T>>,
+    mut materials: ResMut<Assets<LandMaterial<T>>>,
 ) {
     let look = Look::new(&viewpoint, *mark);
-    let is_up_to_date = materials.get(&ground.material).is_some_and(|material| {
+    let is_up_to_date = materials.get(&current.0).is_some_and(|material| {
         material.look == look
             && material.colors == pictures.colors
             && material.ground == pictures.ground
             && material.fresh == pictures.fresh
+            && material.cover == pictures.cover
     });
     if is_up_to_date {
         return;
     }
-    let material = SurfaceMaterial {
+    let material = LandMaterial {
         look,
         colors: pictures.colors.clone(),
         ground: pictures.ground.clone(),
         fresh: pictures.fresh.clone(),
+        cover: pictures.cover.clone(),
+        drawn: PhantomData,
     };
-    if let Some(mut outdated) = materials.get_mut(&ground.material) {
+    if let Some(mut outdated) = materials.get_mut(&current.0) {
         *outdated = material;
         return;
     }
-    ground.material = materials.add(material);
+    current.0 = materials.add(material);
 }
 
 /// A square part of the ground. At level 0 its squares are as large as a map pixel, and at each
@@ -309,6 +364,7 @@ fn tiles(map: Vec2, eye: Vec3) -> HashSet<Tile> {
 fn lay_tiles(
     viewpoint: Res<Viewpoint>,
     pictures: Res<MapPictures>,
+    material: Res<MaterialFor<Surface>>,
     mut ground: ResMut<Ground>,
     mut commands: Commands,
 ) {
@@ -335,7 +391,7 @@ fn lay_tiles(
         let entity = commands
             .spawn((
                 Mesh3d(ground.mesh.clone()),
-                MeshMaterial3d(ground.material.clone()),
+                MeshMaterial3d(material.0.clone()),
                 Transform {
                     translation: to_world(Vec3::new(corner.x, 0.0, corner.y), size),
                     scale: Vec3::new(tile.width(), 1.0, tile.width()),
