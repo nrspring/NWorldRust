@@ -1,10 +1,8 @@
 //! Tells mountains, hills and lowlands apart.
 
-use crate::{
-    grid::{Grid, quantile},
-    landscape::MountainSettings,
-    ranges::Near,
-};
+use world_view_bevy::grid::{Grid, quantile};
+
+use crate::{landscape::MountainSettings, ranges::Near};
 
 /// The area that counts for how steep and high a place is, as a radius in units. Without that,
 /// every ledge would be open land, and every bump a mountain.

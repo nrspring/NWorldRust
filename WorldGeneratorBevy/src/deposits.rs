@@ -9,12 +9,15 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
+use world_view_bevy::{
+    Step,
+    deeds::{self, Deed, is_near},
+    map::{Deposit, MapChanged, WorldMap},
+};
 
 use crate::{
     generation::{Continents, Work},
     ground::{GroundWork, shape_ground},
-    map::{Deposit, MapChanged, WorldMap},
-    picture::draw_map,
     prospect::{DepositSettings, prospect},
 };
 
@@ -26,7 +29,7 @@ impl Plugin for DepositsPlugin {
             Update,
             place_deposits
                 .after(shape_ground)
-                .before(draw_map)
+                .before(Step::Draw)
                 .run_if(resource_exists::<WorldMap>),
         );
     }
@@ -43,62 +46,15 @@ pub struct Deposits {
     pub by_hand: Vec<Deed>,
 }
 
-/// Something that the user did with one click.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Deed {
-    Place(Deposit),
-    /// Whatever is around this map pixel is gone.
-    Remove {
-        x: u32,
-        y: u32,
-    },
-}
-
-/// How far from the middle of a deposit the user can remove it, in map pixels.
-const NEAR: f32 = 6.0;
-
 impl Deposits {
-    /// Does what the user did by hand to the deposits that were found.
-    pub fn follow_deeds(&self, found: &[Deposit]) -> Vec<Deposit> {
-        let mut deposits = found.to_vec();
-        for deed in &self.by_hand {
-            match deed {
-                // It takes the place of all that it touches.
-                Deed::Place(new) => {
-                    deposits.retain(|other| {
-                        let reach = new.amount.reach() + other.amount.reach();
-                        new.center().distance(other.center()) > reach
-                    });
-                    deposits.push(*new);
-                }
-                Deed::Remove { x, y } => deposits.retain(|deposit| !is_near(deposit, *x, *y)),
-            }
-        }
-        deposits
-    }
-
     /// Lets the user remove a deposit. `found` are those that nobody has placed by hand.
     pub fn remove(&mut self, deposit: &Deposit, found: &[Deposit]) {
         let Deposit { x, y, .. } = *deposit;
         self.by_hand.retain(|deed| *deed != Deed::Place(*deposit));
         // There can be one below it that it has taken the place of.
         let is_left = |other: &Deposit| is_near(other, x, y);
-        if self.follow_deeds(found).iter().any(is_left) {
+        if deeds::follow(&self.by_hand, found).iter().any(is_left) {
             self.by_hand.push(Deed::Remove { x, y });
-        }
-    }
-}
-
-fn is_near(deposit: &Deposit, x: u32, y: u32) -> bool {
-    let place = UVec2::new(x, y).as_vec2() + 0.5;
-    deposit.center().distance(place) < NEAR
-}
-
-impl Deed {
-    /// The map pixel that it is about.
-    pub fn pixel(&self) -> UVec2 {
-        match *self {
-            Self::Place(Deposit { x, y, .. }) | Self::Remove { x, y } => UVec2::new(x, y),
         }
     }
 }
@@ -135,7 +91,7 @@ fn place_deposits(
     }
 
     let found = if wanted.added { work.found() } else { &[] };
-    let deposits = wanted.follow_deeds(found);
+    let deposits = deeds::follow(&wanted.by_hand, found);
     if !map.has_deposits(&deposits) {
         for area in map.set_deposits(deposits) {
             changes.write(MapChanged { area });
@@ -147,12 +103,13 @@ fn place_deposits(
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
+    use world_view_bevy::map::{Amount, Mineral, Surface};
+
     use super::*;
     use crate::{
         climate::Climate,
         ground::EditGround,
         history::Direction,
-        map::{Amount, Mineral, Surface},
         testing::{
             app, create_map, deposits, edit_climate, edit_continents, edit_deposits as edit,
             edit_mountains, edit_rivers, paint, step,
@@ -294,7 +251,11 @@ mod tests {
         let others = deposits(&app);
         assert!(others != changed && others.contains(&mine));
         let place = removed.center();
-        assert!(others.iter().all(|it| it.center().distance(place) >= NEAR));
+        assert!(
+            others
+                .iter()
+                .all(|it| it.center().distance(place) >= deeds::NEAR)
+        );
 
         for _ in 0..3 {
             step(&mut app, Direction::Undo);
@@ -311,12 +272,12 @@ mod tests {
             deposits.by_hand.push(Deed::Place(deposit));
         }
         // It took the place of the one that was there.
-        assert_eq!(deposits.follow_deeds(&found), [mine, near]);
+        assert_eq!(deeds::follow(&deposits.by_hand, &found), [mine, near]);
         deposits.remove(&mine, &found);
         assert_eq!(deposits.by_hand, [Deed::Place(near)]);
         // That one doesn't come back when the other one goes.
         deposits.remove(&near, &found);
         assert_eq!(deposits.by_hand, [Deed::Remove { x: 54, y: 50 }]);
-        assert!(deposits.follow_deeds(&found).is_empty());
+        assert!(deeds::follow(&deposits.by_hand, &found).is_empty());
     }
 }

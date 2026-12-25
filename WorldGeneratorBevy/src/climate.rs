@@ -8,13 +8,12 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-
-use crate::{
-    grid::Grid,
-    map::{Biome, Cover, Relief, WorldMap},
-    numbers, runs,
-    weather::{self, ClimateSettings, Outcome, Weather},
+use world_view_bevy::{
+    map::{Biome, WorldMap},
+    packed::PackedCover,
 };
+
+use crate::weather::{ClimateSettings, Outcome, Weather};
 
 /// The climate that the user wants. Any change to this reaches the map by itself. The user makes
 /// changes with `EditGround`.
@@ -36,64 +35,20 @@ pub struct Weathered {
 
 impl Weathered {
     pub fn new(settings: ClimateSettings, outcome: &Outcome) -> Self {
-        Self {
-            settings,
-            cover: Arc::new(PackedCover::new(outcome)),
-        }
-    }
-
-    /// Covers the ground with it. Fails if that has another size.
-    pub fn apply(&self, relief: &mut Relief, size: UVec2) -> Option<()> {
-        relief.cover = self.cover.unpack(size)?;
-        Some(())
-    }
-}
-
-/// A `Cover` in short. The weather only changes slowly from place to place, so it is enough to
-/// keep it for the cells of a coarse grid. `numbers.rs` explains the texts, and `runs.rs` the
-/// list.
-#[derive(Serialize, Deserialize)]
-struct PackedCover {
-    dryness: String,
-    coldness: String,
-    woods: Vec<u32>,
-}
-
-impl PackedCover {
-    fn new(outcome: &Outcome) -> Self {
         let Weather {
             grid,
             dryness,
             coldness,
             ..
         } = &outcome.weather;
-        let pack = |bytes: &[u8]| {
-            let numbers: Vec<i16> = bytes.iter().map(|&byte| byte.into()).collect();
-            numbers::pack(&numbers, grid.width)
-        };
         Self {
-            dryness: pack(dryness),
-            coldness: pack(coldness),
-            woods: runs::pack(outcome.woods.iter().copied()),
+            settings,
+            cover: Arc::new(PackedCover::new(grid, dryness, coldness, &outcome.woods)),
         }
     }
 
-    fn unpack(&self, size: UVec2) -> Option<Cover> {
-        let grid = weather::grid(size);
-        let pixels = Grid::over(size, 1);
-        let unpack = |text: &str| {
-            let numbers = numbers::unpack(text, grid.width, grid.len())?;
-            let bytes = numbers.into_iter().map(|number| u8::try_from(number).ok());
-            let values: Vec<f32> = bytes
-                .map(|byte| byte.map(f32::from))
-                .collect::<Option<_>>()?;
-            Some(pixels.fill(|index| grid.sample(&values, pixels.center(index)).round() as u8))
-        };
-        Some(Cover {
-            dryness: unpack(&self.dryness)?,
-            coldness: unpack(&self.coldness)?,
-            woods: runs::unpack(&self.woods, pixels.len())?,
-        })
+    pub fn packed(&self) -> &PackedCover {
+        &self.cover
     }
 }
 
@@ -135,10 +90,11 @@ impl Shares {
 
 #[cfg(test)]
 mod tests {
+    use world_view_bevy::map::{Covering, Paint, Surface};
+
     use super::*;
     use crate::{
         history::Direction,
-        map::{Covering, Paint, Surface},
         testing::{
             app, create_map, edit_climate as edit, edit_continents, edit_mountains, edit_rivers,
             paint, paint_cover, step,
@@ -269,13 +225,11 @@ mod tests {
         let weathered = work.ground().weathered.as_ref().unwrap();
         let text = serde_json::to_string(weathered).unwrap();
         let read: Weathered = serde_json::from_str(&text).unwrap();
-        let pixels = SIZE.element_product() as usize;
-        let [mut before, mut after] = [(); 2].map(|()| Relief::flat(pixels));
-        weathered.apply(&mut before, SIZE).unwrap();
-        read.apply(&mut after, SIZE).unwrap();
-        assert!(before.cover.dryness == after.cover.dryness);
-        assert!(before.cover.coldness == after.cover.coldness);
-        assert!(before.cover.woods == after.cover.woods);
-        assert!(read.apply(&mut after, SIZE + 9).is_none());
+        let before = weathered.packed().unpack(SIZE).unwrap();
+        let after = read.packed().unpack(SIZE).unwrap();
+        assert!(before.dryness == after.dryness);
+        assert!(before.coldness == after.coldness);
+        assert!(before.woods == after.woods);
+        assert!(read.packed().unpack(SIZE + 9).is_none());
     }
 }

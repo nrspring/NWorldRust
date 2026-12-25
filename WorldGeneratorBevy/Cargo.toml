@@ -3,16 +3,26 @@ name = "world_generator_bevy"
 version = "0.1.0"
 edition = "2024"
 
-# Not part of the NWorld workspace around it: it has its own compiler, lock file and build settings.
+# These three belong together, so that Bevy is only built once for all of them. They aren't part
+# of the NWorld workspace around them: they have their own compiler, lock file and build settings.
 [workspace]
+members = ["../WorldViewBevy", "../WorldPlaygroundBevy"]
 
-[dependencies]
+[workspace.dependencies]
 bevy = { version = "0.20.1", default-features = false, features = [
     "3d", "ui", "keyboard", "mouse",
 ] }
 rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+world_view_bevy = { path = "../WorldViewBevy" }
+
+[dependencies]
+bevy.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+world_view_bevy.workspace = true
 
 [profile.dev]
 debug = 0
@@ -20,6 +30,12 @@ debug = 0
 [profile.dev.package."*"]
 opt-level = 1
 
-# Generating land takes far too long without this.
+# Generating land, opening maps and drawing them take far too long without this.
 [profile.dev.package.world_generator_bevy]
+opt-level = 2
+
+[profile.dev.package.world_view_bevy]
+opt-level = 2
+
+[profile.dev.package.world_playground_bevy]
 opt-level = 2

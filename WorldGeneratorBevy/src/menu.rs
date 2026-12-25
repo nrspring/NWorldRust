@@ -14,49 +14,51 @@ use std::{
 use bevy::{
     ecs::{component::Mutable, system::SystemParam},
     input::{ButtonState, keyboard::KeyboardInput},
-    input_focus::{
-        AutoFocus, FocusedInput, InputFocus,
-        tab_navigation::{TabGroup, TabNavigationPlugin},
-    },
+    input_focus::{AutoFocus, FocusedInput, InputFocus, tab_navigation::TabGroup},
     prelude::*,
     text::{EditableText, TextEdit, TextEditChange},
     ui::InteractionDisabled,
-    ui_widgets::{Activate, ScrollArea, SliderRange, SliderThumb, SliderValue, ValueChange},
+    ui_widgets::{Activate, SliderRange, SliderThumb, SliderValue, ValueChange},
+};
+use world_view_bevy::{
+    camera::{Outlook, Viewpoint},
+    controls::explain_controls,
+    map::{
+        Amount, Biome, Depth, Form, Layer, MAP_SIDE, MapChanged, MapOpened, Mineral, Surface,
+        Terrain, WorldMap,
+    },
+    mark::Shape,
+    markers::Markers,
+    picture::{self, color, color_of_mineral, color_of_region},
+    region::RegionKind,
+    region_view::RegionView,
+    widgets::{
+        CoversMap, Fill, GAP, INK, Lit, Look, MUTED, PAPER, WARNING, below, bold, button, chevron,
+        number_field, number_in, options, panel, row, shadow, slider, swatch, text,
+    },
 };
 
 use crate::{
-    brush::{Brush, Coating, Shape},
-    camera::{Outlook, Viewpoint},
+    brush::{Brush, Coating},
     climate::{Climate, Shares},
     continents::ContinentSettings,
     deposit_tools::{DepositTool, DepositTools},
     deposits::Deposits,
-    division::{RegionKind, RegionSettings},
-    files::{FileAction, MapFile},
+    division::RegionSettings,
+    files::{CreateMap, FileAction, MapFile},
     generation::{Continents, EditContinents, Work},
     ground::{EditGround, GroundWork},
     history::{self, Direction, History},
     landscape::MountainSettings,
-    map::{
-        Amount, Biome, CreateMap, Depth, Form, Layer, MAP_SIDE, MapChanged, MapOpened, Mineral,
-        Surface, Terrain, WorldMap,
-    },
-    markers::Markers,
     mountains::Mountains,
     paint::ClearPaint,
-    picture::{self, color, color_of_coating, color_of_mineral, color_of_region},
     prospect::DepositSettings,
-    region_view::RegionView,
     regions::{EditRegions, RegionWork, Regions},
     river_tools::{RiverTools, Tool},
     rivers::Rivers,
     water::{EditWater, Water},
     waterways::RiverSettings,
     weather::{ClimateSettings, Cold, Wind},
-    widgets::{
-        CoversMap, Fill, GAP, INK, LINE, Lit, Look, MUTED, PAPER, WARNING, bold, button, chevron,
-        number_field, number_in, options, shadow, slider, swatch, text,
-    },
 };
 
 /// The size that a new map has if the user doesn't choose another.
@@ -69,65 +71,64 @@ pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(TabNavigationPlugin)
-            .insert_resource(Menus {
-                open: Some(Menu::Map),
-                page: Page::Generate,
-            })
-            .add_systems(Startup, spawn_menus)
-            .add_systems(
-                Update,
+        app.insert_resource(Menus {
+            open: Some(Menu::Map),
+            page: Page::Generate,
+        })
+        .add_systems(Startup, spawn_menus)
+        .add_systems(
+            Update,
+            (
+                (show_parts, choose_what_clicks_do).run_if(resource_changed::<Menus>),
+                light_choices,
+                check_size,
+                check_directions,
                 (
-                    (show_parts, choose_what_clicks_do).run_if(resource_changed::<Menus>),
-                    light_choices,
-                    check_size,
-                    check_directions,
-                    (
-                        check_clear.run_if(resource_exists::<WorldMap>),
-                        check_clear_by_hand::<Rivers>,
-                        check_clear_by_hand::<Deposits>,
-                        check_remove_regions,
-                    ),
-                    check_file_actions,
-                    show_file_status,
-                    show_file_problem.run_if(resource_changed::<MapFile>),
-                    show_settings::<Continents>.run_if(resource_changed::<Continents>),
-                    show_settings::<Mountains>.run_if(resource_changed::<Mountains>),
-                    show_settings::<Rivers>.run_if(resource_changed::<Rivers>),
-                    (
-                        show_settings::<Climate>.run_if(resource_changed::<Climate>),
-                        show_settings::<Deposits>.run_if(resource_changed::<Deposits>),
-                        show_settings::<Water>.run_if(resource_changed::<Water>),
-                        show_settings::<Regions>.run_if(resource_changed::<Regions>),
-                    ),
-                    (
-                        show_settings::<Brush>.run_if(resource_changed::<Brush>),
-                        show_settings::<RiverTools>.run_if(resource_changed::<RiverTools>),
-                    ),
-                    show_add_captions,
-                    show_seed,
-                    (
-                        show_status,
-                        show_mountain_status,
-                        show_river_status,
-                        show_climate_status.run_if(resource_exists::<WorldMap>),
-                        show_deposit_status.run_if(resource_exists::<WorldMap>),
-                        (show_region_counts, show_region_status),
-                    ),
+                    check_clear.run_if(resource_exists::<WorldMap>),
+                    check_clear_by_hand::<Rivers>,
+                    check_clear_by_hand::<Deposits>,
+                    check_remove_regions,
                 ),
-            )
-            .add_observer(on_choice)
-            .add_observer(on_map_opened)
-            .add_observer(on_seed_typed)
-            .add_observer(on_continents_slider_moved)
-            .add_observer(on_mountains_slider_moved)
-            .add_observer(on_rivers_slider_moved)
-            .add_observer(on_climate_slider_moved)
-            .add_observer(on_deposits_slider_moved)
-            .add_observer(on_water_slider_moved)
-            .add_observer(on_regions_slider_moved)
-            .add_observer(on_tool_slider_moved::<Brush>)
-            .add_observer(on_tool_slider_moved::<RiverTools>);
+                check_file_actions,
+                show_file_status,
+                show_file_problem.run_if(resource_changed::<MapFile>),
+                show_settings::<Continents>.run_if(resource_changed::<Continents>),
+                show_settings::<Mountains>.run_if(resource_changed::<Mountains>),
+                show_settings::<Rivers>.run_if(resource_changed::<Rivers>),
+                (
+                    show_settings::<Climate>.run_if(resource_changed::<Climate>),
+                    show_settings::<Deposits>.run_if(resource_changed::<Deposits>),
+                    show_settings::<Water>.run_if(resource_changed::<Water>),
+                    show_settings::<Regions>.run_if(resource_changed::<Regions>),
+                ),
+                (
+                    show_settings::<Brush>.run_if(resource_changed::<Brush>),
+                    show_settings::<RiverTools>.run_if(resource_changed::<RiverTools>),
+                ),
+                show_add_captions,
+                show_seed,
+                (
+                    show_status,
+                    show_mountain_status,
+                    show_river_status,
+                    show_climate_status.run_if(resource_exists::<WorldMap>),
+                    show_deposit_status.run_if(resource_exists::<WorldMap>),
+                    (show_region_counts, show_region_status),
+                ),
+            ),
+        )
+        .add_observer(on_choice)
+        .add_observer(on_map_opened)
+        .add_observer(on_seed_typed)
+        .add_observer(on_continents_slider_moved)
+        .add_observer(on_mountains_slider_moved)
+        .add_observer(on_rivers_slider_moved)
+        .add_observer(on_climate_slider_moved)
+        .add_observer(on_deposits_slider_moved)
+        .add_observer(on_water_slider_moved)
+        .add_observer(on_regions_slider_moved)
+        .add_observer(on_tool_slider_moved::<Brush>)
+        .add_observer(on_tool_slider_moved::<RiverTools>);
     }
 }
 
@@ -654,31 +655,31 @@ fn spawn_menus(
                     });
                 });
             column
-                .spawn(panel(Menu::Map, 270.0))
+                .spawn(menu_panel(Menu::Map, 270.0))
                 .with_children(fill_map_panel);
             column
-                .spawn(panel(Menu::Land, 330.0))
+                .spawn(menu_panel(Menu::Land, 330.0))
                 .with_children(|panel| fill_land_panel(panel, seed));
             column
-                .spawn(panel(Menu::Mountains, 330.0))
+                .spawn(menu_panel(Menu::Mountains, 330.0))
                 .with_children(fill_mountains_panel);
             column
-                .spawn(panel(Menu::Rivers, 330.0))
+                .spawn(menu_panel(Menu::Rivers, 330.0))
                 .with_children(fill_rivers_panel);
             column
-                .spawn(panel(Menu::Climate, 330.0))
+                .spawn(menu_panel(Menu::Climate, 330.0))
                 .with_children(fill_climate_panel);
             column
-                .spawn(panel(Menu::Resources, 330.0))
+                .spawn(menu_panel(Menu::Resources, 330.0))
                 .with_children(fill_resources_panel);
             column
-                .spawn(panel(Menu::Water, 330.0))
+                .spawn(menu_panel(Menu::Water, 330.0))
                 .with_children(fill_water_panel);
             column
-                .spawn(panel(Menu::Regions, 330.0))
+                .spawn(menu_panel(Menu::Regions, 330.0))
                 .with_children(fill_regions_panel);
             column
-                .spawn(panel(Menu::View, 330.0))
+                .spawn(menu_panel(Menu::View, 330.0))
                 .with_children(fill_view_panel);
         });
 }
@@ -715,51 +716,9 @@ fn spawn_option(row: &mut ChildSpawnerCommands, caption: &str, dot: Option<Color
         });
 }
 
-/// The box around the contents of a menu. It scrolls when the window is too low for it.
-fn panel(menu: Menu, width: f32) -> impl Bundle {
-    (
-        ShownFor(Choice::Menu(menu)),
-        CoversMap,
-        TabGroup::new(1),
-        ScrollArea,
-        Node {
-            display: Display::None,
-            width: px(width),
-            min_height: px(0),
-            flex_direction: FlexDirection::Column,
-            row_gap: px(4),
-            padding: UiRect::all(px(16)),
-            border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(11)),
-            overflow: Overflow::scroll_y(),
-            ..default()
-        },
-        BackgroundColor(INK),
-        BorderColor::all(LINE),
-        shadow(),
-    )
-}
-
-/// A row with a label on the left and something else next to it.
-fn row(height: f32) -> Node {
-    Node {
-        height: px(height),
-        flex_shrink: 0.0,
-        align_items: AlignItems::Center,
-        justify_content: JustifyContent::SpaceBetween,
-        column_gap: px(10),
-        ..default()
-    }
-}
-
-/// A line of text or buttons with some space above it.
-fn below(space: f32) -> Node {
-    Node {
-        flex_shrink: 0.0,
-        margin: UiRect::top(px(space)),
-        column_gap: px(8),
-        ..default()
-    }
+/// The box around the contents of a menu, which `show_parts` shows while that menu is open.
+fn menu_panel(menu: Menu, width: f32) -> impl Bundle {
+    (ShownFor(Choice::Menu(menu)), panel(width))
 }
 
 fn fill_map_panel(panel: &mut ChildSpawnerCommands) {
@@ -1178,19 +1137,6 @@ fn fill_regions_panel(panel: &mut ChildSpawnerCommands) {
     });
 }
 
-/// What the keys and the mouse do to the view.
-const CONTROLS: [(&str, &str); 9] = [
-    ("W A S D, arrows", "Fly, faster with Shift"),
-    ("Q  E", "Turn left and right"),
-    ("Mouse wheel", "Zoom"),
-    ("Drag", "Move the map"),
-    ("Drag with wheel", "Look around"),
-    ("T", "Tilted or from above"),
-    ("N", "Face north again"),
-    ("M", "Show or hide markers"),
-    ("B", "Show or hide region borders"),
-];
-
 fn fill_view_panel(panel: &mut ChildSpawnerCommands) {
     panel.spawn((bold("ZOOMED IN", 10.5, MUTED), below(2.0)));
     panel.spawn(options()).with_children(|row| {
@@ -1200,12 +1146,7 @@ fn fill_view_panel(panel: &mut ChildSpawnerCommands) {
     let hint = "Zoom in to fly over the land. Zooming all the way out shows the whole map again.";
     panel.spawn((text(hint, 12.0, MUTED), below(6.0)));
     panel.spawn((bold("CONTROLS", 10.5, MUTED), below(9.0)));
-    for (input, effect) in CONTROLS {
-        panel.spawn(row(21.0)).with_children(|row| {
-            row.spawn(text(input, 13.0, PAPER));
-            row.spawn(text(effect, 13.0, MUTED));
-        });
-    }
+    explain_controls(panel);
     panel.spawn(below(8.0)).with_children(|row| {
         row.spawn(button(Look::Quiet))
             .with_child(text("Face north", 14.0, PAPER))
@@ -1309,8 +1250,8 @@ fn fill_paint_page(page: &mut ChildSpawnerCommands, layer: Layer) {
         |caption, terrain: Option<_>, depth| (caption, terrain.map(color), Choice::Depth(depth));
     let form =
         |caption, terrain: Option<_>, form| (caption, terrain.map(color), Choice::Form(form));
-    let coating = |caption, coating| {
-        let color = color_of_coating(coating);
+    let coating = |caption, coating: Coating| {
+        let color = coating.color();
         (caption, color, Choice::Coating(coating))
     };
     let rows = match layer {

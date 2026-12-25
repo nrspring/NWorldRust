@@ -6,15 +6,12 @@
 use std::f32::consts::TAU;
 
 use bevy::math::Vec2;
-
-use crate::{
-    by_hand::Wishes,
-    flow::Stream,
+use world_view_bevy::{
     grid::{NOWHERE, smooth_step},
-    lakes::Lake,
     noise::{Noise, Rng},
-    waterways::Site,
 };
+
+use crate::{by_hand::Wishes, flow::Stream, lakes::Lake, waterways::Site};
 
 /// What `Site::spring` returns for the fewest and the most rivers.
 const SPRINGS: (f32, f32) = (3500.0, 60.0);

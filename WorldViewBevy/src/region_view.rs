@@ -3,10 +3,11 @@
 use bevy::prelude::*;
 
 use crate::{
+    Step,
     camera::Viewpoint,
-    controls::{Keys, Pointer, control_viewpoint},
-    division::RegionId,
+    controls::{Keys, Pointer},
     map::WorldMap,
+    region::RegionId,
 };
 
 pub struct RegionViewPlugin;
@@ -16,7 +17,8 @@ impl Plugin for RegionViewPlugin {
         app.init_resource::<RegionView>().add_systems(
             Update,
             (use_key, mark_region)
-                .after(control_viewpoint)
+                .after(Step::Navigate)
+                .before(Step::Show)
                 .run_if(resource_exists::<WorldMap>),
         );
     }

@@ -1,13 +1,16 @@
 //! Making lakes and rivers by hand, with clicks on the map.
 
 use bevy::prelude::*;
+use world_view_bevy::{
+    Step,
+    camera::Viewpoint,
+    controls::Clicks,
+    map::{SHORE, WorldMap},
+};
 
 use crate::{
     by_hand::{ByHand, What, reach},
-    camera::Viewpoint,
-    controls::{Clicks, control_viewpoint},
     ground::EditGround,
-    map::{SHORE, WorldMap},
 };
 
 pub struct RiverToolsPlugin;
@@ -17,7 +20,7 @@ impl Plugin for RiverToolsPlugin {
         app.init_resource::<RiverTools>().add_systems(
             Update,
             use_tools
-                .after(control_viewpoint)
+                .after(Step::Navigate)
                 .run_if(resource_exists::<WorldMap>),
         );
     }
@@ -98,9 +101,10 @@ fn has_fresh_water(map: &WorldMap, place: UVec2) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use world_view_bevy::map::{Surface, Terrain};
+
     use super::*;
     use crate::{
-        map::{Surface, Terrain},
         rivers::Rivers,
         testing::{app, click, create_map, drag, paint, terrain},
     };

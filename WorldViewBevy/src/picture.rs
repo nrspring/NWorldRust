@@ -24,14 +24,14 @@ use bevy::{
 };
 
 use crate::{
-    brush::Coating,
+    Step,
     distance::inflate,
-    division::{RegionId, RegionKind},
     grid::smooth_step,
     map::{
-        Biome, Covering, DRY, ELEVATIONS_PER_PIXEL, Elevation, FRESH_PER_PIXEL, MapChanged,
-        Mineral, SHORE, Terrain, WorldMap,
+        Covering, DRY, ELEVATIONS_PER_PIXEL, Elevation, FRESH_PER_PIXEL, MapChanged, Mineral,
+        SHORE, Terrain, WorldMap,
     },
+    region::{RegionKind, RegionMap},
 };
 
 /// Red, green, blue and alpha, as sRGB.
@@ -113,6 +113,7 @@ impl Plugin for PicturePlugin {
                 Update,
                 (draw_map, draw_regions)
                     .chain()
+                    .in_set(Step::Draw)
                     .run_if(resource_exists::<WorldMap>),
             );
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
@@ -142,7 +143,7 @@ pub struct MapPictures {
     /// The number of the region that every pixel belongs to. As long as there are no regions, this
     /// can have anything on it.
     pub regions: Handle<Image>,
-    drawn_regions: Arc<Vec<RegionId>>,
+    drawn_regions: Arc<RegionMap>,
     /// Whether there is anything on the one with the shores.
     has_fresh: bool,
     has_cover: bool,
@@ -194,19 +195,6 @@ pub fn color(terrain: Terrain) -> Color {
     }
 }
 
-/// The color of what the brush covers land with, unless that is different everywhere.
-pub fn color_of_coating(coating: Coating) -> Option<Color> {
-    let color = match coating {
-        Coating::Biome(Biome::Grassland) | Coating::Open => return Some(color(Terrain::Lowland)),
-        Coating::Biome(Biome::Desert) => DESERT,
-        Coating::Biome(Biome::Snow) => SNOW,
-        Coating::Forest => FOREST,
-        Coating::Generated => return None,
-    };
-    let [red, green, blue] = color.to_array().map(|part| part as u8);
-    Some([red, green, blue, 255])
-}
-
 /// The color that stands for a mineral.
 pub fn color_of_mineral(mineral: Mineral) -> Color {
     match mineral {
@@ -253,7 +241,7 @@ pub fn snow_line(map: Vec2) -> f32 {
     SNOW_LINE * map.element_product().sqrt()
 }
 
-pub fn draw_map(
+fn draw_map(
     mut changes: MessageReader<MapChanged>,
     map: Res<WorldMap>,
     mut patches: ResMut<Patches>,
@@ -298,7 +286,7 @@ pub fn draw_map(
 }
 
 /// The regions change all at once, and not at the same time as the rest of the map.
-pub fn draw_regions(
+fn draw_regions(
     map: Res<WorldMap>,
     mut patches: ResMut<Patches>,
     mut pictures: ResMut<MapPictures>,
@@ -314,6 +302,7 @@ pub fn draw_regions(
             level: 0,
             area: map.area(),
             bytes: regions
+                .ids()
                 .iter()
                 .flat_map(|it| it.raw().to_le_bytes())
                 .collect(),
@@ -322,8 +311,9 @@ pub fn draw_regions(
 }
 
 impl MapPictures {
-    pub fn has_regions(&self) -> bool {
-        !self.drawn_regions.is_empty()
+    /// The regions that are on them.
+    pub fn drawn_regions(&self) -> &RegionMap {
+        &self.drawn_regions
     }
 
     /// Makes pictures that have nothing on them yet.

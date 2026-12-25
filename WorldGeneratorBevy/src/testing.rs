@@ -18,30 +18,32 @@ use bevy::{
     ui::RelativeCursorPosition,
     window::{PrimaryWindow, WindowCloseRequested},
 };
+use world_view_bevy::{
+    camera::Viewpoint,
+    controls::ControlsPlugin,
+    map::{
+        Deposit, Elevation, Form, Layer, MapChanged, MapOpened, MapPlugin, Paint, Surface, Terrain,
+        WorldMap,
+    },
+    minimap::Minimap,
+    widgets::CoversMap,
+};
 
 use crate::{
-    camera::Viewpoint,
     climate::Climate,
     closing::ClosingPlugin,
-    controls::ControlsPlugin,
     deposit_tools::DepositToolsPlugin,
     deposits::{Deposits, DepositsPlugin},
-    files::{FilesPlugin, SaveTo},
+    files::{CreateMap, FilesPlugin, SaveTo},
     generation::{Continents, EditContinents, GenerationPlugin, Work},
     ground::{EditGround, GroundPlugin, GroundWork},
     history::{Change, Direction, History, HistoryPlugin, go},
-    map::{
-        CreateMap, Deposit, Elevation, Form, Layer, MapChanged, MapOpened, MapPlugin, Paint,
-        Surface, Terrain, WorldMap,
-    },
-    minimap::Minimap,
     mountains::Mountains,
     paint::{PaintPlugin, Stroke},
     regions::{EditRegions, RegionWork, Regions, RegionsPlugin},
     river_tools::RiverToolsPlugin,
     rivers::Rivers,
     water::WaterPlugin,
-    widgets::CoversMap,
 };
 
 /// Everything except for what is drawn, with a window but without a map.

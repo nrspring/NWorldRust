@@ -11,12 +11,14 @@
 use std::{cmp::Reverse, sync::Mutex};
 
 use bevy::math::{URect, UVec2, Vec2};
+use world_view_bevy::{
+    grid::{Grid, NOWHERE, pixel_size, share_out},
+    noise::Noise,
+};
 
 use crate::{
     flow::{Flow, Stream},
-    grid::{Grid, NOWHERE, pixel_size, share_out},
     landscape::Progress,
-    noise::Noise,
 };
 
 /// The coarsest grid has cells that are at most this large, in units.

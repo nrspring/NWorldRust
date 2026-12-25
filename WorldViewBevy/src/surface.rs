@@ -24,18 +24,17 @@ use bevy::{
 };
 
 use crate::{
-    brush::Shape,
-    camera::{Viewpoint, aim_camera, to_world},
-    division::RegionKind,
+    Step,
+    camera::{Viewpoint, to_world},
     map::{Mineral, Terrain, WorldMap},
-    paint::{Mark, mark_place},
+    mark::{Mark, Shape},
     picture::{
         self, COLD_FOREST, DEEP_FRESH_WATER, DEEP_FROM, DESERT, DESERT_HILLS, DESERT_ROCK,
         DRY_FOREST, FOREST, MapPictures, SHADE, SNOW, SNOWY_HILLS, STEPPE, SUN, TUNDRA,
-        color_of_mineral, color_of_region, draw_map, draw_regions, snow_line, step_height,
+        color_of_mineral, color_of_region, snow_line, step_height,
     },
+    region::{RegionKind, RegionMap},
     region_view::RegionView,
-    regions::RegionWork,
     sky::{Air, linear, linear_color, shader_path},
 };
 
@@ -70,14 +69,12 @@ impl Plugin for SurfacePlugin {
         app.add_plugins(MaterialPlugin::<LandMaterial<Surface>>::default())
             .init_resource::<MaterialFor<Surface>>()
             .init_resource::<Ground>()
+            .init_resource::<Mark>()
             .add_systems(
                 Update,
                 (show_look::<Surface>, lay_tiles)
                     .chain()
-                    .after(draw_map)
-                    .after(draw_regions)
-                    .after(aim_camera)
-                    .after(mark_place)
+                    .in_set(Step::Show)
                     .run_if(resource_exists::<Viewpoint>)
                     .run_if(resource_exists::<WorldMap>),
             );
@@ -124,16 +121,14 @@ struct Look {
 }
 
 impl Look {
-    /// `regions` says how to show them, if there are any.
     fn new(
         viewpoint: &Viewpoint,
         mark: Mark,
         window_scale: f32,
-        regions: Option<&RegionView>,
-        region_work: &RegionWork,
+        (regions, view): (&RegionMap, &RegionView),
     ) -> Self {
-        let has_colors = regions.is_some_and(|view| view.has_colors);
-        let has_borders = has_colors || regions.is_some_and(|view| view.has_borders);
+        let has_colors = view.has_colors && !regions.is_empty();
+        let has_borders = has_colors || view.has_borders && !regions.is_empty();
         let map = viewpoint.map();
         let from_picture = |color: Vec3| {
             let [red, green, blue] = color.to_array().map(|part| part / 255.0);
@@ -183,15 +178,13 @@ impl Look {
             }),
             window_scale,
             region_borders: if has_borders { REGION_BORDER } else { 0.0 },
-            marked_region: regions
-                .and_then(|view| view.marked)
-                .map_or(0, |region| region.raw().into()),
+            marked_region: view.marked.map_or(0, |region| region.raw().into()),
             region_colors: RegionKind::ALL.map(|kind| {
                 let [red, green, blue, _] = color_of_region(kind);
                 let share = if has_colors { REGION_COLOR } else { 0.0 };
                 linear(Color::srgb_u8(red, green, blue)).extend(share)
             }),
-            region_widths: RegionKind::ALL.map(|kind| region_work.width(kind)).into(),
+            region_widths: RegionKind::ALL.map(|kind| regions.width(kind)).into(),
         }
     }
 }
@@ -323,13 +316,12 @@ pub fn show_look<T: OnMap>(
     viewpoint: Res<Viewpoint>,
     window: Single<&Window, With<PrimaryWindow>>,
     mark: Res<Mark>,
-    (region_view, region_work): (Res<RegionView>, Res<RegionWork>),
+    region_view: Res<RegionView>,
     mut current: ResMut<MaterialFor<T>>,
     mut materials: ResMut<Assets<LandMaterial<T>>>,
 ) {
-    let regions = pictures.has_regions().then_some(&*region_view);
-    let scale = window.scale_factor();
-    let look = Look::new(&viewpoint, *mark, scale, regions, &region_work);
+    let regions = (pictures.drawn_regions(), &*region_view);
+    let look = Look::new(&viewpoint, *mark, window.scale_factor(), regions);
     let is_up_to_date = materials.get(&current.0).is_some_and(|material| {
         material.look == look
             && material.colors == pictures.colors

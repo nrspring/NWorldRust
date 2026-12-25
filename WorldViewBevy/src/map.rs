@@ -1,4 +1,4 @@
-//! The world itself. Nothing in here knows how the map is drawn.
+//! The world itself. Nothing in here knows how the map is drawn, or where it comes from.
 
 use std::{ops::Range, sync::Arc};
 
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     distance::{self, FAR, measure},
-    division::RegionId,
+    region::{RegionId, RegionMap},
     shallows::{self, Shallows, USUAL},
 };
 
@@ -56,7 +56,6 @@ pub enum Terrain {
     FreshWater,
 }
 
-#[cfg(test)]
 impl Terrain {
     pub fn is_land(self) -> bool {
         match self {
@@ -323,12 +322,6 @@ impl Paint {
     }
 }
 
-/// Asks for a new map that is entirely deep water. It replaces the one that is open.
-#[derive(Event)]
-pub struct CreateMap {
-    pub size: UVec2,
-}
-
 /// Tells that there is another map now, wherever it came from.
 #[derive(Event)]
 pub struct MapOpened {
@@ -342,6 +335,15 @@ pub struct MapChanged {
     pub area: URect,
 }
 
+/// Shows a map, instead of the one that was there before.
+pub fn open(world: &mut World, map: WorldMap) {
+    let area = map.area();
+    world.insert_resource(map);
+    world.write_message(MapChanged { area });
+    world.trigger(MapOpened { size: area.size() });
+    world.flush();
+}
+
 pub struct MapPlugin;
 
 impl Plugin for MapPlugin {
@@ -351,7 +353,7 @@ impl Plugin for MapPlugin {
 }
 
 /// A `width` x `height` grid of pixels, stored row by row from the north-west corner.
-/// It doesn't exist until the user has chosen its size.
+/// It doesn't exist until there is a map to show (see `open`).
 ///
 /// `width` runs west to east and `height` runs north to south. Neither is elevation.
 #[derive(Resource)]
@@ -387,8 +389,7 @@ pub struct WorldMap {
     widths_seed: Option<u32>,
     /// Up to which distance from land water is shallow, for each width.
     reaches: [u16; 256],
-    /// Which region each pixel belongs to. This is empty as long as there are none.
-    regions: Arc<Vec<RegionId>>,
+    regions: Arc<RegionMap>,
 }
 
 impl WorldMap {
@@ -615,18 +616,18 @@ impl WorldMap {
         }
     }
 
-    /// Which region each pixel belongs to, or nothing at all if there are none. After a change
-    /// to the map, it takes a while until they fit again (see `regions.rs`).
-    pub fn regions(&self) -> &Arc<Vec<RegionId>> {
+    /// The regions that the map is divided into, if there are any. They don't change by
+    /// themselves when the map does.
+    pub fn regions(&self) -> &Arc<RegionMap> {
         &self.regions
     }
 
     pub fn region_at(&self, index: usize) -> Option<RegionId> {
-        self.regions.get(index).copied()
+        self.regions.ids().get(index).copied()
     }
 
-    pub fn set_regions(&mut self, regions: Arc<Vec<RegionId>>) {
-        assert!(regions.is_empty() || regions.len() == self.elevations.len());
+    pub fn set_regions(&mut self, regions: Arc<RegionMap>) {
+        assert!(regions.is_empty() || regions.ids().len() == self.elevations.len());
         self.regions = regions;
     }
 

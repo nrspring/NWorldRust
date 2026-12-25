@@ -1,15 +1,18 @@
-//! The look of the menus: colors, text, buttons, number fields and sliders.
+//! The look of the menus: colors, text, panels, buttons, number fields and sliders.
 
 use bevy::{
     asset::uuid_handle,
-    input_focus::{InputFocus, InputFocusVisible, tab_navigation::TabIndex},
+    input_focus::{
+        InputFocus, InputFocusVisible,
+        tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin},
+    },
     picking::hover::Hovered,
     prelude::*,
     text::{EditableText, EditableTextFilter, TextCursorStyle},
     ui::{InteractionDisabled, Pressed, RelativeCursorPosition},
     ui_widgets::{
-        Button, SelectAllOnFocus, Slider, SliderPrecision, SliderRange, SliderStep, SliderThumb,
-        SliderValue, TextInput, TrackClick,
+        Button, ScrollArea, SelectAllOnFocus, Slider, SliderPrecision, SliderRange, SliderStep,
+        SliderThumb, SliderValue, TextInput, TrackClick,
     },
 };
 
@@ -45,14 +48,21 @@ impl Plugin for WidgetsPlugin {
                 .insert(id, Font::from_bytes(data))
                 .expect("both ids are always valid");
         }
-        app.add_systems(PostUpdate, (color_buttons, color_fields, outline_focus));
+        app.add_plugins(TabNavigationPlugin)
+            .add_systems(PostUpdate, (color_buttons, color_fields, outline_focus));
     }
 }
 
 /// Something that lies on top of the map. The mouse doesn't reach the map through it.
-#[derive(Component)]
+#[derive(Component, Default)]
 #[require(RelativeCursorPosition)]
 pub struct CoversMap;
+
+/// Something that covers the whole window, such as a question. Until it is gone, keys do nothing
+/// to what is behind it.
+#[derive(Component, Default)]
+#[require(CoversMap)]
+pub struct Modal;
 
 pub fn text(content: impl Into<String>, size: f32, color: Color) -> (Text, TextFont, TextColor) {
     (
@@ -70,6 +80,51 @@ pub fn bold(content: impl Into<String>, size: f32, color: Color) -> (Text, TextF
 pub fn shadow() -> BoxShadow {
     let color = Color::BLACK.with_alpha(0.45);
     BoxShadow::new(color, px(0), px(6), px(0), px(18))
+}
+
+/// The box around the contents of a menu. It scrolls when the window is too low for it.
+pub fn panel(width: f32) -> impl Bundle {
+    (
+        CoversMap,
+        TabGroup::new(1),
+        ScrollArea,
+        Node {
+            width: px(width),
+            min_height: px(0),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(4),
+            padding: UiRect::all(px(16)),
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(11)),
+            overflow: Overflow::scroll_y(),
+            ..default()
+        },
+        BackgroundColor(INK),
+        BorderColor::all(LINE),
+        shadow(),
+    )
+}
+
+/// A row in a panel, with a label on the left and something else next to it.
+pub fn row(height: f32) -> Node {
+    Node {
+        height: px(height),
+        flex_shrink: 0.0,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::SpaceBetween,
+        column_gap: px(10),
+        ..default()
+    }
+}
+
+/// A line of text or buttons in a panel, with some space above it.
+pub fn below(space: f32) -> Node {
+    Node {
+        flex_shrink: 0.0,
+        margin: UiRect::top(px(space)),
+        column_gap: px(8),
+        ..default()
+    }
 }
 
 /// The ring around a widget that the keyboard acts on. See `outline_focus`.

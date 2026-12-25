@@ -6,15 +6,14 @@ use std::{
 };
 
 use bevy::{input_focus::InputFocus, prelude::*, text::EditableText};
+use world_view_bevy::{map::WorldMap, shortcuts::Shortcuts};
 
 use crate::{
     files::ClosedMap,
     generation::PastContinents,
     ground::PastSettings,
-    map::WorldMap,
     paint::{Painting, Stroke},
     regions::PastRegions,
-    shortcuts::Shortcuts,
     water::Water,
 };
 
@@ -228,10 +227,12 @@ mod tests {
         keyboard::{Key, KeyboardInput},
     };
 
+    use world_view_bevy::map::{Paint, Surface, Terrain};
+
     use super::*;
     use crate::{
+        files::CreateMap,
         generation::{Continents, EditContinents},
-        map::{CreateMap, Paint, Surface, Terrain},
         testing::{app, create_map, settle, terrain},
     };
 

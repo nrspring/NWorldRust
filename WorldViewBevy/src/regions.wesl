@@ -2,7 +2,7 @@
 
 import package::land::{look, regions};
 
-/// How many bits of the number of a region aren't for its kind, as in `division.rs`.
+/// How many bits of the number of a region aren't for its kind, as in `region.rs`.
 const NUMBER_BITS: u32 = 14u;
 
 /// Half of how wide the lines are at least, in map pixels and in pixels of the window.

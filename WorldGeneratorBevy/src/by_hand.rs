@@ -6,13 +6,9 @@
 
 use bevy::math::{UVec2, Vec2};
 use serde::{Deserialize, Serialize};
+use world_view_bevy::grid::{NOWHERE, pixel_size};
 
-use crate::{
-    courses::mark_rivers,
-    grid::{NOWHERE, pixel_size},
-    lakes::Plan,
-    waterways::Site,
-};
+use crate::{courses::mark_rivers, lakes::Plan, waterways::Site};
 
 /// Something that the user did with one click.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -159,12 +155,15 @@ impl Site<'_> {
 
 #[cfg(test)]
 mod tests {
+    use world_view_bevy::{
+        grid::Grid,
+        map::{Landform, Relief, SHORE},
+    };
+
     use super::*;
     use crate::{
         continents::{self, ContinentSettings},
-        grid::Grid,
         landscape::{self, MountainSettings, Progress},
-        map::{Landform, Relief, SHORE},
         waterways::{self, Facts, RiverSettings, Waterways},
     };
 

@@ -9,13 +9,13 @@
 
 use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
-
-use crate::{
+use world_view_bevy::{
     grid::{Grid, pixel_size, smooth_step},
     map::{Amount, Deposit, EXTREME, FRESH_PER_PIXEL, Landform, Mineral, SHORE, WorldMap},
     noise::{Noise, Rng},
-    waterways::BANKS,
 };
+
+use crate::waterways::BANKS;
 
 /// Everything that decides which deposits there are. Unless noted, a setting runs from 0 to 1.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -490,10 +490,11 @@ fn sample(map: &WorldMap, x: u32, y: u32) -> Sample {
 mod tests {
     use bevy::math::UVec2;
 
+    use world_view_bevy::map::Relief;
+
     use super::*;
-    use crate::{
-        map::Relief,
-        testing::{app, create_map, edit_climate, edit_continents, edit_mountains, edit_rivers},
+    use crate::testing::{
+        app, create_map, edit_climate, edit_continents, edit_mountains, edit_rivers,
     };
 
     /// A map with everything that matters to deposits.

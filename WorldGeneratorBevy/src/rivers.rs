@@ -8,11 +8,13 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
+use world_view_bevy::{
+    map::{Elevation, Relief},
+    packed::PackedRivers,
+};
 
 use crate::{
     by_hand::ByHand,
-    map::{Elevation, Relief},
-    numbers, runs,
     waterways::{Facts, RiverSettings},
 };
 
@@ -59,7 +61,7 @@ pub struct Laid {
     pub facts: Facts,
     /// It is small enough to keep some older ones around.
     #[serde(with = "crate::shared")]
-    changes: Arc<PackedChanges>,
+    changes: Arc<PackedRivers>,
 }
 
 fn yes() -> bool {
@@ -80,7 +82,7 @@ impl Laid {
             added: rivers.added,
             by_hand: rivers.by_hand.clone(),
             facts,
-            changes: Arc::new(PackedChanges::new(before, after, width as usize)),
+            changes: Arc::new(PackedRivers::new(before, after, width)),
         }
     }
 
@@ -91,54 +93,21 @@ impl Laid {
             && self.by_hand == rivers.by_hand
     }
 
-    /// Makes the changes to the ground that they were made for. Fails if that is another one.
-    pub fn apply(&self, relief: &mut Relief, size: UVec2) -> Option<()> {
-        self.changes.apply(relief, size)
-    }
-}
-
-/// What lakes and rivers change about a `Relief`, in short. `numbers.rs` explains the texts, and
-/// `runs.rs` the list.
-#[derive(Serialize, Deserialize)]
-struct PackedChanges {
-    /// How much higher the ground is now.
-    elevations: String,
-    fresh: String,
-    on_paint: Vec<u32>,
-}
-
-impl PackedChanges {
-    fn new(before: &[Elevation], after: &Relief, width: usize) -> Self {
-        let fresh: Vec<i16> = after.fresh.iter().map(|&it| it.into()).collect();
-        Self {
-            elevations: numbers::pack_changes(before, &after.elevations, width),
-            fresh: numbers::pack(&fresh, width),
-            on_paint: runs::pack(after.on_paint.iter().copied()),
-        }
-    }
-
-    fn apply(&self, relief: &mut Relief, size: UVec2) -> Option<()> {
-        let pixels = size.element_product() as usize;
-        let width = size.x as usize;
-        numbers::apply_changes(&self.elevations, &mut relief.elevations, width)?;
-        let fresh = numbers::unpack(&self.fresh, width, pixels)?;
-        relief.fresh = fresh
-            .into_iter()
-            .map(|it| u8::try_from(it).ok())
-            .collect::<Option<_>>()?;
-        relief.on_paint = runs::unpack(&self.on_paint, pixels)?;
-        Some(())
+    /// The changes to the ground that they were made for.
+    pub fn packed(&self) -> &PackedRivers {
+        &self.changes
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use world_view_bevy::map::{Surface, Terrain, WorldMap};
+
     use super::*;
     use crate::{
         by_hand::What,
         ground::GroundWork,
         history::Direction,
-        map::{Surface, Terrain, WorldMap},
         testing::{
             Looks, app, create_map, edit_continents, edit_mountains, edit_rivers as edit, looks,
             paint, step,

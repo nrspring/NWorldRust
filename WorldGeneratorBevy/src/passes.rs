@@ -6,12 +6,14 @@
 use std::{cmp::Reverse, collections::BinaryHeap, ops::Range};
 
 use bevy::math::{Rect, Vec2};
+use world_view_bevy::{
+    grid::{Areas, Grid, NOWHERE, share_out},
+    noise::{Noise, Rng},
+};
 
 use crate::{
-    grid::{Areas, Grid, NOWHERE, share_out},
     landforms::Landforms,
     landscape::{MountainSettings, Progress},
-    noise::{Noise, Rng},
     ranges::{MountainRange, Near, STEP},
 };
 

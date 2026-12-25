@@ -3,12 +3,7 @@
 
 use bevy::{prelude::*, ui::RelativeCursorPosition};
 
-use crate::{
-    camera::Viewpoint,
-    controls::control_viewpoint,
-    map::WorldMap,
-    picture::{MapPictures, draw_map},
-};
+use crate::{Step, camera::Viewpoint, map::WorldMap, picture::MapPictures};
 
 /// Length of the longer side of the minimap, in window pixels.
 const LONG_SIDE: f32 = 220.0;
@@ -31,13 +26,13 @@ impl Plugin for MinimapPlugin {
             .add_systems(
                 Update,
                 outline_visible_area
-                    .after(control_viewpoint)
+                    .in_set(Step::Show)
                     .run_if(resource_exists::<Viewpoint>),
             )
             .add_systems(
                 Update,
                 show_map
-                    .after(draw_map)
+                    .in_set(Step::Show)
                     .run_if(resource_exists::<WorldMap>)
                     .run_if(resource_changed::<MapPictures>),
             );

@@ -10,11 +10,10 @@ use bevy::{
 };
 
 use crate::{
-    camera::{Viewpoint, aim_camera},
+    Step,
+    camera::Viewpoint,
     controls::Keys,
     map::{Deposit, WorldMap},
-    paint::mark_place,
-    picture::draw_map,
     surface::{LandMaterial, MaterialFor, OnMap, show_look},
 };
 
@@ -31,9 +30,7 @@ impl Plugin for MarkersPlugin {
                 Update,
                 (use_key, show_look::<Marker>, draw_markers)
                     .chain()
-                    .after(draw_map)
-                    .after(aim_camera)
-                    .after(mark_place)
+                    .in_set(Step::Show)
                     .run_if(resource_exists::<Viewpoint>)
                     .run_if(resource_exists::<WorldMap>),
             );

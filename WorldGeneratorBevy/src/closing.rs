@@ -8,11 +8,11 @@ use bevy::{
     ui_widgets::Activate,
     window::{PrimaryWindow, WindowCloseRequested},
 };
+use world_view_bevy::widgets::{INK, LINE, Look, MUTED, Modal, PAPER, bold, button, shadow, text};
 
 use crate::{
     files::{FileAction, MapFile, Unsaved, finish_dialog},
     history::History,
-    widgets::{CoversMap, INK, LINE, Look, MUTED, PAPER, bold, button, shadow, text},
 };
 
 pub struct ClosingPlugin;
@@ -37,7 +37,8 @@ impl Plugin for ClosingPlugin {
 /// The question whether to save before closing. It covers the whole window, so that nothing
 /// behind it can be used until it is answered.
 #[derive(Component)]
-pub struct Question;
+#[require(Modal)]
+struct Question;
 
 /// What a button in the question does.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +104,6 @@ fn spawn_question(commands: &mut Commands, whats_unsaved: String) {
     commands
         .spawn((
             Question,
-            CoversMap,
             // Keeps the Tab key inside.
             TabGroup::modal(),
             GlobalZIndex(1),
@@ -196,10 +196,11 @@ mod tests {
         keyboard::{Key, KeyboardInput},
     };
 
+    use world_view_bevy::map::{Layer, Surface, WorldMap};
+
     use super::*;
     use crate::{
         brush::Brush,
-        map::{Layer, Surface, WorldMap},
         paint::Painting,
         saved_map,
         testing::{Folder, app, create_map, paint, save},

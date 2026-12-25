@@ -9,7 +9,7 @@ use bevy::{
     prelude::*,
 };
 
-use crate::closing::Question;
+use crate::widgets::Modal;
 
 /// A key pressed while Ctrl is down.
 pub struct Shortcut {
@@ -24,7 +24,7 @@ pub struct Shortcut {
 pub struct Shortcuts<'w, 's> {
     modifiers: Res<'w, ButtonInput<KeyCode>>,
     keys: MessageReader<'w, 's, KeyboardInput>,
-    questions: Query<'w, 's, (), With<Question>>,
+    questions: Query<'w, 's, (), With<Modal>>,
 }
 
 impl Shortcuts<'_, '_> {

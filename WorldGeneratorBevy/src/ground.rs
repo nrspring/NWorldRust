@@ -16,6 +16,10 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
+use world_view_bevy::{
+    map::{Deposit, Form, Layer, MapChanged, Relief, Surface, WorldMap},
+    packed::PackedGround,
+};
 
 use crate::{
     climate::{Climate, Weathered},
@@ -23,7 +27,6 @@ use crate::{
     generation::{Continents, Work, grow_continents},
     history::{Change, History},
     landscape::{self, Progress},
-    map::{Deposit, Form, Layer, MapChanged, Relief, Surface, WorldMap},
     molding::{self, Style},
     mountains::{Molded, Mountains, Raised},
     paint::{Painting, paint_strokes},
@@ -72,20 +75,13 @@ pub struct Ground {
 impl Ground {
     /// Puts it together. Fails if it doesn't belong to a map of this size.
     pub fn relief(&self, size: UVec2) -> Option<Relief> {
-        let mut relief = match &self.raised {
-            Some(raised) => raised.relief(size)?,
-            None => Relief::flat(size.element_product() as usize),
+        let ground = PackedGround {
+            mountains: self.raised.as_ref().map(Raised::packed),
+            forms: self.molded.as_ref().map(Molded::packed),
+            rivers: self.laid.as_ref().map(Laid::packed),
+            cover: self.weathered.as_ref().map(Weathered::packed),
         };
-        if let Some(molded) = &self.molded {
-            molded.apply(&mut relief, size)?;
-        }
-        if let Some(laid) = &self.laid {
-            laid.apply(&mut relief, size)?;
-        }
-        if let Some(weathered) = &self.weathered {
-            weathered.apply(&mut relief, size)?;
-        }
-        Some(relief)
+        ground.unpack(size)
     }
 }
 
@@ -455,7 +451,7 @@ impl Plan {
             let outcome = weather::generate(settings, size, &self.land, &relief, &self.growing)?;
             let weathered = Weathered::new(settings.clone(), &outcome);
             // The map gets it the same way as when it is opened later.
-            weathered.apply(&mut relief, size).expect(SAME_MAP);
+            relief.cover = weathered.packed().unpack(size).expect(SAME_MAP);
             ground.weathered = Some(weathered);
         }
         if let Some(landforms) = generated {

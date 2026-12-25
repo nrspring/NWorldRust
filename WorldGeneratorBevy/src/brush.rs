@@ -1,10 +1,11 @@
 //! The brush for painting on the map, and which pixels it touches.
 
 use bevy::prelude::*;
-
-use crate::{
-    map::{Biome, Depth, Form, Landform, Layer, Paint, Surface, WorldMap},
+use world_view_bevy::{
+    map::{Biome, Depth, Form, Landform, Layer, Paint, Surface, Terrain, WorldMap},
+    mark::Shape,
     noise::Noise,
+    picture::{self, DESERT, FOREST, SNOW},
 };
 
 /// How far a fully ragged edge can reach into the brush, as a share of half its width.
@@ -16,12 +17,6 @@ const RAGGED_WIDTHS: (f32, f32) = (3.0, 16.0);
 
 const NOISE: Noise = Noise::new(20_260);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shape {
-    Round,
-    Square,
-}
-
 /// What the brush covers land with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Coating {
@@ -31,6 +26,23 @@ pub enum Coating {
     Open,
     /// Not painted. It is what was generated there.
     Generated,
+}
+
+impl Coating {
+    /// Its color on the map, unless that is different everywhere.
+    pub fn color(self) -> Option<picture::Color> {
+        let color = match self {
+            Self::Biome(Biome::Grassland) | Self::Open => {
+                return Some(picture::color(Terrain::Lowland));
+            }
+            Self::Biome(Biome::Desert) => DESERT,
+            Self::Biome(Biome::Snow) => SNOW,
+            Self::Forest => FOREST,
+            Self::Generated => return None,
+        };
+        let [red, green, blue] = color.to_array().map(|part| part as u8);
+        Some([red, green, blue, 255])
+    }
 }
 
 #[derive(Resource)]

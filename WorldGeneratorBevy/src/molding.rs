@@ -9,13 +9,15 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 
 use bevy::math::{URect, UVec2, Vec2};
 use serde::{Deserialize, Serialize};
+use world_view_bevy::{
+    grid::{Grid, NOWHERE},
+    map::{ELEVATIONS_PER_PIXEL, Elevation, Form, LOWEST_LAND, Landform, Relief},
+    noise::{Noise, Rng},
+};
 
 use crate::{
     erosion::{self, BLOCK},
-    grid::{Grid, NOWHERE},
     landscape::{MountainSettings, Progress, limited},
-    map::{ELEVATIONS_PER_PIXEL, Elevation, Form, LOWEST_LAND, Landform, Relief},
-    noise::{Noise, Rng},
     passes::{GRADE, SIDES, SIDES_REACH},
     ranges::{HILLS_RISE, MOUNTAINS_RISE},
 };

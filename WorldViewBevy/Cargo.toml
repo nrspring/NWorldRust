@@ -1,0 +1,10 @@
+[package]
+name = "world_view_bevy"
+version = "0.1.0"
+edition = "2024"
+workspace = "../WorldGeneratorBevy"
+
+[dependencies]
+bevy.workspace = true
+serde.workspace = true
+serde_json.workspace = true

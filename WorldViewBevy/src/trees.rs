@@ -17,10 +17,10 @@ use bevy::{
 };
 
 use crate::{
-    camera::{Viewpoint, aim_camera, to_world},
+    Step,
+    camera::{Viewpoint, to_world},
     map::WorldMap,
-    paint::mark_place,
-    picture::{MapPictures, draw_map},
+    picture::MapPictures,
     surface::{LandMaterial, MaterialFor, OnMap, show_look},
 };
 
@@ -54,9 +54,7 @@ impl Plugin for TreesPlugin {
                 Update,
                 (show_look::<Tree>, lay_tiles)
                     .chain()
-                    .after(draw_map)
-                    .after(aim_camera)
-                    .after(mark_place)
+                    .in_set(Step::Show)
                     .run_if(resource_exists::<Viewpoint>)
                     .run_if(resource_exists::<WorldMap>),
             );

@@ -9,12 +9,15 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
+use world_view_bevy::{
+    map::{Elevation, Relief},
+    numbers,
+    packed::PackedMountains,
+};
 
 use crate::{
     landscape::{Facts, MountainSettings},
-    map::{Elevation, Landform, Relief},
     molding::Style,
-    numbers, runs,
 };
 
 /// The mountains the user wants. Any change to this reaches the map by itself. The user makes
@@ -33,7 +36,7 @@ pub struct Raised {
     pub facts: Facts,
     /// What the map has in full. It is small enough to keep some older ones around.
     #[serde(with = "crate::shared")]
-    relief: Arc<PackedRelief>,
+    relief: Arc<PackedMountains>,
 }
 
 impl Raised {
@@ -41,52 +44,12 @@ impl Raised {
         Self {
             settings,
             facts,
-            relief: Arc::new(PackedRelief::new(relief, width)),
+            relief: Arc::new(PackedMountains::new(relief, width)),
         }
     }
 
-    /// Fails if this belongs to a map of another size.
-    pub fn relief(&self, size: UVec2) -> Option<Relief> {
-        self.relief.unpack(size)
-    }
-}
-
-/// A `Relief` in short.
-#[derive(Serialize, Deserialize)]
-struct PackedRelief {
-    /// `numbers.rs` explains this, and `runs.rs` the others.
-    elevations: String,
-    hills: Vec<u32>,
-    mountains: Vec<u32>,
-}
-
-impl PackedRelief {
-    fn new(relief: &Relief, width: u32) -> Self {
-        let pixels_with = |wanted| {
-            let landforms = relief.landforms.iter();
-            runs::pack(landforms.map(|&landform| landform == wanted))
-        };
-        Self {
-            elevations: numbers::pack(&relief.elevations, width as usize),
-            hills: pixels_with(Landform::Hills),
-            mountains: pixels_with(Landform::Mountains),
-        }
-    }
-
-    fn unpack(&self, size: UVec2) -> Option<Relief> {
-        let pixels = size.element_product() as usize;
-        let hills = runs::unpack(&self.hills, pixels)?;
-        let mountains = runs::unpack(&self.mountains, pixels)?;
-        let landforms = hills.iter().zip(&mountains).map(|pixel| match pixel {
-            (_, true) => Landform::Mountains,
-            (true, _) => Landform::Hills,
-            _ => Landform::Lowland,
-        });
-        Some(Relief {
-            elevations: numbers::unpack(&self.elevations, size.x as usize, pixels)?,
-            landforms: landforms.collect(),
-            ..Relief::flat(pixels)
-        })
+    pub fn packed(&self) -> &PackedMountains {
+        &self.relief
     }
 }
 
@@ -117,19 +80,20 @@ impl Molded {
         }
     }
 
-    /// Makes the changes to the relief of the mountains. Fails if that is another one.
-    pub fn apply(&self, relief: &mut Relief, size: UVec2) -> Option<()> {
-        numbers::apply_changes(&self.elevations, &mut relief.elevations, size.x as usize)
+    /// The changes to the ground that the mountains leave.
+    pub fn packed(&self) -> &str {
+        &self.elevations
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use world_view_bevy::map::{Surface, Terrain};
+
     use super::*;
     use crate::{
         ground::GroundWork,
         history::Direction,
-        map::{Surface, Terrain},
         testing::{
             app, create_map, edit_continents, edit_mountains as edit, looks, paint, step, terrain,
         },

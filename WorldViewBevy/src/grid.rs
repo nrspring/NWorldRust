@@ -59,6 +59,7 @@ impl Grid {
         Self::over(map, pixels)
     }
 
+    #[allow(clippy::len_without_is_empty, reason = "no grid is empty")]
     pub fn len(&self) -> usize {
         self.width * self.height
     }

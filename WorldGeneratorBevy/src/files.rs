@@ -1,7 +1,7 @@
 //! Creating maps, saving them, and opening them again with the file dialogs of the operating
 //! system.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use bevy::{
     ecs::system::{NonSendMarker, SystemParam, SystemState},
@@ -10,6 +10,11 @@ use bevy::{
     window::{PrimaryWindow, RawHandleWrapper},
 };
 use rfd::AsyncFileDialog;
+use world_view_bevy::{
+    map::{self, Layer, Paint, Relief, WorldMap},
+    saved_map::{EXTENSION, name_of},
+    shortcuts::Shortcuts,
+};
 
 use crate::{
     TITLE,
@@ -18,13 +23,11 @@ use crate::{
     generation::{Continents, Work},
     ground::{GroundWork, PastGround},
     history::{Change, History},
-    map::{CreateMap, Layer, MapChanged, MapOpened, Paint, Relief, WorldMap},
     mountains::Mountains,
     paint::Painting,
     regions::{self, RegionWork, Regions},
     rivers::Rivers,
-    saved_map::{self, EXTENSION, PackedMap, SavedMap},
-    shortcuts::Shortcuts,
+    saved_map::{self, PackedMap, SavedMap},
     water::Water,
 };
 
@@ -41,6 +44,12 @@ impl Plugin for FilesPlugin {
             .add_observer(on_save_to)
             .add_observer(create_map);
     }
+}
+
+/// Asks for a new map that is entirely deep water. It replaces the one that is open.
+#[derive(Event)]
+pub struct CreateMap {
+    pub size: UVec2,
 }
 
 /// What the user can do with files.
@@ -146,11 +155,6 @@ impl Unsaved<'_> {
         let is_changed = self.painting.is_busy() || !self.file.is_up_to_date(&self.history);
         is_changed && !is_blank
     }
-}
-
-fn name_of(path: &Path) -> String {
-    let name = path.file_stem().unwrap_or(path.as_os_str());
-    name.to_string_lossy().into_owned()
 }
 
 fn use_shortcuts(mut shortcuts: Shortcuts, mut actions: MessageWriter<FileAction>) {
@@ -378,8 +382,7 @@ fn replace_map(
     map.set_layers(next.generated, next.relief, next.paint);
     map.set_shallows(next.water.shallows(next.grown.as_ref()));
     map.measure_distances();
-    world.write_message(MapChanged { area: map.area() });
-    world.insert_resource(map);
+    map::open(world, map);
     world.insert_resource(next.continents);
     world.insert_resource(next.water);
     world.insert_resource(next.mountains);
@@ -395,8 +398,6 @@ fn replace_map(
     file.problem = None;
     let path = std::mem::replace(&mut file.path, path);
     let saved = std::mem::replace(&mut file.saved, saved);
-    world.trigger(MapOpened { size });
-    world.flush();
     previous.map(|map| ClosedMap { map, path, saved })
 }
 
@@ -421,18 +422,22 @@ fn show_title(
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, sync::Arc};
+    use std::{fs, path::Path, sync::Arc};
 
     use bevy::ecs::system::RunSystemOnce;
+
+    use world_view_bevy::{
+        deeds::Deed,
+        map::{Amount, Biome, Covering, Deposit, Depth, Form, Mineral, Surface, Terrain},
+        saved_map::read,
+    };
 
     use super::*;
     use crate::{
         by_hand::{ByHand, What},
-        deposits::Deed,
         generation::EditContinents,
         ground::EditGround,
         history::{Direction, go},
-        map::{Amount, Biome, Covering, Deposit, Depth, Form, Mineral, Surface, Terrain},
         testing::{
             self, Folder, app, deposits, edit_climate, edit_deposits, edit_regions, paint,
             paint_cover, paint_form, save, settle, terrain,
@@ -566,6 +571,21 @@ mod tests {
         window.title.clone()
     }
 
+    /// Checks that programs that only show maps, which skip the settings, see the same map.
+    fn check_other_programs(path: &Path, original: &WorldMap) {
+        let map = read(path).unwrap();
+        assert_eq!(map.area(), original.area());
+        assert!(map.terrain(map.area()).eq(original.terrain(map.area())));
+        assert!(map.elevations() == original.elevations());
+        let looks = |map: &WorldMap, index| (map.cover_at(index), map.fresh_at(index));
+        let mut pixels = 0..map.elevations().len();
+        assert!(pixels.all(|index| looks(&map, index) == looks(original, index)));
+        assert!(map.generated() == original.generated() && map.paint() == original.paint());
+        assert!(map.deposits().eq(original.deposits()));
+        assert!(map.shallows() == original.shallows());
+        assert!(map.regions() == original.regions());
+    }
+
     #[test]
     fn a_map_comes_back_exactly_as_it_was() {
         let folder = Folder::new("round-trip");
@@ -574,6 +594,7 @@ mod tests {
         fill(&mut first);
         save(&mut first, &path);
         assert_eq!(first.world().resource::<MapFile>().problem(), None);
+        check_other_programs(&path, first.world().resource());
 
         let mut second = app();
         open(&mut second, &path);

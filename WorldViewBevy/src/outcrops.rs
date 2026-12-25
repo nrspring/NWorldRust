@@ -15,11 +15,11 @@ use bevy::{
 };
 
 use crate::{
-    camera::{Viewpoint, aim_camera, to_world},
+    Step,
+    camera::{Viewpoint, to_world},
     map::{Amount, Deposit, Mineral, WorldMap},
     noise::Rng,
-    paint::mark_place,
-    picture::{MapPictures, SUN, draw_map},
+    picture::{MapPictures, SUN},
     surface::{LandMaterial, MaterialFor, OnMap, show_look},
 };
 
@@ -50,9 +50,7 @@ impl Plugin for OutcropsPlugin {
                 Update,
                 (show_look::<Rocks>, show_look::<Soil>, show_outcrops)
                     .chain()
-                    .after(draw_map)
-                    .after(aim_camera)
-                    .after(mark_place)
+                    .in_set(Step::Show)
                     .run_if(resource_exists::<Viewpoint>)
                     .run_if(resource_exists::<WorldMap>),
             );

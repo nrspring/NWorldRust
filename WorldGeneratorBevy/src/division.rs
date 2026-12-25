@@ -9,16 +9,17 @@
 //! What happens by chance is always the same in the same place. So when the user paints
 //! something, the regions further away stay as they are.
 
-use std::{collections::BTreeMap, num::NonZeroU16};
+use std::collections::BTreeMap;
 
 use bevy::math::{IVec2, UVec2, Vec2};
 use serde::{Deserialize, Serialize};
-
-use crate::{
+use world_view_bevy::{
     grid::{Grid, pixel_size},
-    landscape::Progress,
     noise::{Noise, Rng},
+    region::{RegionId, RegionKind},
 };
+
+use crate::landscape::Progress;
 
 /// Everything that decides how a map is divided. Unless noted, a setting runs from 0 to 1.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,58 +51,6 @@ impl Default for RegionSettings {
             winding: 0.5,
             along_rivers: 0.5,
         }
-    }
-}
-
-/// What a region consists of. No region has more than one kind of ground.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RegionKind {
-    #[default]
-    DeepWater,
-    ShallowWater,
-    Mountains,
-    /// Everything that can be crossed on foot. Lakes and rivers belong to the land around them.
-    Land,
-}
-
-impl RegionKind {
-    pub const ALL: [Self; 4] = [
-        Self::DeepWater,
-        Self::ShallowWater,
-        Self::Mountains,
-        Self::Land,
-    ];
-}
-
-/// Which region a pixel belongs to. The two highest bits are for the kind of the region, and the
-/// others for its number. The numbers start at 1, and no two regions on a map have the same.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct RegionId(NonZeroU16);
-
-impl RegionId {
-    const NUMBER_BITS: u32 = 14;
-
-    /// How many regions there can be on a map.
-    const MOST: usize = (1 << Self::NUMBER_BITS) - 1;
-
-    fn new(kind: RegionKind, number: usize) -> Self {
-        assert!((1..=Self::MOST).contains(&number));
-        let raw = (kind as u16) << Self::NUMBER_BITS | number as u16;
-        Self(NonZeroU16::new(raw).expect("the number isn't 0"))
-    }
-
-    /// The region that `raw` stands for, if any does.
-    pub fn from_raw(raw: u16) -> Option<Self> {
-        let number = usize::from(raw) & Self::MOST;
-        (number > 0).then_some(Self(NonZeroU16::new(raw)?))
-    }
-
-    pub fn raw(self) -> u16 {
-        self.0.get()
-    }
-
-    pub fn kind(self) -> RegionKind {
-        RegionKind::ALL[usize::from(self.raw() >> Self::NUMBER_BITS)]
     }
 }
 
@@ -809,18 +758,6 @@ mod tests {
         for (region, site) in regions.iter().zip(sites) {
             assert_eq!(region.kind(), site.kind);
         }
-    }
-
-    #[test]
-    fn ids_say_what_kind_a_region_is() {
-        for kind in RegionKind::ALL {
-            let id = RegionId::new(kind, 123);
-            assert_eq!((id.kind(), id.raw() & 0x3FFF), (kind, 123));
-            assert_eq!(RegionId::from_raw(id.raw()), Some(id));
-        }
-        // The number is missing in these.
-        assert_eq!(RegionId::from_raw(0), None);
-        assert_eq!(RegionId::from_raw(3 << 14), None);
     }
 
     #[test]

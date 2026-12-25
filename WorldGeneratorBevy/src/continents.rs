@@ -14,11 +14,9 @@ use std::{
 
 use bevy::math::{UVec2, Vec2};
 use serde::{Deserialize, Serialize};
+use world_view_bevy::noise::{Noise, Rng};
 
-use crate::{
-    noise::{Noise, Rng},
-    outline::Outline,
-};
+use crate::outline::Outline;
 
 /// Everything that decides what the continents look like. Unless noted, a setting runs
 /// from 0 to 1.

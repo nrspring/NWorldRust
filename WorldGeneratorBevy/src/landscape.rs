@@ -12,14 +12,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use bevy::math::{URect, UVec2};
 use serde::{Deserialize, Serialize};
-
-use crate::{
-    erosion,
+use world_view_bevy::{
     grid::{Grid, pixel_size},
-    landforms::Landforms,
     map::{ELEVATIONS_PER_PIXEL, Elevation, LOWEST_LAND, Landform, Relief, SEA_LEVEL},
-    passes, ranges,
 };
+
+use crate::{erosion, landforms::Landforms, passes, ranges};
 
 /// Everything that decides where mountains and hills are, and how much room they leave.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -249,12 +247,13 @@ pub fn generate(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{
-        continents::{self, ContinentSettings},
+    use world_view_bevy::{
         grid::{Areas, NOWHERE},
         map::MAP_SIDE,
     };
+
+    use super::*;
+    use crate::continents::{self, ContinentSettings};
 
     const MAP: UVec2 = UVec2::new(512, 384);
 

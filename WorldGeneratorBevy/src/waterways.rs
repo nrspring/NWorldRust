@@ -10,19 +10,21 @@ use std::ops::Range;
 
 use bevy::math::{UVec2, Vec2};
 use serde::{Deserialize, Serialize};
-
-use crate::{
-    by_hand::ByHand,
-    courses::{Course, Point, lay_courses},
-    flow::Flow,
+use world_view_bevy::{
     grid::{Grid, NOWHERE, share_out, smooth_step},
-    lakes::{Lake, choose_lakes},
-    landscape::{CELL, Progress},
     map::{
         ELEVATIONS_PER_PIXEL, Elevation, FRESH_PER_PIXEL, LOWEST_LAND, Landform, Relief, SEA_LEVEL,
         SHORE,
     },
     noise::{Noise, Rng},
+};
+
+use crate::{
+    by_hand::ByHand,
+    courses::{Course, Point, lay_courses},
+    flow::Flow,
+    lakes::{Lake, choose_lakes},
+    landscape::{CELL, Progress},
 };
 
 /// Everything that decides where lakes and rivers are, and what they look like. Unless noted, a

@@ -6379,6 +6379,25 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "world_view_bevy",
+]
+
+[[package]]
+name = "world_playground_bevy"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "rfd",
+ "world_view_bevy",
+]
+
+[[package]]
+name = "world_view_bevy"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,7 +1,8 @@
 //! Moving around on the map.
 //!
 //! With the mouse: scroll to zoom, drag to pan, hold the middle button to look around, click or
-//! drag on the minimap to jump. While the user is painting, only the right button pans.
+//! drag on the minimap to jump. While the left button does something else, such as painting, only
+//! the right one pans.
 //!
 //! With the keyboard: W, A, S, D or the arrow keys to fly, faster with Shift, Q and E to turn,
 //! T to tilt the view or to look straight down, N to face north. `markers.rs` and
@@ -17,14 +18,26 @@ use bevy::{
 };
 
 use crate::{
-    brush::Brush,
+    Step,
     camera::{Covered, Outlook, Viewpoint},
-    closing::Question,
     map::WorldMap,
     minimap::Minimap,
     sight::meet,
-    widgets::{CoversMap, GAP},
+    widgets::{CoversMap, GAP, MUTED, Modal, PAPER, row, text},
 };
+
+/// What the user can do, as `explain_controls` says it.
+const CONTROLS: [(&str, &str); 9] = [
+    ("W A S D, arrows", "Fly, faster with Shift"),
+    ("Q  E", "Turn left and right"),
+    ("Mouse wheel", "Zoom"),
+    ("Drag", "Move the map"),
+    ("Drag with wheel", "Look around"),
+    ("T", "Tilted or from above"),
+    ("N", "Face north again"),
+    ("M", "Show or hide markers"),
+    ("B", "Show or hide region borders"),
+];
 
 /// How much one notch of the mouse wheel zooms.
 const ZOOM_PER_NOTCH: f32 = 1.2;
@@ -42,11 +55,22 @@ const TURN_PER_PIXEL: f32 = 0.005;
 /// A frame never counts as longer than this, in seconds, so that nothing jumps after a pause.
 const LONGEST_FRAME: f32 = 0.1;
 
+/// Tells the user in a panel how to move around.
+pub fn explain_controls(panel: &mut ChildSpawnerCommands) {
+    for (input, effect) in CONTROLS {
+        panel.spawn(row(21.0)).with_children(|row| {
+            row.spawn(text(input, 13.0, PAPER));
+            row.spawn(text(effect, 13.0, MUTED));
+        });
+    }
+}
+
 pub struct ControlsPlugin;
 
 impl Plugin for ControlsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Outlook>()
+            .init_resource::<LeftButton>()
             .init_resource::<InputFocus>()
             .add_systems(
                 Update,
@@ -55,9 +79,17 @@ impl Plugin for ControlsPlugin {
                     control_viewpoint.run_if(resource_exists::<WorldMap>),
                 )
                     .chain()
+                    .in_set(Step::Navigate)
                     .run_if(resource_exists::<Viewpoint>),
             );
     }
+}
+
+/// What the left mouse button is for on the map. The program sets this before `Step::Navigate`.
+#[derive(Resource, Default)]
+pub struct LeftButton {
+    /// Whether it does something else than moving the map, such as painting.
+    pub is_taken: bool,
 }
 
 /// The mouse cursor and what is under it.
@@ -103,8 +135,8 @@ impl Pointer<'_, '_> {
     }
 
     /// What the user has to be able to move the map out from under. An open menu always
-    /// counts, but the minimap only does while it is in the way of painting.
-    fn covered(&self, painting: bool) -> Covered {
+    /// counts, but the minimap only does while it is in the way of the left button.
+    fn covered(&self, left_button: &LeftButton) -> Covered {
         // With space on both sides. The row of menu buttons has no width of its own, and is
         // small enough not to matter.
         let reach = |node: &Node| match node.width {
@@ -117,7 +149,11 @@ impl Pointer<'_, '_> {
                 .iter()
                 .map(|(_, node)| reach(node))
                 .fold(0.0, f32::max),
-            right: if painting { reach(self.minimap.1) } else { 0.0 },
+            right: if left_button.is_taken {
+                reach(self.minimap.1)
+            } else {
+                0.0
+            },
         }
     }
 }
@@ -163,7 +199,7 @@ impl Clicks<'_, '_> {
 pub struct Keys<'w, 's> {
     keys: Res<'w, ButtonInput<KeyCode>>,
     focus: Res<'w, InputFocus>,
-    questions: Query<'w, 's, (), With<Question>>,
+    questions: Query<'w, 's, (), With<Modal>>,
 }
 
 impl Keys<'_, '_> {
@@ -244,10 +280,10 @@ pub enum Grab {
     Minimap,
 }
 
-pub fn control_viewpoint(
+pub(crate) fn control_viewpoint(
     pointer: Pointer,
     keys: Keys,
-    brush: Res<Brush>,
+    left_button: Res<LeftButton>,
     buttons: Res<ButtonInput<MouseButton>>,
     scroll: Res<AccumulatedMouseScroll>,
     pixels_per_line: Res<MouseScrollPixelsPerLine>,
@@ -262,7 +298,7 @@ pub fn control_viewpoint(
         // The window is minimized.
         return;
     }
-    viewpoint.resize(size, pointer.covered(brush.active));
+    viewpoint.resize(size, pointer.covered(&left_button));
     let seconds = time.delta_secs().min(LONGEST_FRAME);
     let turning = keys.turning();
     if turning != 0.0 {
@@ -282,8 +318,8 @@ pub fn control_viewpoint(
     }
 
     for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
-        let paints = brush.active && button == MouseButton::Left && cursor_on_map.is_some();
-        if paints || !buttons.just_pressed(button) {
+        let is_taken = left_button.is_taken && button == MouseButton::Left;
+        if is_taken && cursor_on_map.is_some() || !buttons.just_pressed(button) {
             continue;
         }
         let grab = if let Some(cursor) = cursor_on_map {
@@ -355,7 +391,6 @@ mod tests {
             .init_resource::<Time>()
             .init_resource::<AccumulatedMouseScroll>()
             .init_resource::<MouseScrollPixelsPerLine>()
-            .init_resource::<Brush>()
             .insert_resource(zoomed_in())
             .insert_resource(WorldMap::new(1024, 768))
             .insert_resource(Outlook { tilts: false })
@@ -421,9 +456,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_right_button_pans_while_painting() {
+    fn only_the_right_button_pans_while_the_left_one_is_taken() {
         let mut app = app();
-        app.world_mut().resource_mut::<Brush>().active = true;
+        app.insert_resource(LeftButton { is_taken: true });
         let start = center(&app);
         for (button, pans) in [
             (MouseButton::Left, false),

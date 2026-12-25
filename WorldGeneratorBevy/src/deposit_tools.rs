@@ -1,15 +1,16 @@
 //! Placing and removing deposits by hand, with clicks on the map.
 
 use bevy::prelude::*;
-
-use crate::{
+use world_view_bevy::{
+    Step,
     camera::Viewpoint,
-    controls::{Clicks, control_viewpoint},
-    deposits::Deed,
-    ground::{EditGround, GroundWork},
+    controls::Clicks,
+    deeds::Deed,
     map::{Amount, Deposit, Mineral, WorldMap},
     sight::height_at,
 };
+
+use crate::ground::{EditGround, GroundWork};
 
 /// How close to a deposit the cursor has to be to mean it, in window pixels. The marker of a
 /// deposit can be a bit above it.
@@ -22,7 +23,7 @@ impl Plugin for DepositToolsPlugin {
         app.init_resource::<DepositTools>().add_systems(
             Update,
             use_tools
-                .after(control_viewpoint)
+                .after(Step::Navigate)
                 .run_if(resource_exists::<WorldMap>),
         );
     }
@@ -109,10 +110,11 @@ fn use_tools(
 
 #[cfg(test)]
 mod tests {
+    use world_view_bevy::map::Surface;
+
     use super::*;
     use crate::{
         deposits::Deposits,
-        map::Surface,
         testing::{app, click, create_map, deposits, drag, paint},
     };
 

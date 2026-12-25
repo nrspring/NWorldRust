@@ -1,0 +1,10 @@
+[package]
+name = "world_playground_bevy"
+version = "0.1.0"
+edition = "2024"
+workspace = "../WorldGeneratorBevy"
+
+[dependencies]
+bevy.workspace = true
+rfd.workspace = true
+world_view_bevy.workspace = true

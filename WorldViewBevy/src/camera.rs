@@ -11,6 +11,7 @@ use bevy::{
 };
 
 use crate::{
+    Step,
     controls::control_viewpoint,
     grid::smooth_step,
     map::{MapOpened, WorldMap},
@@ -57,6 +58,7 @@ impl Plugin for CameraPlugin {
                 Update,
                 aim_camera
                     .after(control_viewpoint)
+                    .in_set(Step::Navigate)
                     .run_if(resource_exists::<Viewpoint>),
             )
             .add_observer(show_whole_map);
@@ -463,7 +465,7 @@ fn show_whole_map(
     }
 }
 
-pub fn aim_camera(viewpoint: Res<Viewpoint>, mut camera: Single<&mut Transform, With<Camera3d>>) {
+fn aim_camera(viewpoint: Res<Viewpoint>, mut camera: Single<&mut Transform, With<Camera3d>>) {
     camera.set_if_neq(viewpoint.camera_transform());
 }
 

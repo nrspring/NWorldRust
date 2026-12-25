@@ -11,13 +11,15 @@ use bevy::{
 };
 
 use serde::{Deserialize, Serialize};
+use world_view_bevy::{
+    map::{MapChanged, Relief, WorldMap},
+    runs,
+};
 
 use crate::{
     continents::{ContinentSettings, Land, generate},
     ground::{GroundWork, PastGround, SAME_MAP},
     history::{Change, History},
-    map::{MapChanged, Relief, WorldMap},
-    runs,
     water::update_depths,
 };
 
@@ -242,11 +244,10 @@ pub fn grow_continents(
 
 #[cfg(test)]
 mod tests {
+    use world_view_bevy::map::Terrain;
+
     use super::*;
-    use crate::{
-        map::Terrain,
-        testing::{app, create_map, settle, terrain},
-    };
+    use crate::testing::{app, create_map, settle, terrain};
 
     const SIZE: UVec2 = UVec2::new(96, 64);
 

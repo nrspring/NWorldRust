@@ -3,8 +3,7 @@
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 use bevy::math::Vec2;
-
-use crate::grid::{Grid, NOWHERE};
+use world_view_bevy::grid::{Grid, NOWHERE};
 
 /// Where the water goes.
 pub struct Flow {

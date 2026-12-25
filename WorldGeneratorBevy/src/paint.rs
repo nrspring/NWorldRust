@@ -4,20 +4,24 @@ use bevy::{
     prelude::*,
     window::{CursorIcon, PrimaryWindow, SystemCursorIcon},
 };
-
-use crate::{
-    brush::{Brush, Shape},
-    by_hand,
+use world_view_bevy::{
+    Step,
     camera::Viewpoint,
-    controls::{Pointer, control_viewpoint},
-    deposit_tools::{DepositTool, DepositTools, deposit_at},
-    ground::{GroundWork, PastGround},
-    history::{Change, History},
+    controls::{LeftButton, Pointer},
     map::{
         Amount, Deposit, Depth, Form, Layer, MapChanged, MapOpened, Paint, Surface, Terrain,
         WorldMap,
     },
-    picture::{self, color, color_of_coating, color_of_mineral},
+    mark::{Mark, Marked, Shape},
+    picture::{color, color_of_mineral},
+};
+
+use crate::{
+    brush::Brush,
+    by_hand,
+    deposit_tools::{DepositTool, DepositTools, deposit_at},
+    ground::{GroundWork, PastGround},
+    history::{Change, History},
     river_tools::{RiverTools, Tool},
     water::update_depths,
 };
@@ -31,16 +35,22 @@ impl Plugin for PaintPlugin {
             .init_resource::<Mark>()
             .add_systems(
                 Update,
-                (paint_strokes, mark_place)
-                    .chain()
-                    .after(control_viewpoint)
-                    .before(update_depths)
+                (
+                    take_left_button.before(Step::Navigate),
+                    paint_strokes.after(Step::Navigate).before(update_depths),
+                    mark_place.after(paint_strokes).before(Step::Show),
+                )
                     .run_if(resource_exists::<WorldMap>),
             )
             .add_observer(clear_paint)
             // A stroke can't go on where it doesn't belong.
             .add_observer(|_: On<MapOpened>, mut painting: ResMut<Painting>| painting.0 = None);
     }
+}
+
+/// The left mouse button paints as long as the brush is in use, and doesn't move the map then.
+fn take_left_button(brush: Res<Brush>, mut button: ResMut<LeftButton>) {
+    button.is_taken = brush.active;
 }
 
 /// Removes all paint in a layer.
@@ -221,103 +231,88 @@ fn clear_paint(
     changes.write(MapChanged { area });
 }
 
-/// Shows on the map what the left mouse button would change.
-#[derive(Resource, Default, Clone, Copy, PartialEq)]
-pub struct Mark(pub Option<Marked>);
-
-#[derive(Clone, Copy, PartialEq)]
-pub struct Marked {
-    /// A map position.
-    pub center: Vec2,
-    /// How far it reaches from there, in map pixels.
-    pub reach: f32,
-    pub shape: Shape,
-    /// The color of what it becomes, unless that is different everywhere.
-    pub color: Option<picture::Color>,
-}
-
-impl Marked {
-    fn brush(brush: &Brush, place: Vec2) -> Self {
-        let terrain = match brush.layer {
-            Layer::Surface => match brush.surface {
-                Surface::Land => Some(Terrain::Lowland),
-                Surface::Water => Some(Terrain::DeepWater),
-                Surface::Generated => None,
-            },
-            Layer::Depth => match brush.depth {
-                Depth::Shallow => Some(Terrain::ShallowWater),
-                Depth::Deep => Some(Terrain::DeepWater),
-                Depth::ByDistance => None,
-            },
-            Layer::Form => match brush.form {
-                Form::Lowland => Some(Terrain::Lowland),
-                Form::Hills | Form::Pass => Some(Terrain::Hills),
-                Form::Mountains => Some(Terrain::Mountains),
-                Form::Generated => None,
-            },
-            Layer::Cover => None,
-        };
-        let color = match brush.layer {
-            Layer::Cover => color_of_coating(brush.coating),
-            _ => terrain.map(color),
-        };
-        Self {
-            center: brush.snap(place),
-            reach: brush.width as f32 / 2.0,
-            shape: brush.shape,
-            color,
-        }
-    }
-
-    fn river_tool(tools: &RiverTools, place: Vec2, map: &WorldMap) -> Self {
-        // Large enough to be seen on a map of any size.
-        let small = 0.006 * map.size().element_product().sqrt();
-        let (reach, terrain) = match tools.tool {
-            Tool::Spring => (small, Some(Terrain::FreshWater)),
-            Tool::Lake => (tools.lake_width as f32 / 2.0, Some(Terrain::FreshWater)),
-            Tool::Remove => (by_hand::reach(map.area().size()), None),
-        };
-        Self {
-            center: place,
-            reach,
-            shape: Shape::Round,
-            color: terrain.map(color),
-        }
-    }
-
-    /// Shows where a new deposit would be, or which one would be removed.
-    fn deposit_tool(
-        tools: &DepositTools,
-        place: Vec2,
-        map: &WorldMap,
-        removed: Option<Deposit>,
-        scale: f32,
-    ) -> Option<Self> {
-        /// It is never smaller than this, in window pixels.
-        const SMALLEST: f32 = 9.0;
-
-        let mark = |center: Vec2, amount: Amount, color| Self {
-            center,
-            reach: amount.reach().max(SMALLEST / scale),
-            shape: Shape::Round,
-            color,
-        };
-        match tools.tool {
-            DepositTool::Place(mineral) => {
-                let last = map.size() - 1.0;
-                let pixel = place.floor().clamp(Vec2::ZERO, last);
-                let index = map.index(pixel.x as u32, pixel.y as u32);
-                let color = map
-                    .can_hold(mineral, index)
-                    .then(|| color_of_mineral(mineral));
-                Some(mark(pixel + 0.5, tools.amount, color))
-            }
-            DepositTool::Remove => removed.map(|it| mark(it.center(), it.amount, None)),
-        }
+/// Shows what the brush would paint.
+fn mark_of_brush(brush: &Brush, place: Vec2) -> Marked {
+    let terrain = match brush.layer {
+        Layer::Surface => match brush.surface {
+            Surface::Land => Some(Terrain::Lowland),
+            Surface::Water => Some(Terrain::DeepWater),
+            Surface::Generated => None,
+        },
+        Layer::Depth => match brush.depth {
+            Depth::Shallow => Some(Terrain::ShallowWater),
+            Depth::Deep => Some(Terrain::DeepWater),
+            Depth::ByDistance => None,
+        },
+        Layer::Form => match brush.form {
+            Form::Lowland => Some(Terrain::Lowland),
+            Form::Hills | Form::Pass => Some(Terrain::Hills),
+            Form::Mountains => Some(Terrain::Mountains),
+            Form::Generated => None,
+        },
+        Layer::Cover => None,
+    };
+    let color = match brush.layer {
+        Layer::Cover => brush.coating.color(),
+        _ => terrain.map(color),
+    };
+    Marked {
+        center: brush.snap(place),
+        reach: brush.width as f32 / 2.0,
+        shape: brush.shape,
+        color,
     }
 }
 
-pub fn mark_place(
+/// Shows where a river would start, how large a lake would be, or how far removing reaches.
+fn mark_of_river_tool(tools: &RiverTools, place: Vec2, map: &WorldMap) -> Marked {
+    // Large enough to be seen on a map of any size.
+    let small = 0.006 * map.size().element_product().sqrt();
+    let (reach, terrain) = match tools.tool {
+        Tool::Spring => (small, Some(Terrain::FreshWater)),
+        Tool::Lake => (tools.lake_width as f32 / 2.0, Some(Terrain::FreshWater)),
+        Tool::Remove => (by_hand::reach(map.area().size()), None),
+    };
+    Marked {
+        center: place,
+        reach,
+        shape: Shape::Round,
+        color: terrain.map(color),
+    }
+}
+
+/// Shows where a new deposit would be, or which one would be removed.
+fn mark_of_deposit_tool(
+    tools: &DepositTools,
+    place: Vec2,
+    map: &WorldMap,
+    removed: Option<Deposit>,
+    scale: f32,
+) -> Option<Marked> {
+    /// It is never smaller than this, in window pixels.
+    const SMALLEST: f32 = 9.0;
+
+    let mark = |center: Vec2, amount: Amount, color| Marked {
+        center,
+        reach: amount.reach().max(SMALLEST / scale),
+        shape: Shape::Round,
+        color,
+    };
+    match tools.tool {
+        DepositTool::Place(mineral) => {
+            let last = map.size() - 1.0;
+            let pixel = place.floor().clamp(Vec2::ZERO, last);
+            let index = map.index(pixel.x as u32, pixel.y as u32);
+            let color = map
+                .can_hold(mineral, index)
+                .then(|| color_of_mineral(mineral));
+            Some(mark(pixel + 0.5, tools.amount, color))
+        }
+        DepositTool::Remove => removed.map(|it| mark(it.center(), it.amount, None)),
+    }
+}
+
+fn mark_place(
     (brush, tools, deposit_tools): (Res<Brush>, Res<RiverTools>, Res<DepositTools>),
     viewpoint: Res<Viewpoint>,
     painting: Res<Painting>,
@@ -340,11 +335,11 @@ pub fn mark_place(
             let removed = pointer
                 .position()
                 .and_then(|it| deposit_at(&map, &viewpoint, it));
-            Marked::deposit_tool(&deposit_tools, place, &map, removed, viewpoint.scale())
+            mark_of_deposit_tool(&deposit_tools, place, &map, removed, viewpoint.scale())
         } else if tools.active {
-            Some(Marked::river_tool(&tools, place, &map))
+            Some(mark_of_river_tool(&tools, place, &map))
         } else {
-            Some(Marked::brush(&brush, place))
+            Some(mark_of_brush(&brush, place))
         }
     })));
 
@@ -367,13 +362,16 @@ pub fn mark_place(
 mod tests {
     use bevy::ui::RelativeCursorPosition;
 
+    use world_view_bevy::{
+        map::{LOWEST_LAND, Relief},
+        widgets::CoversMap,
+    };
+
     use super::*;
     use crate::{
         history::{Direction, go},
-        map::{LOWEST_LAND, Relief},
         testing::{self, create_map, settle},
         water::Water,
-        widgets::CoversMap,
     };
 
     const SIZE: UVec2 = UVec2::new(200, 100);

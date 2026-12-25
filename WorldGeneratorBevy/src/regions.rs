@@ -5,7 +5,6 @@
 //! from before stay.
 
 use std::{
-    collections::HashSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -16,18 +15,20 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use serde::{Deserialize, Serialize};
+use world_view_bevy::{
+    Step,
+    grid::share_out,
+    map::{FRESH_PER_PIXEL, MapChanged, SHORE, Terrain, WorldMap},
+    region::{RegionKind, RegionMap},
+};
 
 use crate::{
-    division::{self, RegionId, RegionKind, RegionSettings, Site},
+    division::{self, RegionSettings, Site},
     generation::{Continents, Work},
-    grid::share_out,
     ground::{GroundWork, QUICK, shape_ground},
     history::{Change, History},
     landscape::Progress,
-    map::{FRESH_PER_PIXEL, MapChanged, SHORE, Terrain, WorldMap},
-    numbers,
     paint::Painting,
-    picture::draw_map,
     water::update_depths,
 };
 
@@ -49,7 +50,7 @@ impl Plugin for RegionsPlugin {
                 divide_map
                     .after(shape_ground)
                     .after(update_depths)
-                    .before(draw_map)
+                    .before(Step::Draw)
                     .run_if(resource_exists::<WorldMap>),
             );
     }
@@ -70,34 +71,7 @@ pub struct Divided {
     settings: RegionSettings,
     /// The fingerprint of the map at that time.
     made_for: u32,
-    /// Which region each pixel belongs to.
-    regions: Arc<Vec<RegionId>>,
-    /// How many regions there are of each kind.
-    counts: [usize; RegionKind::ALL.len()],
-    /// How many pixels all regions of each kind have together.
-    areas: [usize; RegionKind::ALL.len()],
-}
-
-impl Divided {
-    fn new(settings: RegionSettings, made_for: u32, regions: Vec<RegionId>) -> Self {
-        let mut counts = [0; RegionKind::ALL.len()];
-        let mut areas = [0; RegionKind::ALL.len()];
-        let mut found = HashSet::new();
-        for row in regions.chunk_by(PartialEq::eq) {
-            let kind = row[0].kind() as usize;
-            areas[kind] += row.len();
-            if found.insert(row[0]) {
-                counts[kind] += 1;
-            }
-        }
-        Self {
-            settings,
-            made_for,
-            regions: Arc::new(regions),
-            counts,
-            areas,
-        }
-    }
+    regions: Arc<RegionMap>,
 }
 
 /// The same as it is in a file.
@@ -105,28 +79,26 @@ impl Divided {
 pub struct PackedRegions {
     settings: RegionSettings,
     made_for: u32,
-    /// The numbers that `RegionId` explains, written down as in `numbers.rs`.
+    /// As in `RegionMap::pack`.
     regions: String,
 }
 
 impl PackedRegions {
     pub fn new(divided: &Divided, width: u32) -> Self {
-        let regions = divided.regions.iter();
-        let regions: Vec<i16> = regions.map(|region| region.raw().cast_signed()).collect();
         Self {
             settings: divided.settings.clone(),
             made_for: divided.made_for,
-            regions: numbers::pack(&regions, width as usize),
+            regions: divided.regions.pack(width),
         }
     }
 
     /// Fails if they don't belong to a map of this size.
     pub fn unpack(self, size: UVec2) -> Option<Divided> {
-        let pixels = size.element_product() as usize;
-        let regions = numbers::unpack(&self.regions, size.x as usize, pixels)?.into_iter();
-        let regions = regions.map(|region| RegionId::from_raw(region.cast_unsigned()));
-        let regions = regions.collect::<Option<_>>()?;
-        Some(Divided::new(self.settings, self.made_for, regions))
+        Some(Divided {
+            settings: self.settings,
+            made_for: self.made_for,
+            regions: Arc::new(RegionMap::unpack(&self.regions, size)?),
+        })
     }
 }
 
@@ -163,14 +135,7 @@ impl RegionWork {
     /// How many regions there are of a kind.
     pub fn count(&self, kind: RegionKind) -> usize {
         let divided = self.divided.as_ref();
-        divided.map_or(0, |divided| divided.counts[kind as usize])
-    }
-
-    /// How wide the regions of a kind are on average, in map pixels.
-    pub fn width(&self, kind: RegionKind) -> f32 {
-        let area = |divided: &Divided| divided.areas[kind as usize];
-        let area = self.divided.as_ref().map_or(0, area);
-        (area as f32 / self.count(kind).max(1) as f32).sqrt()
+        divided.map_or(0, |divided| divided.regions.count(kind))
     }
 
     pub fn divided(&self) -> Option<&Divided> {
@@ -262,7 +227,11 @@ fn divide_map(
                     return Some(Outcome::Same);
                 }
                 let regions = division::divide(&settings, size, &sites, &progress)?;
-                Some(Outcome::New(Divided::new(settings, fingerprint, regions)))
+                Some(Outcome::New(Divided {
+                    settings,
+                    made_for: fingerprint,
+                    regions: Arc::new(RegionMap::new(regions)),
+                }))
             }),
         });
     }
@@ -343,11 +312,12 @@ impl PastRegions {
 
 #[cfg(test)]
 mod tests {
+    use world_view_bevy::map::{Biome, Form, Paint, Surface};
+
     use super::*;
     use crate::{
         division::fingerprint,
         history::Direction,
-        map::{Biome, Form, Paint, Surface},
         testing::{
             app, create_map, edit_continents, edit_mountains, edit_regions as edit, paint,
             paint_cover, paint_form, settle, step,
@@ -371,7 +341,7 @@ mod tests {
         app.world().resource()
     }
 
-    fn regions(app: &App) -> Arc<Vec<RegionId>> {
+    fn regions(app: &App) -> Arc<RegionMap> {
         map(app).regions().clone()
     }
 
@@ -379,8 +349,8 @@ mod tests {
     fn check(app: &App) {
         let regions = regions(app);
         let sites = sites(map(app));
-        assert_eq!(regions.len(), sites.len());
-        let pairs = regions.iter().zip(&sites);
+        assert_eq!(regions.ids().len(), sites.len());
+        let pairs = regions.ids().iter().zip(&sites);
         let wrong = pairs.filter(|(region, site)| region.kind() != site.kind);
         assert!(wrong.count() < sites.len() / 100);
         let work = app.world().resource::<RegionWork>();
@@ -402,10 +372,6 @@ mod tests {
         check(&app);
         let second = regions(&app);
         assert!(count(&app, RegionKind::Land) < land);
-        let width = |kind| app.world().resource::<RegionWork>().width(kind);
-        let area = RegionKind::ALL.map(|kind| width(kind).powi(2) * count(&app, kind) as f32);
-        let all = SIZE.element_product() as f32;
-        assert!((area.iter().sum::<f32>() - all).abs() < 0.001 * all);
 
         edit(&mut app, None, |regions| regions.added = false);
         assert!(regions(&app).is_empty() && count(&app, RegionKind::Land) == 0);
@@ -429,11 +395,12 @@ mod tests {
         settle(&mut app);
         check(&app);
         let with_land = regions(&app);
-        assert_eq!(with_land[115 * 256].kind(), RegionKind::Land);
+        assert_eq!(with_land.ids()[115 * 256].kind(), RegionKind::Land);
 
         paint_form(&mut app, rows(105..125), Form::Mountains);
         check(&app);
-        assert_eq!(regions(&app)[115 * 256].kind(), RegionKind::Mountains);
+        let id = regions(&app).ids()[115 * 256];
+        assert_eq!(id.kind(), RegionKind::Mountains);
 
         for expected in [&with_land, &before] {
             step(&mut app, Direction::Undo);

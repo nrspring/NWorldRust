@@ -6,8 +6,9 @@
 use std::f32::consts::{PI, TAU};
 
 use bevy::math::Vec2;
+use world_view_bevy::noise::Rng;
 
-use crate::{continents::ContinentSettings, noise::Rng};
+use crate::continents::ContinentSettings;
 
 /// How far, in outlines, the search for the coast reaches from the middle.
 const REACH: f32 = 3.5;

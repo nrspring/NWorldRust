@@ -2,13 +2,15 @@
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use serde::{Deserialize, Serialize};
+use world_view_bevy::{
+    Step,
+    map::{MapChanged, WorldMap},
+    shallows::Shallows,
+};
 
 use crate::{
     generation::{Grown, Work},
     history::{Change, History},
-    map::{MapChanged, WorldMap},
-    picture::draw_map,
-    shallows::Shallows,
 };
 
 pub struct WaterPlugin;
@@ -18,7 +20,7 @@ impl Plugin for WaterPlugin {
         app.init_resource::<Water>().add_systems(
             Update,
             update_depths
-                .before(draw_map)
+                .before(Step::Draw)
                 .run_if(resource_exists::<WorldMap>),
         );
     }
@@ -109,10 +111,11 @@ pub fn update_depths(
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
+    use world_view_bevy::map::{Surface, Terrain};
+
     use super::*;
     use crate::{
         history::{Direction, go},
-        map::{Surface, Terrain},
         testing::{app, create_map, paint, terrain},
     };
 

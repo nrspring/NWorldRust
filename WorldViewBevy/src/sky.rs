@@ -12,12 +12,15 @@ use bevy::{
 };
 
 use crate::{
-    BACKDROP,
-    camera::{Viewpoint, aim_camera},
+    Step,
+    camera::Viewpoint,
     grid::smooth_step,
     map::Terrain,
     picture::{SUN, color},
 };
+
+/// What surrounds the map, and fills the window until there is one.
+pub const BACKDROP: Color = Color::srgb(0.03, 0.045, 0.07);
 
 /// The colors of the sky, overhead and near the horizon.
 const ZENITH: Color = Color::srgb(0.33, 0.52, 0.76);
@@ -45,7 +48,7 @@ impl Plugin for SkyPlugin {
             .add_systems(
                 Update,
                 show_air
-                    .after(aim_camera)
+                    .in_set(Step::Show)
                     .run_if(resource_exists::<Viewpoint>),
             );
     }
@@ -108,7 +111,7 @@ impl Material for SkyMaterial {
     }
 }
 
-/// Where a shader is that is part of the program.
+/// Where a shader is that is a part of this library.
 pub fn shader_path(file: &str) -> ShaderRef {
     let path = format!("embedded://{}/{file}", env!("CARGO_CRATE_NAME"));
     ShaderRef::Path(path.into())

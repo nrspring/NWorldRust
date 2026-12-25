@@ -4,12 +4,12 @@
 //! Everything is measured in units, which `grid.rs` explains.
 
 use bevy::math::{Rect, Vec2};
-
-use crate::{
+use world_view_bevy::{
     grid::{Areas, Grid, NOWHERE, quantile, smooth_step},
-    landscape::MountainSettings,
     noise::{Noise, Rng},
 };
+
+use crate::landscape::MountainSettings;
 
 /// How far the points of a range are apart.
 pub const STEP: f32 = 3.0;
@@ -510,9 +510,9 @@ impl Surveyor<'_> {
 mod tests {
     use bevy::math::UVec2;
 
-    use super::*;
-    use crate::grid::pixel_size;
+    use world_view_bevy::grid::pixel_size;
 
+    use super::*;
     const MAP: UVec2 = UVec2::new(400, 300);
 
     /// Lays ranges over a map that is all land except for its edges.

@@ -4,13 +4,13 @@
 //! hills if the user wants that. Deserts, water and steep mountains have none.
 
 use bevy::math::{UVec2, Vec2};
-
-use crate::{
+use world_view_bevy::{
     grid::{Grid, quantile, smooth_step},
     map::{ELEVATIONS_PER_PIXEL, EXTREME, Landform, Relief, SHORE},
     noise::{Noise, Rng},
-    weather::{ClimateSettings, Weather, height},
 };
+
+use crate::weather::{ClimateSettings, Weather, height};
 
 /// How large forests are, in units, for the smallest and the largest setting.
 const SIZES: (f32, f32) = (22.0, 170.0);

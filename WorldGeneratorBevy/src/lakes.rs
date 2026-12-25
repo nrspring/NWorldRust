@@ -5,13 +5,12 @@
 //! that place anyway, so it could never run over anywhere else.
 
 use bevy::math::Vec2;
-
-use crate::{
-    flow::Stream,
+use world_view_bevy::{
     grid::{Grid, NOWHERE},
     noise::{Noise, Rng},
-    waterways::Site,
 };
+
+use crate::{flow::Stream, waterways::Site};
 
 /// Half the width of a lake in the lowlands, in units, for the smallest and the largest size.
 const HALF_WIDTHS: (f32, f32) = (4.0, 22.0);

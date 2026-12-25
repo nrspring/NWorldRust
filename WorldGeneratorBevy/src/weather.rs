@@ -11,14 +11,14 @@
 
 use bevy::math::{UVec2, Vec2};
 use serde::{Deserialize, Serialize};
-
-use crate::{
+use world_view_bevy::{
     grid::{Grid, NOWHERE, pixel_size, quantile, smooth_step},
-    landscape::Progress,
     map::{ELEVATIONS_PER_PIXEL, EXTREME, FRESH_PER_PIXEL, Landform, Relief, SHORE},
     noise::{Noise, Rng},
-    woods,
+    packed::weather_grid,
 };
+
+use crate::{landscape::Progress, woods};
 
 /// Everything that decides where there are deserts, snow and forests. Unless noted, a setting
 /// runs from 0 to 1.
@@ -74,9 +74,6 @@ pub enum Wind {
     East,
     South,
 }
-
-/// The weather is worked out for cells of about this size, in units.
-const CELL: f32 = 2.5;
 
 /// Differences in height within less than this, in units, don't matter to the weather.
 const SMOOTH: f32 = 5.0;
@@ -143,11 +140,6 @@ struct Site<'a> {
     random: Rng,
 }
 
-/// The grid that the weather is worked out on.
-pub fn grid(map: UVec2) -> Grid {
-    Grid::with_cells(map, CELL)
-}
-
 /// Returns nothing if the work is canceled. `relief` has everything that comes before this.
 pub fn generate(
     settings: &ClimateSettings,
@@ -181,7 +173,7 @@ pub fn generate(
 impl<'a> Site<'a> {
     fn new(settings: &'a ClimateSettings, map: UVec2, land: &[bool], relief: &Relief) -> Self {
         let pixels = Grid::over(map, 1);
-        let grid = grid(map);
+        let grid = weather_grid(map);
         let pixel_of = |index: usize| pixels.index_at(grid.center(index));
         let heights = grid.fill(|index| match land[pixel_of(index)] {
             true => height(relief, map, pixel_of(index)),
@@ -380,11 +372,12 @@ pub fn height(relief: &Relief, map: UVec2, pixel: usize) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use world_view_bevy::map::Landform;
+
     use super::*;
     use crate::{
         continents::{self, ContinentSettings},
         landscape::{self, MountainSettings},
-        map::Landform,
         waterways::{self, RiverSettings},
     };
 
@@ -653,7 +646,7 @@ mod tests {
             let usual = ClimateSettings::default();
             let climate = make(&usual, map, &land, &relief);
             assert_eq!(climate.woods.len(), land.len());
-            assert_eq!(climate.weather.dryness.len(), grid(map).len());
+            assert_eq!(climate.weather.dryness.len(), weather_grid(map).len());
             assert!(make(&usual, map, &land, &relief).woods == climate.woods);
             let other = ClimateSettings { seed: 2, ..usual };
             assert!(make(&other, map, &land, &relief).woods != climate.woods);

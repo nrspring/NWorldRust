@@ -1,35 +1,30 @@
 //! The file that a map is saved in.
 //!
 //! It is JSON, with the settings as they are called in the program. What the pixels are made
-//! of is in lists of numbers, which `runs.rs` explains.
+//! of is in lists of numbers and in texts, which `packed.rs` in the library explains. Programs
+//! that only show the map read it with the library, which skips the settings.
 
 use std::{fs, path::Path};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
+use world_view_bevy::{
+    map::{Paint, Relief, WorldMap},
+    packed::PackedPaint,
+    runs,
+    saved_map::{DAMAGED, FORMAT, are_on_map, check_format, check_size},
+};
 
 use crate::{
     climate::{Climate, Weathered},
-    deposits::{Deed, Deposits, Placed},
+    deposits::{Deposits, Placed},
     generation::{Continents, Grown},
     ground::{Ground, PastGround},
-    map::{Biome, Depth, Form, MAP_SIDE, Paint, Relief, Surface, WorldMap},
     mountains::{Molded, Mountains, Raised},
     regions::{Divided, PackedRegions, Regions},
     rivers::{Laid, Rivers},
-    runs,
     water::Water,
 };
-
-/// The ending of the file name.
-pub const EXTENSION: &str = "worldmap";
-
-/// Goes up when older versions of this program would misunderstand the file. Since 2, water can
-/// be shallow, since 3, that can vary from place to place, since 4, there are mountains, since 5,
-/// there are lakes and rivers, since 6, all of these can also be made by hand, since 7, there are
-/// a climate and forests, since 8, there are deposits, since 9, each mineral has all settings for
-/// itself, and since 10, there are regions.
-const FORMAT: u32 = 10;
 
 /// A map as it is in a file. It takes up little space, so maps are also kept this way when
 /// they aren't on the screen.
@@ -41,15 +36,11 @@ pub struct PackedMap {
     continents: Continents,
     grown: Option<Grown>,
     generated_land: Vec<u32>,
-    painted_land: Vec<u32>,
-    painted_water: Vec<u32>,
+    #[serde(flatten)]
+    paint: PackedPaint,
     // Older files don't have the rest.
     #[serde(default = "Water::all_deep")]
     water: Water,
-    #[serde(default)]
-    painted_shallow: Vec<u32>,
-    #[serde(default)]
-    painted_deep: Vec<u32>,
     #[serde(default)]
     mountains: Mountains,
     #[serde(default)]
@@ -59,29 +50,11 @@ pub struct PackedMap {
     #[serde(default)]
     laid: Option<Laid>,
     #[serde(default)]
-    painted_lowlands: Vec<u32>,
-    #[serde(default)]
-    painted_hills: Vec<u32>,
-    #[serde(default)]
-    painted_mountains: Vec<u32>,
-    #[serde(default)]
-    painted_passes: Vec<u32>,
-    #[serde(default)]
     molded: Option<Molded>,
     #[serde(default)]
     climate: Climate,
     #[serde(default)]
     weathered: Option<Weathered>,
-    #[serde(default)]
-    painted_grassland: Vec<u32>,
-    #[serde(default)]
-    painted_deserts: Vec<u32>,
-    #[serde(default)]
-    painted_snow: Vec<u32>,
-    #[serde(default)]
-    painted_forests: Vec<u32>,
-    #[serde(default)]
-    painted_clearings: Vec<u32>,
     #[serde(default)]
     deposits: Deposits,
     /// The ones that were found with these settings.
@@ -95,12 +68,6 @@ pub struct PackedMap {
     /// Whether the ground doesn't have everything yet that is painted.
     #[serde(default)]
     is_unfinished: bool,
-}
-
-/// The one part of the file that every version has.
-#[derive(Deserialize)]
-struct Header {
-    format: u32,
 }
 
 /// Everything there is to know about a map.
@@ -133,10 +100,6 @@ impl PackedMap {
         ground: PastGround,
         (regions, divided): (&Regions, Option<&Divided>),
     ) -> Self {
-        let paint = || map.paint().iter();
-        let painted_as = |form| runs::pack(paint().map(|paint| paint.form == form));
-        let covered_as = |biome| runs::pack(paint().map(|paint| paint.biome == Some(biome)));
-        let wooded_as = |is_there| runs::pack(paint().map(|paint| paint.woods == Some(is_there)));
         let PastGround {
             ground, is_molded, ..
         } = ground;
@@ -147,27 +110,15 @@ impl PackedMap {
             continents: continents.clone(),
             grown: grown.cloned(),
             generated_land: runs::pack(map.generated().iter().copied()),
-            painted_land: runs::pack(paint().map(|paint| paint.surface == Surface::Land)),
-            painted_water: runs::pack(paint().map(|paint| paint.surface == Surface::Water)),
+            paint: PackedPaint::new(map.paint()),
             water: water.clone(),
-            painted_shallow: runs::pack(paint().map(|paint| paint.depth == Depth::Shallow)),
-            painted_deep: runs::pack(paint().map(|paint| paint.depth == Depth::Deep)),
             mountains: mountains.clone(),
             raised: ground.raised,
             rivers: rivers.clone(),
             laid: ground.laid,
-            painted_lowlands: painted_as(Form::Lowland),
-            painted_hills: painted_as(Form::Hills),
-            painted_mountains: painted_as(Form::Mountains),
-            painted_passes: painted_as(Form::Pass),
             molded: ground.molded,
             climate: climate.clone(),
             weathered: ground.weathered,
-            painted_grassland: covered_as(Biome::Grassland),
-            painted_deserts: covered_as(Biome::Desert),
-            painted_snow: covered_as(Biome::Snow),
-            painted_forests: wooded_as(true),
-            painted_clearings: wooded_as(false),
             deposits: deposits.clone(),
             placed: ground.placed,
             regions: regions.clone(),
@@ -178,73 +129,10 @@ impl PackedMap {
 
     /// Fails if the parts don't fit together.
     pub fn unpack(self) -> Option<SavedMap> {
-        if !MAP_SIDE.contains(&self.width) || !MAP_SIDE.contains(&self.height) {
-            return None;
-        }
-        let pixels = self.width as usize * self.height as usize;
-        let land = runs::unpack(&self.painted_land, pixels)?;
-        let water = runs::unpack(&self.painted_water, pixels)?;
-        let surfaces = land.iter().zip(&water).map(|pixel| match pixel {
-            (true, _) => Surface::Land,
-            (_, true) => Surface::Water,
-            _ => Surface::Generated,
-        });
-        let layer = |lengths: &[u32]| match lengths {
-            // Comes from an older file.
-            [] => Some(vec![false; pixels]),
-            _ => runs::unpack(lengths, pixels),
-        };
-        let shallow = layer(&self.painted_shallow)?;
-        let deep = layer(&self.painted_deep)?;
-        let depths = shallow.iter().zip(&deep).map(|pixel| match pixel {
-            (true, _) => Depth::Shallow,
-            (_, true) => Depth::Deep,
-            _ => Depth::ByDistance,
-        });
-        let mut forms = vec![Form::Generated; pixels];
-        for (lengths, form) in [
-            (&self.painted_lowlands, Form::Lowland),
-            (&self.painted_hills, Form::Hills),
-            (&self.painted_mountains, Form::Mountains),
-            (&self.painted_passes, Form::Pass),
-        ] {
-            let targets = forms.iter_mut().zip(layer(lengths)?);
-            for (target, _) in targets.filter(|(_, is_painted)| *is_painted) {
-                *target = form;
-            }
-        }
-        let paint = surfaces.zip(depths).zip(forms);
-        let paint = paint.map(|((surface, depth), form)| Paint {
-            surface,
-            depth,
-            form,
-            ..default()
-        });
-        let mut paint: Vec<Paint> = paint.collect();
-        for (lengths, biome) in [
-            (&self.painted_grassland, Biome::Grassland),
-            (&self.painted_deserts, Biome::Desert),
-            (&self.painted_snow, Biome::Snow),
-        ] {
-            let targets = paint.iter_mut().zip(layer(lengths)?);
-            for (target, _) in targets.filter(|(_, is_painted)| *is_painted) {
-                target.biome = Some(biome);
-            }
-        }
-        for (lengths, is_there) in [
-            (&self.painted_forests, true),
-            (&self.painted_clearings, false),
-        ] {
-            let targets = paint.iter_mut().zip(layer(lengths)?);
-            for (target, _) in targets.filter(|(_, is_painted)| *is_painted) {
-                target.woods = Some(is_there);
-            }
-        }
-        let size = UVec2::new(self.width, self.height);
-        let by_hand = self.deposits.by_hand.iter().map(Deed::pixel);
+        let size = check_size(self.width, self.height)?;
+        let pixels = size.element_product() as usize;
         let found = self.placed.iter().flat_map(|placed| placed.deposits.iter());
-        let found = found.map(|deposit| UVec2::new(deposit.x, deposit.y));
-        if by_hand.chain(found).any(|pixel| pixel.cmpge(size).any()) {
+        if !are_on_map(size, &self.deposits.by_hand, found) {
             return None;
         }
         let divided = match self.divided {
@@ -261,7 +149,7 @@ impl PackedMap {
         Some(SavedMap {
             size,
             generated: runs::unpack(&self.generated_land, pixels)?,
-            paint,
+            paint: self.paint.unpack(pixels)?,
             continents: self.continents,
             grown: self.grown,
             water: self.water,
@@ -302,21 +190,22 @@ pub fn read(path: &Path) -> Result<SavedMap, String> {
 }
 
 fn parse(json: &[u8]) -> Result<SavedMap, String> {
-    let header: Header =
-        serde_json::from_slice(json).map_err(|_| "This is not a saved map, or it is damaged.")?;
-    if header.format > FORMAT {
-        return Err("It was saved by a newer version of this program.".into());
-    }
+    check_format(json)?;
     let map: PackedMap = serde_json::from_slice(json).map_err(|_| DAMAGED)?;
     map.unpack().ok_or(DAMAGED.into())
 }
 
-const DAMAGED: &str = "The file is damaged.";
-
 #[cfg(test)]
 mod tests {
+    use world_view_bevy::{
+        deeds::Deed,
+        map::{Depth, Form, Landform, Surface},
+        numbers,
+        packed::weather_grid,
+    };
+
     use super::*;
-    use crate::{map::Landform, numbers, prospect::Each, weather};
+    use crate::prospect::Each;
 
     fn json(change: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
         let mut file = serde_json::json!({
@@ -433,7 +322,7 @@ mod tests {
 
     #[test]
     fn a_climate_has_to_fit_the_map() {
-        let grid = weather::grid(UVec2::new(64, 100));
+        let grid = weather_grid(UVec2::new(64, 100));
         let with_climate = |dryness: i16, woods: &[u32]| {
             json(|file| {
                 let weather = |byte| numbers::pack(&vec![byte; grid.len()], grid.width);
