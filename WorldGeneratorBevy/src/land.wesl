@@ -43,6 +43,14 @@ struct Look {
     minerals: array<vec4<f32>, 4>,
     /// How many pixels of the screen there are for one pixel of the window.
     window_scale: f32,
+    /// How much the lines between regions hide. That is 0 if there is nothing to see of them.
+    region_borders: f32,
+    /// The number of the region that stands out, or 0.
+    marked_region: u32,
+    /// The colors of the kinds of regions, and how much they hide.
+    region_colors: array<vec4<f32>, 4>,
+    /// How wide the regions of each kind are on average, in map pixels.
+    region_widths: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> look: Look;
@@ -51,6 +59,7 @@ struct Look {
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var ground: texture_2d<u32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var shores: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var covers: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var regions: texture_2d<u32>;
 
 /// How many bits of a ground code are for the height. `picture.rs` has the same number.
 const HEIGHT_BITS: u32 = 14u;

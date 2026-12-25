@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     grid::Grid,
-    map::{Cover, Region, Relief, WorldMap},
+    map::{Biome, Cover, Relief, WorldMap},
     numbers, runs,
     weather::{self, ClimateSettings, Outcome, Weather},
 };
@@ -97,7 +97,7 @@ impl PackedCover {
     }
 }
 
-/// What all land is like, as shares of it. Forests can be in all regions.
+/// What all land is like, as shares of it. Forests can be in all biomes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shares {
     pub grassland: f32,
@@ -115,19 +115,19 @@ impl Shares {
         let pixels = map.elevations().len();
         // An even step could stay in the same columns all the way down the map.
         let step = (pixels / SAMPLES).max(1) | 1;
-        let mut regions = [0_usize; 3];
+        let mut biomes = [0_usize; 3];
         let mut forests = 0;
         for index in (0..pixels).step_by(step).filter(|&it| map.is_land(it)) {
             let cover = map.cover_at(index);
-            regions[cover.region() as usize] += 1;
+            biomes[cover.biome() as usize] += 1;
             forests += usize::from(cover.is_wooded);
         }
-        let all: usize = regions.iter().sum();
+        let all: usize = biomes.iter().sum();
         let share = |count: usize| count as f32 / all as f32;
         (all > 0).then(|| Self {
-            grassland: share(regions[Region::Grassland as usize]),
-            deserts: share(regions[Region::Desert as usize]),
-            snow: share(regions[Region::Snow as usize]),
+            grassland: share(biomes[Biome::Grassland as usize]),
+            deserts: share(biomes[Biome::Desert as usize]),
+            snow: share(biomes[Biome::Snow as usize]),
             forests: share(forests),
         })
     }
@@ -232,7 +232,7 @@ mod tests {
         let generated = cover(&app);
         let pixels = 0..SIZE.element_product() as usize;
         let desert = |paint| Paint {
-            region: Some(Region::Desert),
+            biome: Some(Biome::Desert),
             ..paint
         };
         paint_cover(&mut app, pixels.clone(), desert);

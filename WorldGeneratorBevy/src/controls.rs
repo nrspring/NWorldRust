@@ -4,7 +4,8 @@
 //! drag on the minimap to jump. While the user is painting, only the right button pans.
 //!
 //! With the keyboard: W, A, S, D or the arrow keys to fly, faster with Shift, Q and E to turn,
-//! T to tilt the view or to look straight down, N to face north. `markers.rs` has one more.
+//! T to tilt the view or to look straight down, N to face north. `markers.rs` and
+//! `region_view.rs` have one more each.
 
 use bevy::{
     ecs::system::SystemParam,

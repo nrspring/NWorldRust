@@ -9,6 +9,7 @@ import package::land::{
     light_on,
 };
 import package::noise::{random, noise};
+import package::regions::{region_at, with_region_color, with_glow};
 
 /// How many places for a tree there are along one side of a map pixel. `trees.rs` has the same
 /// number.
@@ -126,7 +127,8 @@ fn vertex(
     color *= mix(0.5, 1.12, profile.x);
     let snow = weather.snow * mix(0.1, 0.85, smoothstep(0.15, 0.9, profile.x)) * (0.7 + 0.5 * chances.z);
     color = mix(color, look.snow, min(snow, 0.9));
-    out.color = select(color, TRUNK, ring < 2);
+    color = with_region_color(select(color, TRUNK, ring < 2), region_at(spot));
+    out.color = with_glow(color, spot);
     return out;
 }
 

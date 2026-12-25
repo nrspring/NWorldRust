@@ -13,6 +13,7 @@ import package::land::{
     inside_desert, cover_near, weather_in, forest_color, light_on,
 };
 import package::noise::{noise, detail, visible, waves};
+import package::regions::with_regions;
 
 /// How many squares a tile has from one side to the other. `surface.rs` has the same number.
 const SQUARES: f32 = 32.0;
@@ -258,6 +259,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let up = waves(in.world.xz, footprint, globals.time);
         color = mix(color, mirror(color, way, up, look.sun, look.air), ground_color.a);
     }
+    color = with_regions(color, position, footprint, mat2x2(dpdx(position), dpdy(position)));
     color = through_air(color, way, look.sun, look.air);
     return vec4(under_brush(color, position), 1.0);
 }

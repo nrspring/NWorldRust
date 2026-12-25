@@ -1,12 +1,13 @@
 //! The world itself. Nothing in here knows how the map is drawn.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     distance::{self, FAR, measure},
+    division::RegionId,
     shallows::{self, Shallows, USUAL},
 };
 
@@ -101,7 +102,7 @@ impl Form {
 
 /// What the weather makes of land.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Region {
+pub enum Biome {
     Grassland,
     Desert,
     /// Snow lies here all year.
@@ -140,13 +141,13 @@ pub struct Covering {
 }
 
 impl Covering {
-    pub fn region(self) -> Region {
+    pub fn biome(self) -> Biome {
         if self.coldness >= EXTREME {
-            Region::Snow
+            Biome::Snow
         } else if self.dryness >= EXTREME {
-            Region::Desert
+            Biome::Desert
         } else {
-            Region::Grassland
+            Biome::Grassland
         }
     }
 }
@@ -250,7 +251,7 @@ pub struct Paint {
     pub depth: Depth,
     pub form: Form,
     /// What the weather makes of the land there, if that is painted.
-    pub region: Option<Region>,
+    pub biome: Option<Biome>,
     /// Whether there is a forest, if that is painted.
     pub woods: Option<bool>,
 }
@@ -281,7 +282,7 @@ pub enum Layer {
     Surface,
     Depth,
     Form,
-    /// The region and the woods.
+    /// The biome and the woods.
     Cover,
 }
 
@@ -295,7 +296,7 @@ impl Paint {
             Layer::Surface => self.surface != Surface::Generated,
             Layer::Depth => self.depth != Depth::ByDistance,
             Layer::Form => self.form != Form::Generated,
-            Layer::Cover => self.region.is_some() || self.woods.is_some(),
+            Layer::Cover => self.biome.is_some() || self.woods.is_some(),
         }
     }
 
@@ -314,7 +315,7 @@ impl Paint {
                 ..self
             },
             Layer::Cover => Self {
-                region: None,
+                biome: None,
                 woods: None,
                 ..self
             },
@@ -386,6 +387,8 @@ pub struct WorldMap {
     widths_seed: Option<u32>,
     /// Up to which distance from land water is shallow, for each width.
     reaches: [u16; 256],
+    /// Which region each pixel belongs to. This is empty as long as there are none.
+    regions: Arc<Vec<RegionId>>,
 }
 
 impl WorldMap {
@@ -414,6 +417,7 @@ impl WorldMap {
             widths: vec![USUAL; pixels],
             widths_seed: None,
             reaches: [0; 256],
+            regions: Arc::default(),
         }
     }
 
@@ -510,14 +514,14 @@ impl WorldMap {
         } = &self.relief.cover;
         let paint = self.paint[index];
         let (dryness, coldness) = (dryness[index], coldness[index]);
-        let (dryness, coldness) = match paint.region {
+        let (dryness, coldness) = match paint.biome {
             None => (dryness, coldness),
-            Some(Region::Grassland) => (dryness.min(MILD), coldness.min(MILD)),
-            Some(Region::Desert) => (dryness.max(PAINTED_WEATHER), 0),
-            Some(Region::Snow) => (0, coldness.max(PAINTED_WEATHER)),
+            Some(Biome::Grassland) => (dryness.min(MILD), coldness.min(MILD)),
+            Some(Biome::Desert) => (dryness.max(PAINTED_WEATHER), 0),
+            Some(Biome::Snow) => (0, coldness.max(PAINTED_WEATHER)),
         };
         // Forests don't turn into deserts, unless that is what the user wants.
-        let grows = woods[index] && paint.region != Some(Region::Desert);
+        let grows = woods[index] && paint.biome != Some(Biome::Desert);
         Covering {
             dryness,
             coldness,
@@ -609,6 +613,21 @@ impl WorldMap {
                 self.cleared[index] = is_cleared;
             }
         }
+    }
+
+    /// Which region each pixel belongs to, or nothing at all if there are none. After a change
+    /// to the map, it takes a while until they fit again (see `regions.rs`).
+    pub fn regions(&self) -> &Arc<Vec<RegionId>> {
+        &self.regions
+    }
+
+    pub fn region_at(&self, index: usize) -> Option<RegionId> {
+        self.regions.get(index).copied()
+    }
+
+    pub fn set_regions(&mut self, regions: Arc<Vec<RegionId>>) {
+        assert!(regions.is_empty() || regions.len() == self.elevations.len());
+        self.regions = regions;
     }
 
     /// Whether there is land on a pixel, generated or painted. Lakes and rivers are on land.
@@ -813,7 +832,7 @@ mod tests {
         surface: Surface::Generated,
         depth: Depth::ByDistance,
         form: Form::Generated,
-        region: None,
+        biome: None,
         woods: None,
     };
     const LAND: Paint = Paint {
@@ -1108,32 +1127,26 @@ mod tests {
             },
             ..Relief::flat(6)
         });
-        let regions = |map: &WorldMap| [0, 1, 2, 3].map(|index| map.cover_at(index).region());
+        let biomes = |map: &WorldMap| [0, 1, 2, 3].map(|index| map.cover_at(index).biome());
         let woods = |map: &WorldMap| [0, 1, 2, 3, 4, 5].map(|it| map.cover_at(it).is_wooded);
-        let (grassland, desert, snow) = (Region::Grassland, Region::Desert, Region::Snow);
-        assert_eq!(regions(&map), [grassland, grassland, desert, snow]);
+        let (grassland, desert, snow) = (Biome::Grassland, Biome::Desert, Biome::Snow);
+        assert_eq!(biomes(&map), [grassland, grassland, desert, snow]);
         // There are none in lakes and in the sea.
         assert_eq!(woods(&map), [true, false, false, true, false, false]);
 
-        for region in [grassland, desert, snow] {
+        for biome in [grassland, desert, snow] {
             for index in 0..6 {
-                let region = Some(region);
-                map.set_paint(
-                    index,
-                    Paint {
-                        region,
-                        ..UNPAINTED
-                    },
-                );
+                let biome = Some(biome);
+                map.set_paint(index, Paint { biome, ..UNPAINTED });
             }
-            assert_eq!(regions(&map), [region; 4]);
-            let grows = region != desert;
+            assert_eq!(biomes(&map), [biome; 4]);
+            let grows = biome != desert;
             assert_eq!(woods(&map), [grows, false, false, grows, false, false]);
         }
         for wanted in [true, false] {
             for index in 0..6 {
                 let paint = Paint {
-                    region: Some(desert),
+                    biome: Some(desert),
                     woods: Some(wanted),
                     ..UNPAINTED
                 };
@@ -1148,7 +1161,7 @@ mod tests {
             map.set_paint(index, map.paint_at(index).without(Layer::Cover));
         }
         assert!(!map.is_painted(Layer::Cover));
-        assert_eq!(regions(&map), [grassland, grassland, desert, snow]);
+        assert_eq!(biomes(&map), [grassland, grassland, desert, snow]);
     }
 
     #[test]

@@ -37,7 +37,7 @@ const NOTICEABLE: Duration = Duration::from_millis(300);
 
 /// On maps with at most this many pixels, mountains are made so quickly that the user can see
 /// them change while moving a slider.
-const QUICK: usize = 1_500_000;
+pub const QUICK: usize = 1_500_000;
 
 pub struct GroundPlugin;
 

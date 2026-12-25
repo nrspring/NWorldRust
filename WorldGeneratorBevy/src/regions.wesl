@@ -1,0 +1,167 @@
+//! Shows the regions that the map is divided into, with lines between them and with colors.
+
+import package::land::{look, regions};
+
+/// How many bits of the number of a region aren't for its kind, as in `division.rs`.
+const NUMBER_BITS: u32 = 14u;
+
+/// Half of how wide the lines are at least, in map pixels and in pixels of the window.
+const LINE: f32 = 0.16;
+const LINE_IN_WINDOW: f32 = 0.75;
+
+/// How far the glow reaches that lines turn into from close up, in map pixels, and how much of
+/// the line is left. It would look like a road otherwise.
+const GLOW: f32 = 1.3;
+const LEFT_OF_LINE: f32 = 0.35;
+
+const LINE_COLOR: vec3<f32> = vec3(0.93, 0.88, 0.74);
+
+/// How much of that a line has between two kinds of ground. One can see that border anyway.
+const BETWEEN_KINDS: f32 = 0.4;
+
+/// How many pixels of the window regions have to measure for their lines to show at all, and for
+/// them to be as strong as they can. Far away, there would be nothing but lines otherwise.
+const HIDDEN: f32 = 1.5;
+const CLEAR: f32 = 6.0;
+
+/// A place on the map, and the nearest border between two regions.
+struct Place {
+    region: u32,
+    /// How far away the border is, in map pixels. This is only right close to it.
+    inside: f32,
+    /// The direction that leads away from it.
+    way: vec2<f32>,
+    /// The region on the other side.
+    other: u32,
+}
+
+/// The region of the pixel at a map position.
+fn region_at(position: vec2<f32>) -> u32 {
+    return textureLoad(regions, vec2<i32>(position), 0).r;
+}
+
+/// `footprint` is how many map pixels there are in a pixel of the window.
+fn place_at(position: vec2<f32>, footprint: f32) -> Place {
+    // From afar, only every second pixel counts, or every fourth, and so on. All of them would
+    // flicker.
+    let level = u32(clamp(round(log2(max(footprint, 1.0))), 0.0, 6.0));
+    let cell = f32(1u << level);
+    let place = position / cell;
+    let share = fract(place) - 0.5;
+    let first = (vec2<i32>(floor(place)) - 1) * i32(cell) + i32(cell) / 2;
+
+    var found: array<u32, 9>;
+    var is_same = true;
+    for (var index = 0; index < 9; index++) {
+        let pixel = first + vec2(index % 3, index / 3) * i32(cell);
+        found[index] = textureLoad(regions, clamp(pixel, vec2(0), vec2<i32>(look.size) - 1), 0).r;
+        is_same &= found[index] == found[0];
+    }
+    if is_same {
+        return Place(found[4], 1e6, vec2(0.0), found[4]);
+    }
+
+    // How much each of these pixels counts, which changes smoothly from place to place. The
+    // border is where two regions count for the same.
+    let weights = array<vec2<f32>, 3>(
+        0.5 * (0.5 - share) * (0.5 - share),
+        0.75 - share * share,
+        0.5 * (0.5 + share) * (0.5 + share),
+    );
+    let changes = array<vec2<f32>, 3>(share - 0.5, -2.0 * share, share + 0.5);
+    var most = vec3(0.0);
+    var second = vec3(0.0);
+    var region = 0u;
+    var other = 0u;
+    for (var index = 0; index < 9; index++) {
+        var sum = vec3(0.0);
+        var is_first = true;
+        for (var same = 0; same < 9; same++) {
+            if found[same] == found[index] {
+                is_first &= same >= index;
+                let column = same % 3;
+                let row = same / 3;
+                sum += vec3(
+                    weights[column].x * weights[row].y,
+                    changes[column].x * weights[row].y,
+                    weights[column].x * changes[row].y,
+                );
+            }
+        }
+        if !is_first {
+            continue;
+        }
+        if sum.x > most.x {
+            second = most;
+            other = region;
+            most = sum;
+            region = found[index];
+        } else if sum.x > second.x {
+            second = sum;
+            other = found[index];
+        }
+    }
+    let lead = most - second;
+    let steepness = max(length(lead.yz), 1e-3);
+    return Place(region, lead.x / steepness * cell, lead.yz / steepness, other);
+}
+
+fn is_marked(region: u32) -> bool {
+    return region == look.marked_region;
+}
+
+/// The color of a region instead of what is there, for as much as it hides.
+fn with_region_color(color: vec3<f32>, region: u32) -> vec3<f32> {
+    let tint = look.region_colors[region >> NUMBER_BITS];
+    // Neighbors of the same kind are a bit different.
+    let shade = 0.8 + 0.3 * fract(f32(region & ((1u << NUMBER_BITS) - 1u)) * 0.618034);
+    let tinted = mix(color, tint.rgb * shade, tint.a);
+    return mix(tinted, LINE_COLOR, select(0.0, 0.35, is_marked(region)));
+}
+
+/// Makes something lighter that stands on a border, because it hides the line.
+fn with_glow(color: vec3<f32>, position: vec2<f32>) -> vec3<f32> {
+    if look.region_borders <= 0.0 {
+        return color;
+    }
+    let region = region_at(position);
+    var glow = 0.0;
+    for (var index = 0; index < 4; index++) {
+        let way = vec2(f32(index % 2), f32(index / 2)) - 0.5;
+        let other = region_at(clamp(position + 1.3 * way, vec2(0.0), look.size - 1.0));
+        let is_border = other != region && other >> NUMBER_BITS == region >> NUMBER_BITS;
+        glow = max(glow, select(0.0, 0.35, is_border));
+    }
+    return mix(color, LINE_COLOR, glow * look.region_borders);
+}
+
+/// `steps` says how the position changes to the next pixels of the window.
+fn with_regions(
+    color: vec3<f32>,
+    position: vec2<f32>,
+    footprint: f32,
+    steps: mat2x2<f32>,
+) -> vec3<f32> {
+    if look.region_borders <= 0.0 {
+        return color;
+    }
+    let place = place_at(position, footprint);
+    let pixel = length(place.way * steps);
+    let width = max(LINE, LINE_IN_WINDOW * pixel);
+    let sharp = 1.0 - smoothstep(width - 0.5 * pixel, width + 0.5 * pixel, place.inside);
+    let glow = 0.5 * pow(1.0 - smoothstep(0.0, GLOW, place.inside), 1.5);
+    let closeness = 1.0 - smoothstep(0.06, 0.35, footprint);
+    let line = mix(sharp, max(LEFT_OF_LINE * sharp, glow), closeness);
+    let shade = (1.0 - closeness) * (1.0 - smoothstep(0.0, 3.5 * width, place.inside));
+    let is_same_kind = place.region >> NUMBER_BITS == place.other >> NUMBER_BITS;
+    let is_next_to_marked = is_marked(place.region) || is_marked(place.other);
+    // Seen from the side, they measure less from front to back.
+    let longest = max(length(steps[0]), length(steps[1]));
+    let size = look.region_widths[place.region >> NUMBER_BITS] / max(longest, 1e-6);
+    let strength = look.region_borders
+        * smoothstep(HIDDEN, CLEAR, size)
+        * select(BETWEEN_KINDS, 1.0, is_same_kind || is_next_to_marked);
+    let tinted = with_region_color(color, place.region);
+    let dark = mix(tinted, vec3(0.0), 0.35 * shade * strength);
+    return mix(dark, LINE_COLOR, line * strength);
+}

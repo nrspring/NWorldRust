@@ -9,6 +9,7 @@ mod courses;
 mod deposit_tools;
 mod deposits;
 mod distance;
+mod division;
 mod erosion;
 mod files;
 mod flow;
@@ -35,6 +36,8 @@ mod passes;
 mod picture;
 mod prospect;
 mod ranges;
+mod region_view;
+mod regions;
 mod river_tools;
 mod rivers;
 mod runs;
@@ -72,6 +75,8 @@ use minimap::MinimapPlugin;
 use outcrops::OutcropsPlugin;
 use paint::PaintPlugin;
 use picture::PicturePlugin;
+use region_view::RegionViewPlugin;
+use regions::RegionsPlugin;
 use river_tools::RiverToolsPlugin;
 use sky::SkyPlugin;
 use surface::SurfacePlugin;
@@ -100,12 +105,12 @@ fn main() {
         .add_plugins((
             MapPlugin,
             (PicturePlugin, SurfacePlugin, SkyPlugin),
-            (TreesPlugin, OutcropsPlugin, MarkersPlugin),
-            CameraPlugin,
-            ControlsPlugin,
+            (TreesPlugin, OutcropsPlugin),
+            (MarkersPlugin, RegionViewPlugin),
+            (CameraPlugin, ControlsPlugin),
             MinimapPlugin,
             (GenerationPlugin, GroundPlugin, DepositsPlugin),
-            WaterPlugin,
+            (WaterPlugin, RegionsPlugin),
             (PaintPlugin, RiverToolsPlugin, DepositToolsPlugin),
             HistoryPlugin,
             FilesPlugin,

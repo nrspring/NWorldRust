@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use crate::{
-    map::{Depth, Form, Landform, Layer, Paint, Region, Surface, WorldMap},
+    map::{Biome, Depth, Form, Landform, Layer, Paint, Surface, WorldMap},
     noise::Noise,
 };
 
@@ -25,7 +25,7 @@ pub enum Shape {
 /// What the brush covers land with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Coating {
-    Region(Region),
+    Biome(Biome),
     Forest,
     /// A clearing in a forest.
     Open,
@@ -86,13 +86,13 @@ impl Brush {
             },
             Layer::Cover => match self.coating {
                 // A new desert is empty, but the user can still paint forests on it.
-                Coating::Region(Region::Desert) => Paint {
-                    region: Some(Region::Desert),
+                Coating::Biome(Biome::Desert) => Paint {
+                    biome: Some(Biome::Desert),
                     woods: paint.woods.filter(|is_there| !is_there),
                     ..paint
                 },
-                Coating::Region(region) => Paint {
-                    region: Some(region),
+                Coating::Biome(biome) => Paint {
+                    biome: Some(biome),
                     ..paint
                 },
                 Coating::Forest => Paint {
@@ -251,25 +251,25 @@ mod tests {
             ..default()
         };
         let wooded = brush.over(Paint::default());
-        assert_eq!((wooded.region, wooded.woods), (None, Some(true)));
-        brush.coating = Coating::Region(Region::Snow);
+        assert_eq!((wooded.biome, wooded.woods), (None, Some(true)));
+        brush.coating = Coating::Biome(Biome::Snow);
         let snowy = brush.over(wooded);
         assert_eq!(
-            (snowy.region, snowy.woods),
-            (brush_region(&brush), Some(true))
+            (snowy.biome, snowy.woods),
+            (brush_biome(&brush), Some(true))
         );
-        brush.coating = Coating::Region(Region::Desert);
+        brush.coating = Coating::Biome(Biome::Desert);
         let desert = brush.over(snowy);
-        assert_eq!((desert.region, desert.woods), (brush_region(&brush), None));
+        assert_eq!((desert.biome, desert.woods), (brush_biome(&brush), None));
         brush.coating = Coating::Open;
         assert_eq!(brush.over(desert).woods, Some(false));
         brush.coating = Coating::Generated;
         assert_eq!(brush.over(desert), Paint::default());
     }
 
-    fn brush_region(brush: &Brush) -> Option<Region> {
+    fn brush_biome(brush: &Brush) -> Option<Biome> {
         match brush.coating {
-            Coating::Region(region) => Some(region),
+            Coating::Biome(biome) => Some(biome),
             _ => None,
         }
     }

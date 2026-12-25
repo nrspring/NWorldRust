@@ -2,9 +2,9 @@
 //!
 //! One shows the colors of the map, and one what the weather is like and where forests are. The
 //! others have a pixel for each map pixel: one says how high the ground is and what it is made
-//! of, and one where the shores of lakes and rivers are.
+//! of, one where the shores of lakes and rivers are, and one which region it belongs to.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -26,10 +26,11 @@ use bevy::{
 use crate::{
     brush::Coating,
     distance::inflate,
+    division::{RegionId, RegionKind},
     grid::smooth_step,
     map::{
-        Covering, DRY, ELEVATIONS_PER_PIXEL, Elevation, FRESH_PER_PIXEL, MapChanged, Mineral,
-        Region, SHORE, Terrain, WorldMap,
+        Biome, Covering, DRY, ELEVATIONS_PER_PIXEL, Elevation, FRESH_PER_PIXEL, MapChanged,
+        Mineral, SHORE, Terrain, WorldMap,
     },
 };
 
@@ -108,7 +109,12 @@ impl Plugin for PicturePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MapPictures>()
             .init_resource::<Patches>()
-            .add_systems(Update, draw_map.run_if(resource_exists::<WorldMap>));
+            .add_systems(
+                Update,
+                (draw_map, draw_regions)
+                    .chain()
+                    .run_if(resource_exists::<WorldMap>),
+            );
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
                 .init_resource::<Patches>()
@@ -133,7 +139,11 @@ pub struct MapPictures {
     pub ground: Handle<Image>,
     /// What `WorldMap::fresh_at` returns for every pixel.
     pub fresh: Handle<Image>,
-    /// Whether there is anything on that one.
+    /// The number of the region that every pixel belongs to. As long as there are no regions, this
+    /// can have anything on it.
+    pub regions: Handle<Image>,
+    drawn_regions: Arc<Vec<RegionId>>,
+    /// Whether there is anything on the one with the shores.
     has_fresh: bool,
     has_cover: bool,
     /// Nothing on the map is higher than this, in map pixels.
@@ -187,9 +197,9 @@ pub fn color(terrain: Terrain) -> Color {
 /// The color of what the brush covers land with, unless that is different everywhere.
 pub fn color_of_coating(coating: Coating) -> Option<Color> {
     let color = match coating {
-        Coating::Region(Region::Grassland) | Coating::Open => return Some(color(Terrain::Lowland)),
-        Coating::Region(Region::Desert) => DESERT,
-        Coating::Region(Region::Snow) => SNOW,
+        Coating::Biome(Biome::Grassland) | Coating::Open => return Some(color(Terrain::Lowland)),
+        Coating::Biome(Biome::Desert) => DESERT,
+        Coating::Biome(Biome::Snow) => SNOW,
         Coating::Forest => FOREST,
         Coating::Generated => return None,
     };
@@ -204,6 +214,16 @@ pub fn color_of_mineral(mineral: Mineral) -> Color {
         Mineral::Iron => [164, 76, 46, 255],
         Mineral::Oil => [34, 33, 40, 255],
         Mineral::Sulphur => [236, 200, 60, 255],
+    }
+}
+
+/// The color that stands for a kind of region.
+pub fn color_of_region(kind: RegionKind) -> Color {
+    match kind {
+        RegionKind::DeepWater => [38, 66, 168, 255],
+        RegionKind::ShallowWater => [44, 164, 196, 255],
+        RegionKind::Mountains => [178, 112, 84, 255],
+        RegionKind::Land => [112, 180, 66, 255],
     }
 }
 
@@ -277,7 +297,35 @@ pub fn draw_map(
     }
 }
 
+/// The regions change all at once, and not at the same time as the rest of the map.
+pub fn draw_regions(
+    map: Res<WorldMap>,
+    mut patches: ResMut<Patches>,
+    mut pictures: ResMut<MapPictures>,
+) {
+    let regions = map.regions();
+    if Arc::ptr_eq(regions, &pictures.drawn_regions) {
+        return;
+    }
+    pictures.drawn_regions = regions.clone();
+    if !regions.is_empty() {
+        patches.0.push(Patch {
+            image: pictures.regions.clone(),
+            level: 0,
+            area: map.area(),
+            bytes: regions
+                .iter()
+                .flat_map(|it| it.raw().to_le_bytes())
+                .collect(),
+        });
+    }
+}
+
 impl MapPictures {
+    pub fn has_regions(&self) -> bool {
+        !self.drawn_regions.is_empty()
+    }
+
     /// Makes pictures that have nothing on them yet.
     fn new(size: UVec2, images: &mut Assets<Image>) -> Self {
         let picture = |size: UVec2, format| {
@@ -327,6 +375,8 @@ impl MapPictures {
             cover: images.add(with_smaller_versions(TextureFormat::Rgba8Unorm)),
             ground: images.add(picture(size, TextureFormat::R16Uint)),
             fresh: images.add(picture(size, TextureFormat::R8Unorm)),
+            regions: images.add(picture(size, TextureFormat::R16Uint)),
+            drawn_regions: Arc::default(),
             has_fresh: false,
             has_cover: false,
             highest: 0.0,

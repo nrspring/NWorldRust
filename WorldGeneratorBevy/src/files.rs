@@ -21,6 +21,7 @@ use crate::{
     map::{CreateMap, Layer, MapChanged, MapOpened, Paint, Relief, WorldMap},
     mountains::Mountains,
     paint::Painting,
+    regions::{self, RegionWork, Regions},
     rivers::Rivers,
     saved_map::{self, EXTENSION, PackedMap, SavedMap},
     shortcuts::Shortcuts,
@@ -250,6 +251,8 @@ struct Mapped<'w> {
     climate: Res<'w, Climate>,
     deposits: Res<'w, Deposits>,
     ground: Res<'w, GroundWork>,
+    regions: Res<'w, Regions>,
+    region_work: Res<'w, RegionWork>,
 }
 
 impl Mapped<'_> {
@@ -261,6 +264,7 @@ impl Mapped<'_> {
             &self.water,
             (&self.mountains, &self.rivers, &self.climate, &self.deposits),
             PastGround::now(&self.ground, &self.map),
+            (&self.regions, self.region_work.divided()),
         )
     }
 }
@@ -283,7 +287,7 @@ fn create_map(
     continents: Res<Continents>,
     (mountains, rivers): (Res<Mountains>, Res<Rivers>),
     (climate, deposits): (Res<Climate>, Res<Deposits>),
-    water: Res<Water>,
+    (water, regions): (Res<Water>, Res<Regions>),
     mut commands: Commands,
 ) {
     let pixels = create.size.element_product() as usize;
@@ -316,6 +320,11 @@ fn create_map(
         },
         ground: PastGround::default(),
         relief: Relief::flat(pixels),
+        regions: Regions {
+            added: false,
+            ..regions.clone()
+        },
+        divided: None,
     };
     commands.queue(|world: &mut World| open_map(world, map, None));
 }
@@ -377,8 +386,10 @@ fn replace_map(
     world.insert_resource(next.rivers);
     world.insert_resource(next.climate);
     world.insert_resource(next.deposits);
+    world.insert_resource(next.regions);
     world.resource_mut::<Work>().resume(next.grown);
     next.ground.resume(world);
+    regions::resume(world, next.divided);
 
     let mut file = world.resource_mut::<MapFile>();
     file.problem = None;
@@ -410,7 +421,7 @@ fn show_title(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, sync::Arc};
 
     use bevy::ecs::system::RunSystemOnce;
 
@@ -421,10 +432,10 @@ mod tests {
         generation::EditContinents,
         ground::EditGround,
         history::{Direction, go},
-        map::{Amount, Covering, Deposit, Depth, Form, Mineral, Region, Surface, Terrain},
+        map::{Amount, Biome, Covering, Deposit, Depth, Form, Mineral, Surface, Terrain},
         testing::{
-            self, Folder, app, deposits, edit_climate, edit_deposits, paint, paint_cover,
-            paint_form, save, settle, terrain,
+            self, Folder, app, deposits, edit_climate, edit_deposits, edit_regions, paint,
+            paint_cover, paint_form, save, settle, terrain,
         },
     };
 
@@ -487,9 +498,9 @@ mod tests {
             paint_form(app, part.iter().copied(), form);
         }
         let covers: [fn(Paint) -> Paint; 5] = [
-            |paint| with_region(paint, Region::Grassland),
-            |paint| with_region(paint, Region::Desert),
-            |paint| with_region(paint, Region::Snow),
+            |paint| with_biome(paint, Biome::Grassland),
+            |paint| with_biome(paint, Biome::Desert),
+            |paint| with_biome(paint, Biome::Snow),
             |paint| with_woods(paint, true),
             |paint| with_woods(paint, false),
         ];
@@ -516,11 +527,16 @@ mod tests {
             }
         }
         app.update();
+        edit_regions(app, None, |regions| {
+            regions.added = true;
+            regions.settings.seed = 44;
+            regions.settings.land = 0.2;
+        });
     }
 
-    fn with_region(paint: Paint, region: Region) -> Paint {
+    fn with_biome(paint: Paint, biome: Biome) -> Paint {
         Paint {
-            region: Some(region),
+            biome: Some(biome),
             ..paint
         }
     }
@@ -561,7 +577,15 @@ mod tests {
 
         let mut second = app();
         open(&mut second, &path);
+        let regions = |app: &App| app.world().resource::<WorldMap>().regions().clone();
+        let opened = regions(&second);
         settle(&mut second);
+        // They are as they were, instead of having been made again.
+        assert!(Arc::ptr_eq(&opened, &regions(&second)));
+        assert!(!opened.is_empty() && opened == regions(&first));
+        let wanted = |app: &App| app.world().resource::<Regions>().clone();
+        assert!(wanted(&second).added);
+        assert_eq!(wanted(&second), wanted(&first));
         let settings = |app: &App| app.world().resource::<Continents>().settings.clone();
         let elevations = |app: &App| app.world().resource::<WorldMap>().elevations().to_vec();
         assert_eq!(terrain(&second), terrain(&first));

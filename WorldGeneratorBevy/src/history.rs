@@ -13,6 +13,7 @@ use crate::{
     ground::PastSettings,
     map::WorldMap,
     paint::{Painting, Stroke},
+    regions::PastRegions,
     shortcuts::Shortcuts,
     water::Water,
 };
@@ -48,6 +49,8 @@ pub enum Change {
     Ground(PastSettings),
     /// The settings for the water, as they were before.
     Water(Water),
+    /// The settings for the regions.
+    Regions(PastRegions),
     /// Another map was created or opened.
     Map(ClosedMap),
 }
@@ -63,6 +66,7 @@ impl Change {
                 let mut water = world.resource_mut::<Water>();
                 Self::Water(std::mem::replace(&mut *water, past))
             }
+            Self::Regions(past) => Self::Regions(past.bring_back(world)),
             Self::Map(closed) => Self::Map(closed.reopen(world)),
         }
     }

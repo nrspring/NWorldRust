@@ -31,20 +31,23 @@ use crate::{
     continents::ContinentSettings,
     deposit_tools::{DepositTool, DepositTools},
     deposits::Deposits,
+    division::{RegionKind, RegionSettings},
     files::{FileAction, MapFile},
     generation::{Continents, EditContinents, Work},
     ground::{EditGround, GroundWork},
     history::{self, Direction, History},
     landscape::MountainSettings,
     map::{
-        Amount, CreateMap, Depth, Form, Layer, MAP_SIDE, MapChanged, MapOpened, Mineral, Region,
+        Amount, Biome, CreateMap, Depth, Form, Layer, MAP_SIDE, MapChanged, MapOpened, Mineral,
         Surface, Terrain, WorldMap,
     },
     markers::Markers,
     mountains::Mountains,
     paint::ClearPaint,
-    picture::{self, color, color_of_coating, color_of_mineral},
+    picture::{self, color, color_of_coating, color_of_mineral, color_of_region},
     prospect::DepositSettings,
+    region_view::RegionView,
+    regions::{EditRegions, RegionWork, Regions},
     river_tools::{RiverTools, Tool},
     rivers::Rivers,
     water::{EditWater, Water},
@@ -83,6 +86,7 @@ impl Plugin for MenuPlugin {
                         check_clear.run_if(resource_exists::<WorldMap>),
                         check_clear_by_hand::<Rivers>,
                         check_clear_by_hand::<Deposits>,
+                        check_remove_regions,
                     ),
                     check_file_actions,
                     show_file_status,
@@ -94,6 +98,7 @@ impl Plugin for MenuPlugin {
                         show_settings::<Climate>.run_if(resource_changed::<Climate>),
                         show_settings::<Deposits>.run_if(resource_changed::<Deposits>),
                         show_settings::<Water>.run_if(resource_changed::<Water>),
+                        show_settings::<Regions>.run_if(resource_changed::<Regions>),
                     ),
                     (
                         show_settings::<Brush>.run_if(resource_changed::<Brush>),
@@ -107,6 +112,7 @@ impl Plugin for MenuPlugin {
                         show_river_status,
                         show_climate_status.run_if(resource_exists::<WorldMap>),
                         show_deposit_status.run_if(resource_exists::<WorldMap>),
+                        (show_region_counts, show_region_status),
                     ),
                 ),
             )
@@ -119,6 +125,7 @@ impl Plugin for MenuPlugin {
             .add_observer(on_climate_slider_moved)
             .add_observer(on_deposits_slider_moved)
             .add_observer(on_water_slider_moved)
+            .add_observer(on_regions_slider_moved)
             .add_observer(on_tool_slider_moved::<Brush>)
             .add_observer(on_tool_slider_moved::<RiverTools>);
     }
@@ -133,6 +140,7 @@ enum Menu {
     Climate,
     Resources,
     Water,
+    Regions,
     View,
 }
 
@@ -167,6 +175,8 @@ enum Choice {
     Amount(Amount),
     /// Whether deposits have markers.
     Markers(bool),
+    /// Whether there are lines between regions while their menu is closed.
+    Borders(bool),
     /// Where on the map it is cold.
     Cold(Cold),
     /// Where the wind comes from.
@@ -183,6 +193,7 @@ struct Chosen<'w> {
     river_tools: Res<'w, RiverTools>,
     deposit_tools: Res<'w, DepositTools>,
     markers: Res<'w, Markers>,
+    region_view: Res<'w, RegionView>,
     climate: Res<'w, Climate>,
     outlook: Res<'w, Outlook>,
 }
@@ -200,6 +211,7 @@ impl Chosen<'_> {
             Choice::DepositTool(tool) => self.deposit_tools.tool == tool,
             Choice::Amount(amount) => self.deposit_tools.amount == amount,
             Choice::Markers(are_shown) => self.markers.are_shown == are_shown,
+            Choice::Borders(are_shown) => self.region_view.has_borders == are_shown,
             Choice::Shape(shape) => self.brush.shape == shape,
             Choice::Cold(cold) => self.climate.settings.cold == cold,
             Choice::Wind(wind) => self.climate.settings.wind == wind,
@@ -285,6 +297,22 @@ struct AddClimateCaption;
 #[derive(Component)]
 struct AddDepositsCaption;
 
+/// The text on the button that adds regions.
+#[derive(Component)]
+struct AddRegionsCaption;
+
+/// The button that removes all regions.
+#[derive(Component)]
+struct RemoveRegions;
+
+/// The text that says how many regions there are of a kind.
+#[derive(Component)]
+struct RegionCount(RegionKind);
+
+/// The line that says whether there are any regions.
+#[derive(Component)]
+struct RegionStatus;
+
 /// The line that says what came of the settings for the continents.
 #[derive(Component)]
 struct Status;
@@ -328,6 +356,7 @@ struct Setting<R> {
     min: f32,
     max: f32,
     get: fn(&R) -> f32,
+    /// Takes the place of the slider, as in `Unit::place_of`.
     set: fn(&mut R, f32),
 }
 
@@ -339,9 +368,30 @@ enum Unit {
     Pixels,
     /// Shown as a percentage, where 1 is 100%.
     Share,
+    /// The same, for how wide something is. Small widths get more room on the slider, because
+    /// little changes make a big difference there.
+    Width,
 }
 
-use Unit::{Count, Pixels, Share};
+use Unit::{Count, Pixels, Share, Width};
+
+impl Unit {
+    /// Where a value is on a slider. For most units, that is the value itself.
+    fn place_of(self, value: f32) -> f32 {
+        match self {
+            Count | Pixels | Share => value,
+            Width => value.sqrt(),
+        }
+    }
+
+    /// The opposite of `place_of`.
+    fn value_at(self, place: f32) -> f32 {
+        match self {
+            Count | Pixels | Share => place,
+            Width => place * place,
+        }
+    }
+}
 
 /// The short way to write a `Setting` for a field of a resource.
 macro_rules! setting {
@@ -352,7 +402,7 @@ macro_rules! setting {
             min: $min,
             max: $max,
             get: |resource| resource.$($field).+ as f32,
-            set: |resource, value| resource.$($field).+ = value as _,
+            set: |resource, place| resource.$($field).+ = $unit.value_at(place) as _,
         }
     };
 }
@@ -512,6 +562,27 @@ static WATER_SETTINGS: [Setting<Water>; 2] = [
     setting!("Variability", shallow_variability, Share, 0.0 to 1.0),
 ];
 
+/// Everything about the regions except for the seed, in groups.
+static REGION_SETTINGS: [(&str, &[Setting<Regions>]); 2] = [
+    (
+        "TYPICAL WIDTH",
+        &[
+            // If they were even smaller, there could be more of them than a map can have.
+            setting!("Land", settings.land, Width, 0.01 to 0.4),
+            setting!("Mountains", settings.mountains, Width, 0.01 to 0.4),
+            setting!("Water", settings.water, Width, 0.01 to 0.4),
+        ],
+    ),
+    (
+        "SHAPE",
+        &[
+            setting!("Size variety", settings.variety, Share, 0.0 to 1.0),
+            setting!("Winding borders", settings.winding, Share, 0.0 to 1.0),
+            setting!("Follow rivers", settings.along_rivers, Share, 0.0 to 1.0),
+        ],
+    ),
+];
+
 static LAKE_WIDTH: Setting<RiverTools> = setting!("Lake width", lake_width, Pixels, 10.0 to 300.0);
 
 static BRUSH_SETTINGS: [Setting<Brush>; 2] = [
@@ -526,7 +597,9 @@ fn spawn_menus(
     mut rivers: ResMut<Rivers>,
     mut climate: ResMut<Climate>,
     mut deposits: ResMut<Deposits>,
+    mut regions: ResMut<Regions>,
 ) {
+    regions.settings.seed = random_seed();
     deposits.settings.seed = random_seed();
     climate.settings.seed = random_seed();
     rivers.settings.seed = random_seed();
@@ -538,6 +611,7 @@ fn spawn_menus(
         position_type: PositionType::Absolute,
         top: px(GAP),
         left: px(GAP),
+        right: px(GAP),
         bottom: px(GAP),
         flex_direction: FlexDirection::Column,
         align_items: AlignItems::Start,
@@ -546,7 +620,10 @@ fn spawn_menus(
     };
     let bar = Node {
         flex_shrink: 0.0,
+        // There may not be enough room for all buttons next to each other.
+        flex_wrap: FlexWrap::Wrap,
         column_gap: px(8),
+        row_gap: px(8),
         ..default()
     };
     commands
@@ -564,6 +641,7 @@ fn spawn_menus(
                     spawn_menu_button(bar, "Resources", Menu::Resources)
                         .insert(InteractionDisabled);
                     spawn_menu_button(bar, "Water", Menu::Water).insert(InteractionDisabled);
+                    spawn_menu_button(bar, "Regions", Menu::Regions).insert(InteractionDisabled);
                     spawn_menu_button(bar, "View", Menu::View).insert(InteractionDisabled);
                     let group = Node {
                         margin: UiRect::left(px(8)),
@@ -596,6 +674,9 @@ fn spawn_menus(
             column
                 .spawn(panel(Menu::Water, 330.0))
                 .with_children(fill_water_panel);
+            column
+                .spawn(panel(Menu::Regions, 330.0))
+                .with_children(fill_regions_panel);
             column
                 .spawn(panel(Menu::View, 330.0))
                 .with_children(fill_view_panel);
@@ -1033,8 +1114,72 @@ fn name_of(mineral: Mineral) -> &'static str {
     }
 }
 
+fn fill_regions_panel(panel: &mut ChildSpawnerCommands) {
+    spawn_settings(panel, &REGION_SETTINGS);
+    panel.spawn(below(10.0)).with_children(|row| {
+        row.spawn(button(Look::Primary))
+            .with_child((AddRegionsCaption, bold("Add regions", 14.0, INK)))
+            .observe(|_: On<Activate>, mut edit: EditRegions| {
+                edit.apply(None, |regions| {
+                    if regions.added {
+                        regions.settings.seed = random_seed();
+                    }
+                    regions.added = true;
+                });
+            });
+        row.spawn(button(Look::Quiet))
+            .with_child(text("Reset sliders", 14.0, PAPER))
+            .observe(|_: On<Activate>, mut edit: EditRegions| {
+                edit.apply(None, |regions| {
+                    regions.settings = RegionSettings {
+                        seed: regions.settings.seed,
+                        ..default()
+                    };
+                });
+            });
+    });
+    let hint = "Every region has one kind of ground. Lakes and rivers are a part of the land. When \
+        you change the map, the regions there change with it.";
+    panel.spawn((text(hint, 12.0, MUTED), below(6.0)));
+    panel.spawn((RegionStatus, bold("", 10.5, MUTED), below(8.0)));
+    for kinds in [
+        [RegionKind::Land, RegionKind::ShallowWater],
+        [RegionKind::Mountains, RegionKind::DeepWater],
+    ] {
+        panel.spawn(row(20.0)).with_children(|row| {
+            for kind in kinds {
+                let half = Node {
+                    width: percent(50),
+                    align_items: AlignItems::Center,
+                    column_gap: px(8),
+                    ..default()
+                };
+                row.spawn(half).with_children(|half| {
+                    half.spawn(swatch(from_picture(color_of_region(kind))));
+                    half.spawn((RegionCount(kind), text("", 13.0, PAPER)));
+                });
+            }
+        });
+    }
+    panel.spawn((
+        bold("BORDERS WITH THIS MENU CLOSED", 10.5, MUTED),
+        below(8.0),
+    ));
+    panel.spawn(options()).with_children(|row| {
+        spawn_option(row, "Shown", None, Choice::Borders(true));
+        spawn_option(row, "Hidden", None, Choice::Borders(false));
+    });
+    panel.spawn(below(8.0)).with_children(|row| {
+        row.spawn((button(Look::Quiet), RemoveRegions))
+            .with_child(text("Remove regions", 14.0, PAPER))
+            .observe(|_: On<Activate>, mut edit: EditRegions| {
+                edit.apply(None, |regions| regions.added = false);
+            });
+    });
+}
+
 /// What the keys and the mouse do to the view.
-const CONTROLS: [(&str, &str); 8] = [
+const CONTROLS: [(&str, &str); 9] = [
     ("W A S D, arrows", "Fly, faster with Shift"),
     ("Q  E", "Turn left and right"),
     ("Mouse wheel", "Zoom"),
@@ -1043,6 +1188,7 @@ const CONTROLS: [(&str, &str); 8] = [
     ("T", "Tilted or from above"),
     ("N", "Face north again"),
     ("M", "Show or hide markers"),
+    ("B", "Show or hide region borders"),
 ];
 
 fn fill_view_panel(panel: &mut ChildSpawnerCommands) {
@@ -1191,9 +1337,9 @@ fn fill_paint_page(page: &mut ChildSpawnerCommands, layer: Layer) {
         ],
         Layer::Cover => vec![
             vec![
-                coating("Grassland", Coating::Region(Region::Grassland)),
-                coating("Desert", Coating::Region(Region::Desert)),
-                coating("Snow", Coating::Region(Region::Snow)),
+                coating("Grassland", Coating::Biome(Biome::Grassland)),
+                coating("Desert", Coating::Biome(Biome::Desert)),
+                coating("Snow", Coating::Biome(Biome::Snow)),
             ],
             vec![
                 coating("Forest", Coating::Forest),
@@ -1254,9 +1400,10 @@ fn spawn_setting<R: Resource>(row: &mut ChildSpawnerCommands, setting: &'static 
     };
     let (step, decimals) = match setting.unit {
         Count | Pixels => (1.0, 0),
-        Share => (0.01, 2),
+        Share | Width => (0.01, 2),
     };
-    let range = SliderRange::new(setting.min, setting.max);
+    let place = |value| setting.unit.place_of(value);
+    let range = SliderRange::new(place(setting.min), place(setting.max));
     row.spawn((text(setting.label, 13.0, PAPER), wide(106.0)));
     row.spawn(slider(range, step, decimals, For(setting)));
     row.spawn((
@@ -1279,7 +1426,11 @@ fn on_choice(
     mut menus: ResMut<Menus>,
     mut brush: ResMut<Brush>,
     (mut river_tools, mut deposit_tools): (ResMut<RiverTools>, ResMut<DepositTools>),
-    (mut outlook, mut markers): (ResMut<Outlook>, ResMut<Markers>),
+    (mut outlook, mut markers, mut region_view): (
+        ResMut<Outlook>,
+        ResMut<Markers>,
+        ResMut<RegionView>,
+    ),
     mut edit: EditGround,
 ) {
     let Ok(choice) = buttons.get(activate.event_target()) else {
@@ -1298,6 +1449,7 @@ fn on_choice(
         Choice::DepositTool(tool) => deposit_tools.tool = tool,
         Choice::Amount(amount) => deposit_tools.amount = amount,
         Choice::Markers(are_shown) => markers.are_shown = are_shown,
+        Choice::Borders(are_shown) => region_view.has_borders = are_shown,
         Choice::Shape(shape) => brush.shape = shape,
         Choice::Tilts(tilts) => outlook.tilts = tilts,
     }
@@ -1342,20 +1494,24 @@ fn show_parts(
 }
 
 /// The mouse paints for as long as the options for painting are on the screen, and the same goes
-/// for the tools for rivers and deposits.
+/// for the tools for rivers and deposits. Regions only have colors while their menu is open.
 fn choose_what_clicks_do(
     menus: Res<Menus>,
     mut brush: ResMut<Brush>,
     mut river_tools: ResMut<RiverTools>,
     mut deposit_tools: ResMut<DepositTools>,
+    mut region_view: ResMut<RegionView>,
 ) {
+    region_view.has_colors = menus.open == Some(Menu::Regions);
     let is_by_hand = menus.page == Page::ByHand;
     let layer = match menus.open {
         Some(Menu::Land) => Some(Layer::Surface),
         Some(Menu::Mountains) => Some(Layer::Form),
         Some(Menu::Climate) => Some(Layer::Cover),
         Some(Menu::Water) => Some(Layer::Depth),
-        Some(Menu::Map | Menu::Rivers | Menu::Resources | Menu::View) | None => None,
+        Some(Menu::Map | Menu::Rivers | Menu::Resources | Menu::Regions | Menu::View) | None => {
+            None
+        }
     };
     brush.active = layer.is_some() && is_by_hand;
     if let Some(layer) = layer {
@@ -1434,6 +1590,14 @@ fn check_clear_by_hand<R: DoneByHand>(
     mut commands: Commands,
 ) {
     enable(&mut commands, *button, done.has_any());
+}
+
+fn check_remove_regions(
+    regions: Res<Regions>,
+    button: Single<(Entity, Has<InteractionDisabled>), With<RemoveRegions>>,
+    mut commands: Commands,
+) {
+    enable(&mut commands, *button, regions.added);
 }
 
 fn check_file_actions(
@@ -1624,6 +1788,18 @@ fn on_water_slider_moved(
     }
 }
 
+fn on_regions_slider_moved(
+    change: On<ValueChange<f32>>,
+    sliders: Query<&For<Regions>>,
+    mut edit: EditRegions,
+) {
+    if let Ok(For(setting)) = sliders.get(change.source) {
+        edit.apply(Some(change.source), |regions| {
+            (setting.set)(regions, change.value);
+        });
+    }
+}
+
 /// What a tool is like isn't part of the map, so there is nothing to undo.
 fn on_tool_slider_moved<R: Resource<Mutability = Mutable>>(
     change: On<ValueChange<f32>>,
@@ -1631,7 +1807,7 @@ fn on_tool_slider_moved<R: Resource<Mutability = Mutable>>(
     mut tool: ResMut<R>,
 ) {
     if let Ok(For(setting)) = sliders.get(change.source)
-        && change.value != (setting.get)(&tool)
+        && change.value != setting.unit.place_of((setting.get)(&tool))
     {
         (setting.set)(&mut tool, change.value);
     }
@@ -1647,11 +1823,13 @@ fn show_settings<R: Resource>(
     mut commands: Commands,
 ) {
     let value = |setting: &Setting<R>| (setting.get)(&resource);
+    let place = |setting: &Setting<R>| setting.unit.place_of(value(setting));
     let position = |setting: &Setting<R>| {
-        percent(100.0 * (value(setting) - setting.min) / (setting.max - setting.min))
+        let [first, last] = [setting.min, setting.max].map(|end| setting.unit.place_of(end));
+        percent(100.0 * (place(setting) - first) / (last - first))
     };
     for (slider, For(setting)) in &sliders {
-        commands.entity(slider).insert(SliderValue(value(setting)));
+        commands.entity(slider).insert(SliderValue(place(setting)));
     }
     for (For(setting), mut fill) in &mut fills {
         fill.width = position(setting);
@@ -1663,7 +1841,8 @@ fn show_settings<R: Resource>(
         readout.0 = match setting.unit {
             Count => format!("{:.0}", value(setting)),
             Pixels => format!("{:.0} px", value(setting)),
-            Share => format!("{:.0}%", 100.0 * value(setting)),
+            Width if value(setting) < 0.0995 => format!("{:.1}%", 100.0 * value(setting)),
+            Share | Width => format!("{:.0}%", 100.0 * value(setting)),
         };
     }
 }
@@ -1675,12 +1854,14 @@ fn show_add_captions(
     rivers: Res<Rivers>,
     climate: Res<Climate>,
     deposits: Res<Deposits>,
+    regions: Res<Regions>,
     mut captions: ParamSet<(
         Single<&mut Text, With<AddCaption>>,
         Single<&mut Text, With<AddMountainsCaption>>,
         Single<&mut Text, With<AddRiversCaption>>,
         Single<&mut Text, With<AddClimateCaption>>,
         Single<&mut Text, With<AddDepositsCaption>>,
+        Single<&mut Text, With<AddRegionsCaption>>,
     )>,
 ) {
     let verb = |added| if added { "New" } else { "Add" };
@@ -1695,6 +1876,8 @@ fn show_add_captions(
     captions.p3().set_if_neq(for_climate);
     let for_deposits = caption(deposits.added, "resources");
     captions.p4().set_if_neq(for_deposits);
+    let for_regions = caption(regions.added, "regions");
+    captions.p5().set_if_neq(for_regions);
 }
 
 fn show_status(
@@ -1850,4 +2033,30 @@ fn show_deposit_status(
         message
     };
     status.set_if_neq(Text(message));
+}
+
+fn show_region_status(
+    regions: Res<Regions>,
+    work: Res<RegionWork>,
+    mut status: Single<&mut Text, With<RegionStatus>>,
+) {
+    let all: usize = RegionKind::ALL.map(|kind| work.count(kind)).iter().sum();
+    let message = match work.progress() {
+        Some(progress) => format!("DIVIDING THE MAP... {:.0}%", 100.0 * progress),
+        None if regions.added => count(all, "REGION", "REGIONS"),
+        None => "NO REGIONS YET".into(),
+    };
+    status.set_if_neq(Text(message));
+}
+
+fn show_region_counts(work: Res<RegionWork>, mut texts: Query<(&RegionCount, &mut Text)>) {
+    for (&RegionCount(kind), mut text) in &mut texts {
+        let name = match kind {
+            RegionKind::DeepWater => "Deep water",
+            RegionKind::ShallowWater => "Shallow water",
+            RegionKind::Mountains => "Mountains",
+            RegionKind::Land => "Land",
+        };
+        text.set_if_neq(Text(format!("{name}: {}", work.count(kind))));
+    }
 }

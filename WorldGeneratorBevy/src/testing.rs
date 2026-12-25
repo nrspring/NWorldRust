@@ -37,6 +37,7 @@ use crate::{
     minimap::Minimap,
     mountains::Mountains,
     paint::{PaintPlugin, Stroke},
+    regions::{EditRegions, RegionWork, Regions, RegionsPlugin},
     river_tools::RiverToolsPlugin,
     rivers::Rivers,
     water::WaterPlugin,
@@ -59,7 +60,7 @@ pub fn app() -> App {
             MapPlugin,
             GenerationPlugin,
             (GroundPlugin, DepositsPlugin),
-            WaterPlugin,
+            (WaterPlugin, RegionsPlugin),
             HistoryPlugin,
             FilesPlugin,
             ClosingPlugin,
@@ -85,12 +86,15 @@ pub fn create_map(app: &mut App, size: UVec2) {
     settle(app);
 }
 
-/// Runs frames until the continents and everything on them are as they should be.
+/// Runs frames until the continents, everything on them and the regions are as they should be.
 pub fn settle(app: &mut App) {
     loop {
         app.update();
         let world = app.world();
-        if world.resource::<Work>().is_done() && !world.resource::<GroundWork>().is_busy() {
+        if world.resource::<Work>().is_done()
+            && !world.resource::<GroundWork>().is_busy()
+            && !world.resource::<RegionWork>().is_busy()
+        {
             break;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -141,6 +145,14 @@ pub fn edit_deposits(app: &mut App, slider: Option<Entity>, change: impl FnOnce(
         .run_system_once(move |mut edit: EditGround| {
             edit.deposits(slider, |deposits| deposits.clone_from(&wanted));
         })
+        .unwrap();
+    settle(app);
+}
+
+/// The same for the regions.
+pub fn edit_regions(app: &mut App, slider: Option<Entity>, change: fn(&mut Regions)) {
+    app.world_mut()
+        .run_system_once(move |mut edit: EditRegions| edit.apply(slider, change))
         .unwrap();
     settle(app);
 }

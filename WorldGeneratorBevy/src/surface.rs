@@ -26,13 +26,16 @@ use bevy::{
 use crate::{
     brush::Shape,
     camera::{Viewpoint, aim_camera, to_world},
+    division::RegionKind,
     map::{Mineral, Terrain, WorldMap},
     paint::{Mark, mark_place},
     picture::{
         self, COLD_FOREST, DEEP_FRESH_WATER, DEEP_FROM, DESERT, DESERT_HILLS, DESERT_ROCK,
         DRY_FOREST, FOREST, MapPictures, SHADE, SNOW, SNOWY_HILLS, STEPPE, SUN, TUNDRA,
-        color_of_mineral, draw_map, snow_line, step_height,
+        color_of_mineral, color_of_region, draw_map, draw_regions, snow_line, step_height,
     },
+    region_view::RegionView,
+    regions::RegionWork,
     sky::{Air, linear, linear_color, shader_path},
 };
 
@@ -53,11 +56,16 @@ const WALL: f32 = 0.2;
 /// How much of its color shows under the brush.
 const TINT: f32 = 0.45;
 
+/// How much the colors of regions hide, and how much the lines between them do.
+const REGION_COLOR: f32 = 0.5;
+const REGION_BORDER: f32 = 0.6;
+
 pub struct SurfacePlugin;
 
 impl Plugin for SurfacePlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "land.wesl");
+        load_shader_library!(app, "regions.wesl");
         embedded_asset!(app, "surface.wesl");
         app.add_plugins(MaterialPlugin::<LandMaterial<Surface>>::default())
             .init_resource::<MaterialFor<Surface>>()
@@ -67,6 +75,7 @@ impl Plugin for SurfacePlugin {
                 (show_look::<Surface>, lay_tiles)
                     .chain()
                     .after(draw_map)
+                    .after(draw_regions)
                     .after(aim_camera)
                     .after(mark_place)
                     .run_if(resource_exists::<Viewpoint>)
@@ -108,10 +117,23 @@ struct Look {
     cold_forest: Vec3,
     minerals: [Vec4; Mineral::ALL.len()],
     window_scale: f32,
+    region_borders: f32,
+    marked_region: u32,
+    region_colors: [Vec4; RegionKind::ALL.len()],
+    region_widths: Vec4,
 }
 
 impl Look {
-    fn new(viewpoint: &Viewpoint, mark: Mark, window_scale: f32) -> Self {
+    /// `regions` says how to show them, if there are any.
+    fn new(
+        viewpoint: &Viewpoint,
+        mark: Mark,
+        window_scale: f32,
+        regions: Option<&RegionView>,
+        region_work: &RegionWork,
+    ) -> Self {
+        let has_colors = regions.is_some_and(|view| view.has_colors);
+        let has_borders = has_colors || regions.is_some_and(|view| view.has_borders);
         let map = viewpoint.map();
         let from_picture = |color: Vec3| {
             let [red, green, blue] = color.to_array().map(|part| part / 255.0);
@@ -160,6 +182,16 @@ impl Look {
                 linear(Color::srgb_u8(red, green, blue)).extend(1.0)
             }),
             window_scale,
+            region_borders: if has_borders { REGION_BORDER } else { 0.0 },
+            marked_region: regions
+                .and_then(|view| view.marked)
+                .map_or(0, |region| region.raw().into()),
+            region_colors: RegionKind::ALL.map(|kind| {
+                let [red, green, blue, _] = color_of_region(kind);
+                let share = if has_colors { REGION_COLOR } else { 0.0 };
+                linear(Color::srgb_u8(red, green, blue)).extend(share)
+            }),
+            region_widths: RegionKind::ALL.map(|kind| region_work.width(kind)).into(),
         }
     }
 }
@@ -195,6 +227,8 @@ pub struct LandMaterial<T: OnMap> {
     fresh: Handle<Image>,
     #[texture(5)]
     cover: Handle<Image>,
+    #[texture(6, sample_type = "u_int")]
+    regions: Handle<Image>,
     drawn: PhantomData<T>,
 }
 
@@ -289,16 +323,20 @@ pub fn show_look<T: OnMap>(
     viewpoint: Res<Viewpoint>,
     window: Single<&Window, With<PrimaryWindow>>,
     mark: Res<Mark>,
+    (region_view, region_work): (Res<RegionView>, Res<RegionWork>),
     mut current: ResMut<MaterialFor<T>>,
     mut materials: ResMut<Assets<LandMaterial<T>>>,
 ) {
-    let look = Look::new(&viewpoint, *mark, window.scale_factor());
+    let regions = pictures.has_regions().then_some(&*region_view);
+    let scale = window.scale_factor();
+    let look = Look::new(&viewpoint, *mark, scale, regions, &region_work);
     let is_up_to_date = materials.get(&current.0).is_some_and(|material| {
         material.look == look
             && material.colors == pictures.colors
             && material.ground == pictures.ground
             && material.fresh == pictures.fresh
             && material.cover == pictures.cover
+            && material.regions == pictures.regions
     });
     if is_up_to_date {
         return;
@@ -309,6 +347,7 @@ pub fn show_look<T: OnMap>(
         ground: pictures.ground.clone(),
         fresh: pictures.fresh.clone(),
         cover: pictures.cover.clone(),
+        regions: pictures.regions.clone(),
         drawn: PhantomData,
     };
     if let Some(mut outdated) = materials.get_mut(&current.0) {

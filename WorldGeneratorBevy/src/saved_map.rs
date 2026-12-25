@@ -13,8 +13,9 @@ use crate::{
     deposits::{Deed, Deposits, Placed},
     generation::{Continents, Grown},
     ground::{Ground, PastGround},
-    map::{Depth, Form, MAP_SIDE, Paint, Region, Relief, Surface, WorldMap},
+    map::{Biome, Depth, Form, MAP_SIDE, Paint, Relief, Surface, WorldMap},
     mountains::{Molded, Mountains, Raised},
+    regions::{Divided, PackedRegions, Regions},
     rivers::{Laid, Rivers},
     runs,
     water::Water,
@@ -26,9 +27,9 @@ pub const EXTENSION: &str = "worldmap";
 /// Goes up when older versions of this program would misunderstand the file. Since 2, water can
 /// be shallow, since 3, that can vary from place to place, since 4, there are mountains, since 5,
 /// there are lakes and rivers, since 6, all of these can also be made by hand, since 7, there are
-/// regions and forests, since 8, there are deposits, and since 9, each mineral has all settings
-/// for itself.
-const FORMAT: u32 = 9;
+/// a climate and forests, since 8, there are deposits, since 9, each mineral has all settings for
+/// itself, and since 10, there are regions.
+const FORMAT: u32 = 10;
 
 /// A map as it is in a file. It takes up little space, so maps are also kept this way when
 /// they aren't on the screen.
@@ -86,6 +87,11 @@ pub struct PackedMap {
     /// The ones that were found with these settings.
     #[serde(default)]
     placed: Option<Placed>,
+    #[serde(default)]
+    regions: Regions,
+    /// The ones that the map was divided into with these settings.
+    #[serde(default)]
+    divided: Option<PackedRegions>,
     /// Whether the ground doesn't have everything yet that is painted.
     #[serde(default)]
     is_unfinished: bool,
@@ -113,6 +119,8 @@ pub struct SavedMap {
     pub ground: PastGround,
     /// The same in full.
     pub relief: Relief,
+    pub regions: Regions,
+    pub divided: Option<Divided>,
 }
 
 impl PackedMap {
@@ -123,10 +131,11 @@ impl PackedMap {
         water: &Water,
         (mountains, rivers, climate, deposits): (&Mountains, &Rivers, &Climate, &Deposits),
         ground: PastGround,
+        (regions, divided): (&Regions, Option<&Divided>),
     ) -> Self {
         let paint = || map.paint().iter();
         let painted_as = |form| runs::pack(paint().map(|paint| paint.form == form));
-        let covered_as = |region| runs::pack(paint().map(|paint| paint.region == Some(region)));
+        let covered_as = |biome| runs::pack(paint().map(|paint| paint.biome == Some(biome)));
         let wooded_as = |is_there| runs::pack(paint().map(|paint| paint.woods == Some(is_there)));
         let PastGround {
             ground, is_molded, ..
@@ -154,13 +163,15 @@ impl PackedMap {
             molded: ground.molded,
             climate: climate.clone(),
             weathered: ground.weathered,
-            painted_grassland: covered_as(Region::Grassland),
-            painted_deserts: covered_as(Region::Desert),
-            painted_snow: covered_as(Region::Snow),
+            painted_grassland: covered_as(Biome::Grassland),
+            painted_deserts: covered_as(Biome::Desert),
+            painted_snow: covered_as(Biome::Snow),
             painted_forests: wooded_as(true),
             painted_clearings: wooded_as(false),
             deposits: deposits.clone(),
             placed: ground.placed,
+            regions: regions.clone(),
+            divided: divided.map(|divided| PackedRegions::new(divided, map.width())),
             is_unfinished: !is_molded,
         }
     }
@@ -210,14 +221,14 @@ impl PackedMap {
             ..default()
         });
         let mut paint: Vec<Paint> = paint.collect();
-        for (lengths, region) in [
-            (&self.painted_grassland, Region::Grassland),
-            (&self.painted_deserts, Region::Desert),
-            (&self.painted_snow, Region::Snow),
+        for (lengths, biome) in [
+            (&self.painted_grassland, Biome::Grassland),
+            (&self.painted_deserts, Biome::Desert),
+            (&self.painted_snow, Biome::Snow),
         ] {
             let targets = paint.iter_mut().zip(layer(lengths)?);
             for (target, _) in targets.filter(|(_, is_painted)| *is_painted) {
-                target.region = Some(region);
+                target.biome = Some(biome);
             }
         }
         for (lengths, is_there) in [
@@ -236,6 +247,10 @@ impl PackedMap {
         if by_hand.chain(found).any(|pixel| pixel.cmpge(size).any()) {
             return None;
         }
+        let divided = match self.divided {
+            Some(divided) => Some(divided.unpack(size)?),
+            None => None,
+        };
         let ground = Ground {
             raised: self.raised,
             molded: self.molded,
@@ -255,6 +270,8 @@ impl PackedMap {
             rivers: self.rivers,
             climate: self.climate,
             deposits: self.deposits,
+            regions: self.regions,
+            divided,
             ground: PastGround {
                 ground,
                 is_molded: !self.is_unfinished,
@@ -410,7 +427,7 @@ mod tests {
         let map = parse(&json(|file| file["format"] = 6.into())).ok().unwrap();
         assert!(!map.climate.added && map.ground.ground.weathered.is_none());
         assert!(map.relief.cover.woods.iter().all(|is_wooded| !is_wooded));
-        let is_unpainted = |paint: &Paint| paint.region.is_none() && paint.woods.is_none();
+        let is_unpainted = |paint: &Paint| paint.biome.is_none() && paint.woods.is_none();
         assert!(map.paint.iter().all(is_unpainted));
     }
 
@@ -473,6 +490,33 @@ mod tests {
         assert_eq!((placed.deposits[0].x, placed.deposits[0].y), (63, 99));
         assert_eq!(problem(&with_deposits([64, 99], [0, 0])), DAMAGED);
         assert_eq!(problem(&with_deposits([63, 99], [0, 100])), DAMAGED);
+    }
+
+    #[test]
+    fn regions_have_to_fit_the_map() {
+        let older = parse(&json(|file| file["format"] = 9.into())).ok().unwrap();
+        assert!(older.regions == Regions::default() && older.divided.is_none());
+
+        let with_regions = |regions: &[i16]| {
+            json(|file| {
+                file["format"] = 10.into();
+                file["regions"] = serde_json::json!({ "settings": {}, "added": true });
+                file["divided"] = serde_json::json!({
+                    "settings": { "seed": 5 },
+                    "made_for": 77,
+                    "regions": numbers::pack(regions, 64),
+                });
+            })
+        };
+        // The two highest bits are for the kind of region.
+        let mut regions = [1; 6400];
+        regions[6399] = 2 - (1 << 14);
+        let map = parse(&with_regions(&regions)).ok().unwrap();
+        assert!(map.regions.added && map.divided.is_some());
+        assert_eq!(problem(&with_regions(&regions[1..])), DAMAGED);
+        // There is no region with the number 0.
+        regions[6399] = 0;
+        assert_eq!(problem(&with_regions(&regions)), DAMAGED);
     }
 
     #[test]
