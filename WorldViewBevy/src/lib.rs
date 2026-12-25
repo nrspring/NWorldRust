@@ -1,16 +1,24 @@
 //! Shows the world, and lets the user move around in it. All programs that show a map have this
 //! in common: the one that makes maps, the one to try things out on them, and later the game.
 //!
-//! There are three parts. The first is the map itself, which knows nothing about how it is
+//! There are four parts. The first is the map itself, which knows nothing about how it is
 //! drawn: `map.rs`, the modules that it needs, and `saved_map.rs`, which reads it from a file. The
 //! second draws it, with `picture.rs`, `surface.rs` and the modules around them. The third is for
-//! moving around: `camera.rs` and `controls.rs`. `widgets.rs` has the look that buttons and
-//! everything else over the map share.
+//! moving around: `camera.rs` and `controls.rs`. The fourth is for what a program puts on the
+//! map: `models.rs`, `model_files.rs`, `sunlight.rs`, `room.rs`, and `cities.rs` with the modules
+//! whose names start with `city`. `widgets.rs` has the look that buttons and everything else over
+//! the map share.
 //!
 //! A program adds the `WorldViewPlugin` after Bevy's own plugins, and then calls `map::open` with
-//! a map.
+//! a map. To show models or cities on it, it also adds the `ModelFilesPlugin` before them.
 
 pub mod camera;
+pub mod cities;
+mod city_ground;
+mod city_models;
+mod city_plan;
+mod city_site;
+mod city_streets;
 pub mod controls;
 pub mod deeds;
 pub mod distance;
@@ -20,6 +28,9 @@ pub mod map;
 pub mod mark;
 pub mod markers;
 pub mod minimap;
+mod mipmaps;
+pub mod model_files;
+pub mod models;
 pub mod noise;
 pub mod numbers;
 pub mod outcrops;
@@ -27,12 +38,14 @@ pub mod packed;
 pub mod picture;
 pub mod region;
 pub mod region_view;
+mod room;
 pub mod runs;
 pub mod saved_map;
 pub mod shallows;
 pub mod shortcuts;
 pub mod sight;
 pub mod sky;
+pub mod sunlight;
 pub mod surface;
 pub mod trees;
 pub mod widgets;
@@ -53,6 +66,8 @@ impl Plugin for WorldViewPlugin {
                 (picture::PicturePlugin, surface::SurfacePlugin),
                 sky::SkyPlugin,
                 (trees::TreesPlugin, outcrops::OutcropsPlugin),
+                (models::ModelsPlugin, cities::CitiesPlugin),
+                (room::RoomPlugin, sunlight::SunlightPlugin),
                 (markers::MarkersPlugin, region_view::RegionViewPlugin),
                 minimap::MinimapPlugin,
                 widgets::WidgetsPlugin,

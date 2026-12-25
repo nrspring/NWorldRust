@@ -1,5 +1,5 @@
-//! What is at the top of the window: a button to open a map, and one for an explanation of how to
-//! move around.
+//! What is at the top of the window: a button to open a map, others for putting models and cities
+//! on it, and one for an explanation of how to move around.
 
 use bevy::{input_focus::tab_navigation::TabGroup, prelude::*, ui_widgets::Activate};
 use world_view_bevy::{
@@ -11,7 +11,13 @@ use world_view_bevy::{
     },
 };
 
-use crate::files::{ChooseMap, MapFile};
+use crate::{
+    city_menu,
+    files::{ChooseMap, MapFile},
+    founding::Founding,
+    model_menu,
+    placing::Tools,
+};
 
 /// How wide the panels are, in window pixels.
 const WIDTH: f32 = 330.0;
@@ -20,14 +26,35 @@ pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_menus)
-            .add_systems(Update, show_message);
+        app.init_resource::<OpenMenu>()
+            .add_systems(Startup, spawn_menus)
+            .add_systems(
+                Update,
+                (
+                    show_menus.run_if(resource_changed::<OpenMenu>),
+                    show_message,
+                ),
+            );
     }
 }
 
-/// The panel with the explanation.
+/// What can be opened with the buttons.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Models,
+    Cities,
+    Controls,
+}
+
+/// The menu that is open.
+#[derive(Resource, Default)]
+struct OpenMenu(Option<Menu>);
+
 #[derive(Component)]
-struct Controls;
+struct MenuButton(Menu);
+
+#[derive(Component)]
+struct MenuPanel(Menu);
 
 /// The panel that tells the user what to do as long as there is no map, or what went wrong.
 #[derive(Component)]
@@ -64,12 +91,20 @@ fn spawn_menus(mut commands: Commands) {
                         .observe(|_: On<Activate>, mut choices: MessageWriter<ChooseMap>| {
                             choices.write(ChooseMap);
                         });
-                    bar.spawn((button(Look::Menu), shadow()))
-                        .with_children(|button| {
-                            button.spawn(bold("Controls", 14.0, PAPER));
-                            button.spawn(chevron());
-                        })
-                        .observe(toggle_controls);
+                    for (menu, label) in [
+                        (Menu::Models, "Models"),
+                        (Menu::Cities, "Cities"),
+                        (Menu::Controls, "Controls"),
+                    ] {
+                        bar.spawn((button(Look::Menu), shadow(), MenuButton(menu)))
+                            .with_children(|button| {
+                                button.spawn(bold(label, 14.0, PAPER));
+                                button.spawn(chevron());
+                            })
+                            .observe(move |_: On<Activate>, mut open: ResMut<OpenMenu>| {
+                                open.0 = (open.0 != Some(menu)).then_some(menu);
+                            });
+                    }
                 });
             column.spawn((MessagePanel, panel(WIDTH))).with_child((
                 Message,
@@ -77,27 +112,42 @@ fn spawn_menus(mut commands: Commands) {
                 // File names can be long.
                 TextLayout::linebreak(LineBreak::WordOrCharacter),
             ));
-            let mut controls = column.spawn((Controls, panel(WIDTH)));
-            controls.with_children(explain_controls);
-            controls
-                .entry::<Node>()
-                .and_modify(|mut node| node.display = Display::None);
+            column
+                .spawn((MenuPanel(Menu::Models), panel(WIDTH)))
+                .with_children(model_menu::fill);
+            column
+                .spawn((MenuPanel(Menu::Cities), panel(WIDTH)))
+                .with_children(city_menu::fill);
+            column
+                .spawn((MenuPanel(Menu::Controls), panel(WIDTH)))
+                .with_children(explain_controls);
         });
 }
 
-fn toggle_controls(
-    activate: On<Activate>,
-    mut panel: Single<&mut Node, With<Controls>>,
+fn show_menus(
+    open: Res<OpenMenu>,
+    buttons: Query<(Entity, &MenuButton)>,
+    mut panels: Query<(&MenuPanel, &mut Node)>,
+    mut tools: ResMut<Tools>,
+    mut founding: ResMut<Founding>,
     mut commands: Commands,
 ) {
-    let mut button = commands.entity(activate.event_target());
-    if panel.display == Display::None {
-        panel.display = Display::Flex;
-        button.insert(Lit);
-    } else {
-        panel.display = Display::None;
-        button.remove::<Lit>();
+    for (button, MenuButton(menu)) in &buttons {
+        if open.0 == Some(*menu) {
+            commands.entity(button).insert(Lit);
+        } else {
+            commands.entity(button).remove::<Lit>();
+        }
     }
+    for (MenuPanel(menu), mut panel) in &mut panels {
+        panel.display = match open.0 == Some(*menu) {
+            true => Display::Flex,
+            false => Display::None,
+        };
+    }
+    // Otherwise, a click on the map could do something that nobody expects.
+    tools.active = open.0 == Some(Menu::Models);
+    founding.active = open.0 == Some(Menu::Cities);
 }
 
 fn show_message(

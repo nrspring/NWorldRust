@@ -1,6 +1,6 @@
 //! The world itself. Nothing in here knows how the map is drawn, or where it comes from.
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -201,14 +201,40 @@ impl Deposit {
         UVec2::new(self.x, self.y).as_vec2() + 0.5
     }
 
+    fn clearing(&self) -> Clearing {
+        Clearing {
+            center: self.center(),
+            reach: self.amount.reach(),
+        }
+    }
+}
+
+/// A round place where no trees grow, because something else stands there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clearing {
+    /// A map position.
+    pub center: Vec2,
+    /// How far it reaches from there, in map pixels.
+    pub reach: f32,
+}
+
+impl Clearing {
     /// The part of a map that it is on.
     fn area(&self, map: URect) -> URect {
-        let reach = Vec2::splat(self.amount.reach());
         URect {
-            min: (self.center() - reach).max(Vec2::ZERO).as_uvec2(),
-            max: (self.center() + reach).ceil().as_uvec2(),
+            min: (self.center - self.reach).max(Vec2::ZERO).as_uvec2(),
+            max: (self.center + self.reach).ceil().as_uvec2(),
         }
         .intersect(map)
+    }
+
+    fn has(&self, pixel: UVec2) -> bool {
+        (pixel.as_vec2() + 0.5).distance(self.center) < self.reach
+    }
+
+    /// Equal for clearings that are equal.
+    fn key(&self) -> [u32; 3] {
+        [self.center.x, self.center.y, self.reach].map(f32::to_bits)
     }
 }
 
@@ -372,7 +398,10 @@ pub struct WorldMap {
     relief: Relief,
     /// In the order in which they were found. Some may be where there can't be any now.
     deposits: Vec<Deposit>,
-    /// Where nothing grows because of them.
+    /// What the program has cleared of trees on top of that. It isn't a part of the world, so it
+    /// doesn't get saved.
+    clearings: Vec<Clearing>,
+    /// Where nothing grows because of both.
     cleared: Vec<bool>,
     /// What comes of all of these together.
     elevations: Vec<Elevation>,
@@ -409,6 +438,7 @@ impl WorldMap {
             forms_version: 0,
             relief: Relief::flat(pixels),
             deposits: Vec::new(),
+            clearings: Vec::new(),
             cleared: vec![false; pixels],
             elevations: vec![SEA_LEVEL; pixels],
             distances: vec![FAR; pixels],
@@ -506,7 +536,7 @@ impl WorldMap {
         }
     }
 
-    /// What it would be if there were no deposits, which have no trees on them.
+    /// What it would be if nothing had been cleared of trees.
     pub fn cover_without_deposits(&self, index: usize) -> Covering {
         let Cover {
             dryness,
@@ -573,22 +603,46 @@ impl WorldMap {
     /// Replaces all deposits, which have to be on the map. Returns the areas in which trees had
     /// to make room for them, or can grow again.
     pub fn set_deposits(&mut self, deposits: Vec<Deposit>) -> Vec<URect> {
-        let before = std::mem::replace(&mut self.deposits, deposits);
-        let is_new = |it: &Deposit, others: &[Deposit]| !others.contains(it);
-        let gone: Vec<Deposit> = before
-            .iter()
-            .filter(|it| is_new(it, &self.deposits))
-            .copied()
-            .collect();
-        let new = self.deposits.iter().filter(|it| is_new(it, &before));
+        let before = self.all_clearings();
+        self.deposits = deposits;
+        self.clear_since(&before)
+    }
+
+    /// The places that have been cleared of trees with `set_clearings`.
+    pub fn clearings(&self) -> &[Clearing] {
+        &self.clearings
+    }
+
+    /// Replaces the places where no trees grow, apart from the deposits. Returns the areas in
+    /// which this makes a difference.
+    pub fn set_clearings(&mut self, clearings: Vec<Clearing>) -> Vec<URect> {
+        let before = self.all_clearings();
+        self.clearings = clearings;
+        self.clear_since(&before)
+    }
+
+    fn all_clearings(&self) -> Vec<Clearing> {
+        let deposits = self.deposits.iter().map(Deposit::clearing);
+        deposits.chain(self.clearings.iter().copied()).collect()
+    }
+
+    /// Brings `cleared` up to date, given all clearings that it was made with. Returns the
+    /// areas in which there are woods that had to go, or can come back.
+    fn clear_since(&mut self, before: &[Clearing]) -> Vec<URect> {
+        let after = self.all_clearings();
+        let missing_in = |others: &[Clearing]| {
+            let others: HashSet<_> = others.iter().map(Clearing::key).collect();
+            move |it: &&Clearing| !others.contains(&it.key())
+        };
+        let gone: Vec<Clearing> = before.iter().filter(missing_in(&after)).copied().collect();
+        let new = after.iter().filter(missing_in(before));
         let changed: Vec<URect> = new.chain(&gone).map(|it| it.area(self.area())).collect();
 
         // Those that stay can be next to the ones that go.
-        for deposit in &gone {
-            self.clear(deposit, false);
-        }
-        for deposit in self.deposits.clone() {
-            self.clear(&deposit, true);
+        for (clearings, is_cleared) in [(gone, false), (after, true)] {
+            for clearing in clearings {
+                self.clear(clearing, is_cleared);
+            }
         }
         let has_woods = |area: &URect| {
             (area.min.y..area.max.y).any(|y| {
@@ -602,14 +656,13 @@ impl WorldMap {
         changed.into_iter().filter(has_woods).collect()
     }
 
-    /// Says for all pixels of a deposit whether trees have to stay away from there.
-    fn clear(&mut self, deposit: &Deposit, is_cleared: bool) {
-        let area = deposit.area(self.area());
+    /// Says for all pixels of a clearing whether trees have to stay away from there.
+    fn clear(&mut self, clearing: Clearing, is_cleared: bool) {
+        let area = clearing.area(self.area());
         for (x, y) in
             (area.min.y..area.max.y).flat_map(|y| (area.min.x..area.max.x).map(move |x| (x, y)))
         {
-            let pixel = UVec2::new(x, y).as_vec2() + 0.5;
-            if pixel.distance(deposit.center()) < deposit.amount.reach() {
+            if clearing.has(UVec2::new(x, y)) {
                 let index = self.index(x, y);
                 self.cleared[index] = is_cleared;
             }
@@ -1207,6 +1260,22 @@ mod tests {
         assert_eq!(all - trees(&map), one);
         assert!(map.set_deposits(vec![deposit(8, 9)]).is_empty());
         map.set_deposits(Vec::new());
+        assert_eq!(trees(&map), all);
+
+        // The program can clear more, also where there are deposits or the map ends.
+        let clearing = |x, y| Clearing {
+            center: Vec2::new(x, y),
+            reach: 2.0,
+        };
+        let areas = map.set_clearings(vec![clearing(10.0, 10.0), clearing(0.5, 29.5)]);
+        assert_eq!(areas, [URect::new(8, 8, 12, 12), URect::new(0, 27, 3, 30)]);
+        assert_eq!(all - trees(&map), 12 + 4);
+        map.set_deposits(vec![deposit(10, 10)]);
+        map.set_clearings(vec![clearing(0.5, 29.5)]);
+        assert_eq!(all - trees(&map), one + 4);
+        map.set_deposits(Vec::new());
+        assert_eq!(all - trees(&map), 4);
+        map.set_clearings(Vec::new());
         assert_eq!(trees(&map), all);
     }
 

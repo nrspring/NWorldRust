@@ -10,6 +10,7 @@ import package::land::{
 };
 import package::noise::{random, noise};
 import package::regions::{region_at, with_region_color, with_glow};
+import package::sunlight::sunlight_at;
 
 /// How many places for a tree there are along one side of a map pixel. `trees.rs` has the same
 /// number.
@@ -135,6 +136,7 @@ fn vertex(
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let way = in.world - view.world_position;
-    let color = in.color * light_on(normalize(in.up));
+    let up = normalize(in.up);
+    let color = in.color * light_on(up, sunlight_at(in.world, up, in.position.xy));
     return vec4(through_air(color, way, look.sun, look.air), 1.0);
 }

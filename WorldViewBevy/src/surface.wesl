@@ -14,6 +14,7 @@ import package::land::{
 };
 import package::noise::{noise, detail, visible, waves};
 import package::regions::with_regions;
+import package::sunlight::sunlight_at;
 
 /// How many squares a tile has from one side to the other. `surface.rs` has the same number.
 const SQUARES: f32 = 32.0;
@@ -174,7 +175,7 @@ fn close_up(position: vec2<f32>, height: f32, footprint: f32, distance: f32) -> 
     color = mix(color, trees, woods * mix(0.85 - 0.45 * weather.snow, CANOPY - 0.2 * weather.snow, fading));
     let shaded = cover_near(position + SHADOWS * normalize(look.sun.xz), 0.0).b * (1.0 - woods);
     color *= 1.0 - 0.4 * shaded * (1.0 - fading);
-    color *= light_on(normalize(vec3(-slope.x, 1.0, -slope.y)));
+    color *= light_on(normalize(vec3(-slope.x, 1.0, -slope.y)), 1.0);
 
     // Shallow water gets deeper toward the open sea.
     let shallow = smoothstep(0.15, 0.85, cover.shallow / max(1.0 - cover.land, 1e-3));
@@ -219,6 +220,19 @@ fn with_border(color: vec3<f32>, position: vec2<f32>, footprint: f32) -> vec3<f3
     return mix(color, look.desert_rock * vec3(0.42, 0.34, 0.3), max(BORDER_SHARE * line, shade));
 }
 
+/// How much darker the ground is in the shadows of models. Its colors are those in the sun.
+fn shadow_on(in: VertexOutput, position: vec2<f32>, water: f32) -> f32 {
+    let sunlight = sunlight_at(in.world, vec3(0.0, 1.0, 0.0), in.position.xy);
+    if sunlight >= 1.0 {
+        return 1.0;
+    }
+    let slope = slope_at(position);
+    let up = normalize(vec3(-slope.x, 1.0, -slope.y));
+    let share = light_on(up, sunlight) / light_on(up, 1.0);
+    // Much of the light on water comes from below.
+    return mix(share, 1.0, 0.5 * water);
+}
+
 /// The brush, drawn onto the ground: a tint and a ring around it.
 fn under_brush(color: vec3<f32>, position: vec2<f32>) -> vec3<f32> {
     let offset = abs(position - look.brush_center);
@@ -255,6 +269,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let bordered = with_border(ground_color.rgb, position, footprint);
     var color = mix(bordered, ground_color.rgb, ground_color.a);
+    color *= shadow_on(in, position, ground_color.a);
     if ground_color.a > 0.0 {
         let up = waves(in.world.xz, footprint, globals.time);
         color = mix(color, mirror(color, way, up, look.sun, look.air), ground_color.a);

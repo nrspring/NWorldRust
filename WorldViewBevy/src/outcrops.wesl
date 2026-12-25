@@ -8,6 +8,7 @@ import package::land::{
     look, HEIGHT_BITS, code_at, height_at, slope_at, cover_near, weather_in, light_on,
 };
 import package::noise::{noise, detail};
+import package::sunlight::sunlight_at;
 
 // The same as for the trees: from where on the rocks sink into the ground, and where they are
 // gone. `outcrops.rs` has the second one.
@@ -130,7 +131,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         color = mix(color, look.snow, 0.92 * snow);
         // Little light gets to where it meets the ground.
         color *= mix(0.55, 1.0, smoothstep(0.0, 0.35, in.height));
-        return vec4(through_air(color * light_on(up), way, look.sun, look.air), 1.0);
+        color *= light_on(up, sunlight_at(in.world, normalize(in.up), in.position.xy));
+        return vec4(through_air(color, way, look.sun, look.air), 1.0);
     }
 
     let is_oil = in.part - GROUND == OIL;
@@ -142,7 +144,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     var color = soil_color(in.part) * (1.0 + 0.45 * rough.x);
     color = mix(color, look.snow, 0.75 * weather.snow * f32(!is_oil));
-    color *= light_on(normalize(ground_up + 0.12 * vec3(-rough.y, 0.0, -rough.z)));
+    let sunlight = sunlight_at(in.world, ground_up, in.position.xy);
+    color *= light_on(normalize(ground_up + 0.12 * vec3(-rough.y, 0.0, -rough.z)), sunlight);
     // It gets patchy toward the edge.
     var amount = smoothstep(0.0, 0.3, 0.9 - in.share + 0.28 * wide + 0.55 * rough.x);
     amount *= 1.0 - smoothstep(0.8, 1.0, in.share);

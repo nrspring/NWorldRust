@@ -178,7 +178,9 @@ fn forest_color(weather: Weather) -> vec3<f32> {
     return mix(color, look.cold_forest, max(weather.tundra, weather.snow));
 }
 
-fn light_on(up: vec3<f32>) -> f32 {
-    return (look.shade + max(dot(up, look.sun), 0.0)) / (look.shade + look.sun.y);
+/// How bright something is that faces `up`, compared to flat ground in the sun. `sunlight` is how
+/// much of the sun gets there.
+fn light_on(up: vec3<f32>, sunlight: f32) -> f32 {
+    return (look.shade + sunlight * max(dot(up, look.sun), 0.0)) / (look.shade + look.sun.y);
 }
 
