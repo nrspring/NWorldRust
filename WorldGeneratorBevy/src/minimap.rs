@@ -1,4 +1,5 @@
-//! The small map in the lower right corner, with a red outline around the visible area.
+//! The small map in the lower right corner, with a red outline around the visible area. That is
+//! wider at the far end while the view is tilted.
 
 use bevy::{prelude::*, ui::RelativeCursorPosition};
 
@@ -6,11 +7,18 @@ use crate::{
     camera::Viewpoint,
     controls::control_viewpoint,
     map::WorldMap,
-    view::{MapImage, draw_map},
+    picture::{MapPictures, draw_map},
 };
 
 /// Length of the longer side of the minimap, in window pixels.
 const LONG_SIDE: f32 = 220.0;
+
+/// How thick the outline is, in window pixels.
+const LINE: f32 = 2.0;
+
+/// The visible area has four corners, and each edge of the map can cut off one of them. That
+/// makes one more corner every time.
+const MAX_CORNERS: usize = 8;
 
 /// Space between the minimap and the edges of the window.
 const GAP: f32 = 16.0;
@@ -31,7 +39,7 @@ impl Plugin for MinimapPlugin {
                 show_map
                     .after(draw_map)
                     .run_if(resource_exists::<WorldMap>)
-                    .run_if(resource_changed::<MapImage>),
+                    .run_if(resource_changed::<MapPictures>),
             );
     }
 }
@@ -44,8 +52,9 @@ struct Frame;
 #[derive(Component)]
 pub struct Minimap;
 
+/// One side of the outline around the visible area.
 #[derive(Component)]
-struct VisibleArea;
+struct Side(usize);
 
 fn spawn_minimap(mut commands: Commands) {
     commands.spawn((
@@ -65,75 +74,158 @@ fn spawn_minimap(mut commands: Commands) {
             RelativeCursorPosition::default(),
             Node::default(),
             ImageNode::default(),
-            children![(
-                VisibleArea,
-                Node::default(),
-                BorderColor::all(Color::srgb_u8(255, 0, 0)),
-            )],
+            Children::spawn(SpawnIter((0..MAX_CORNERS).map(|side| {
+                (
+                    Side(side),
+                    Node::default(),
+                    UiTransform::default(),
+                    BackgroundColor(Color::srgb_u8(255, 0, 0)),
+                )
+            }))),
         )],
     ));
 }
 
 fn show_map(
     map: Res<WorldMap>,
-    image: Res<MapImage>,
+    pictures: Res<MapPictures>,
     mut frame: Single<&mut Node, (With<Frame>, Without<Minimap>)>,
     minimap: Single<(&mut Node, &mut ImageNode), With<Minimap>>,
 ) {
-    let size = map.size() * (LONG_SIDE / map.size().max_element());
+    let size = size_for(map.size());
     let (mut node, mut picture) = minimap.into_inner();
     node.width = px(size.x);
     node.height = px(size.y);
-    picture.image = image.0.clone();
+    picture.image = pictures.colors.clone();
     frame.display = Display::Flex;
+}
+
+/// The size of the minimap in window pixels.
+fn size_for(map: Vec2) -> Vec2 {
+    map * (LONG_SIDE / map.max_element())
 }
 
 fn outline_visible_area(
     viewpoint: Res<Viewpoint>,
-    mut outline: Single<&mut Node, With<VisibleArea>>,
+    mut sides: Query<(&Side, &mut Node, &mut UiTransform)>,
 ) {
-    let area = visible_share(&viewpoint);
-    outline.set_if_neq(Node {
-        position_type: PositionType::Absolute,
-        left: percent(area.min.x * 100.0),
-        top: percent(area.min.y * 100.0),
-        width: percent(area.width() * 100.0),
-        height: percent(area.height() * 100.0),
-        border: UiRect::all(px(2)),
-        ..default()
-    });
+    let size = size_for(viewpoint.map());
+    let corners = visible_part(&viewpoint, size);
+    for (&Side(side), mut node, mut transform) in &mut sides {
+        if side >= corners.len() {
+            node.set_if_neq(Node {
+                display: Display::None,
+                ..default()
+            });
+            continue;
+        }
+        let way = corners[(side + 1) % corners.len()] - corners[side];
+        let middle = corners[side] + way / 2.0;
+        // As thick lines, they only meet at the corners when they are a bit longer.
+        let length = way.length() + LINE;
+        node.set_if_neq(Node {
+            position_type: PositionType::Absolute,
+            left: px(middle.x - length / 2.0),
+            top: px(middle.y - LINE / 2.0),
+            width: px(length),
+            height: px(LINE),
+            ..default()
+        });
+        transform.set_if_neq(UiTransform::from_rotation(Rot2::radians(way.to_angle())));
+    }
 }
 
-/// The visible part of the map, where (0, 0) to (1, 1) is the whole map.
-fn visible_share(viewpoint: &Viewpoint) -> Rect {
-    let visible = viewpoint.visible();
-    let map = viewpoint.map();
-    Rect::from_corners(visible.min / map, visible.max / map)
-        .intersect(Rect::from_corners(Vec2::ZERO, Vec2::ONE))
+/// The corners of the visible part of the map on a minimap of some size. The outline fits onto
+/// the minimap together with its lines.
+fn visible_part(viewpoint: &Viewpoint, size: Vec2) -> Vec<Vec2> {
+    let scale = size / viewpoint.map();
+    let mut corners = viewpoint.outline().map(|corner| corner * scale).to_vec();
+    let first = Vec2::splat(LINE / 2.0);
+    let last = size - LINE / 2.0;
+    for (direction, limit) in [
+        (Vec2::X, last.x),
+        (Vec2::NEG_X, -first.x),
+        (Vec2::Y, last.y),
+        (Vec2::NEG_Y, -first.y),
+    ] {
+        corners = cut_off(&corners, direction, limit);
+    }
+    corners
+}
+
+/// Removes everything from a shape that is further in some direction than the limit.
+fn cut_off(corners: &[Vec2], direction: Vec2, limit: f32) -> Vec<Vec2> {
+    let mut left = Vec::with_capacity(corners.len() + 1);
+    for (index, &corner) in corners.iter().enumerate() {
+        let next = corners[(index + 1) % corners.len()];
+        let [excess, next_excess] = [corner, next].map(|it| it.dot(direction) - limit);
+        if excess <= 0.0 {
+            left.push(corner);
+        }
+        if (excess < 0.0 && next_excess > 0.0) || (excess > 0.0 && next_excess < 0.0) {
+            left.push(corner.lerp(next, excess / (excess - next_excess)));
+        }
+    }
+    left
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::camera::Outlook;
+
+    const MAP: Vec2 = Vec2::new(1000.0, 500.0);
+
+    /// The smallest box around the outline on a minimap that is as large as the map.
+    fn bounds(view: &Viewpoint) -> Rect {
+        let corners = visible_part(view, MAP);
+        assert!((3..=MAX_CORNERS).contains(&corners.len()));
+        Rect {
+            min: corners.iter().copied().reduce(Vec2::min).unwrap(),
+            max: corners.iter().copied().reduce(Vec2::max).unwrap(),
+        }
+    }
+
+    fn zoom_in(view: &mut Viewpoint, tilts: bool) {
+        let middle = view.hold(MAP / 2.0, None);
+        view.zoom_by(4.0, middle, MAP / 2.0);
+        view.finish(&Outlook { tilts }, &WorldMap::new(1000, 500));
+    }
 
     #[test]
     fn the_outline_covers_the_visible_part_of_the_map() {
-        let map = Vec2::new(1000.0, 500.0);
-        let mut view = Viewpoint::new(map, map);
-        assert_eq!(
-            visible_share(&view),
-            Rect::from_corners(Vec2::ZERO, Vec2::ONE)
-        );
+        let mut view = Viewpoint::new(MAP, MAP);
+        let whole = Rect::from_corners(Vec2::ONE, MAP - 1.0);
+        assert!(bounds(&view).min.distance(whole.min) < 0.01);
+        assert!(bounds(&view).max.distance(whole.max) < 0.01);
 
-        view.zoom_at(map / 2.0, 4.0);
-        let zoomed = visible_share(&view);
-        assert!(zoomed.width() < 0.3 && zoomed.height() < 0.3);
-        assert!(zoomed.center().distance(Vec2::splat(0.5)) < 0.001);
+        zoom_in(&mut view, false);
+        let zoomed = bounds(&view);
+        assert!(zoomed.width() < 300.0 && zoomed.height() < 150.0);
+        assert!(zoomed.center().distance(MAP / 2.0) < 0.1);
 
         // A little of the space around the map comes into view here, but isn't outlined.
-        view.look_at(map);
-        let corner = visible_share(&view);
-        assert_eq!(corner.max, Vec2::ONE);
+        view.look_at(MAP);
+        let corner = bounds(&view);
+        assert_eq!(corner.max, whole.max);
         assert!(corner.width() < zoomed.width() && corner.width() > 0.9 * zoomed.width());
+    }
+
+    #[test]
+    fn the_outline_is_wider_at_the_far_end_of_a_tilted_view() {
+        let mut view = Viewpoint::new(MAP, MAP);
+        zoom_in(&mut view, true);
+        let [far_left, far_right, right, left] = view.outline();
+        assert!(far_left.y < left.y - 50.0);
+        assert!(far_left.distance(far_right) > 1.5 * left.distance(right));
+
+        // However the view is turned, the outline stays on the minimap.
+        for _ in 0..40 {
+            view.turn(0.17, 0.0);
+            view.look_at(Vec2::new(60.0, 40.0));
+            let bounds = bounds(&view);
+            assert!(bounds.min.cmpge(Vec2::splat(0.99)).all());
+            assert!(bounds.max.cmple(MAP - 0.99).all());
+        }
     }
 }

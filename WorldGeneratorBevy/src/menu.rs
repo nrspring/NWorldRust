@@ -1,6 +1,7 @@
 //! The menus at the top of the window. The first creates, opens and saves maps, and the others
-//! are for the land on the map, the mountains on it, and the depth of the water. Land and water
-//! have a page for what the program generates, and one for painting by hand.
+//! are for the land on the map, the mountains on it, the depth of the water, and the way to look
+//! at all of that. Land and water have a page for what the program generates, and one for
+//! painting by hand.
 //!
 //! A menu opens below its button, and only one is open at a time. The buttons to undo and redo
 //! are next to them.
@@ -22,6 +23,7 @@ use bevy::{
 
 use crate::{
     brush::{Brush, Shape},
+    camera::{Outlook, Viewpoint},
     continents::ContinentSettings,
     files::{FileAction, MapFile},
     generation::{Continents, EditContinents, Work},
@@ -30,7 +32,7 @@ use crate::{
     map::{CreateMap, Depth, Layer, MAP_SIDE, MapOpened, Surface, Terrain, WorldMap},
     mountains::{EditMountains, MountainWork, Mountains},
     paint::ClearPaint,
-    view::color,
+    picture::color,
     water::{EditWater, Water},
     widgets::{
         CoversMap, Fill, GAP, INK, LINE, Lit, Look, MUTED, PAPER, WARNING, bold, button, chevron,
@@ -91,6 +93,7 @@ enum Menu {
     Land,
     Mountains,
     Water,
+    View,
 }
 
 /// The pages of the land menu and the water menu. Both show the same one, so the user can go on
@@ -116,16 +119,19 @@ enum Choice {
     Surface(Surface),
     Depth(Depth),
     Shape(Shape),
+    /// Whether the view tilts when it gets closer.
+    Tilts(bool),
 }
 
 impl Choice {
-    fn is_made(self, menus: &Menus, brush: &Brush) -> bool {
+    fn is_made(self, menus: &Menus, brush: &Brush, outlook: &Outlook) -> bool {
         match self {
             Self::Menu(menu) => menus.open == Some(menu),
             Self::Page(page) => menus.page == page,
             Self::Surface(surface) => brush.surface == surface,
             Self::Depth(depth) => brush.depth == depth,
             Self::Shape(shape) => brush.shape == shape,
+            Self::Tilts(tilts) => outlook.tilts == tilts,
         }
     }
 }
@@ -344,6 +350,7 @@ fn spawn_menus(
                     spawn_menu_button(bar, "Mountains", Menu::Mountains)
                         .insert(InteractionDisabled);
                     spawn_menu_button(bar, "Water", Menu::Water).insert(InteractionDisabled);
+                    spawn_menu_button(bar, "View", Menu::View).insert(InteractionDisabled);
                     let group = Node {
                         margin: UiRect::left(px(8)),
                         column_gap: px(8),
@@ -366,6 +373,9 @@ fn spawn_menus(
             column
                 .spawn(panel(Menu::Water, 330.0))
                 .with_children(fill_water_panel);
+            column
+                .spawn(panel(Menu::View, 330.0))
+                .with_children(fill_view_panel);
         });
 }
 
@@ -551,6 +561,39 @@ fn fill_mountains_panel(panel: &mut ChildSpawnerCommands) {
     panel.spawn((text(hint, 12.0, MUTED), below(4.0)));
 }
 
+/// What the keys and the mouse do to the view.
+const CONTROLS: [(&str, &str); 7] = [
+    ("W A S D, arrows", "Fly, faster with Shift"),
+    ("Q  E", "Turn left and right"),
+    ("Mouse wheel", "Zoom"),
+    ("Drag", "Move the map"),
+    ("Drag with wheel", "Look around"),
+    ("T", "Tilted or from above"),
+    ("N", "Face north again"),
+];
+
+fn fill_view_panel(panel: &mut ChildSpawnerCommands) {
+    panel.spawn((bold("ZOOMED IN", 10.5, MUTED), below(2.0)));
+    panel.spawn(options()).with_children(|row| {
+        spawn_option(row, "Tilted", None, Choice::Tilts(true));
+        spawn_option(row, "From above", None, Choice::Tilts(false));
+    });
+    let hint = "Zoom in to fly over the land. Zooming all the way out shows the whole map again.";
+    panel.spawn((text(hint, 12.0, MUTED), below(6.0)));
+    panel.spawn((bold("CONTROLS", 10.5, MUTED), below(9.0)));
+    for (input, effect) in CONTROLS {
+        panel.spawn(row(21.0)).with_children(|row| {
+            row.spawn(text(input, 13.0, PAPER));
+            row.spawn(text(effect, 13.0, MUTED));
+        });
+    }
+    panel.spawn(below(8.0)).with_children(|row| {
+        row.spawn(button(Look::Quiet))
+            .with_child(text("Face north", 14.0, PAPER))
+            .observe(|_: On<Activate>, mut viewpoint: ResMut<Viewpoint>| viewpoint.settle());
+    });
+}
+
 /// Makes a slider for each setting, with headings above the groups.
 fn spawn_settings<R: Resource>(
     panel: &mut ChildSpawnerCommands,
@@ -725,6 +768,7 @@ fn on_choice(
     buttons: Query<&Choice>,
     mut menus: ResMut<Menus>,
     mut brush: ResMut<Brush>,
+    mut outlook: ResMut<Outlook>,
 ) {
     let Ok(choice) = buttons.get(activate.event_target()) else {
         return;
@@ -735,17 +779,19 @@ fn on_choice(
         Choice::Surface(surface) => brush.surface = surface,
         Choice::Depth(depth) => brush.depth = depth,
         Choice::Shape(shape) => brush.shape = shape,
+        Choice::Tilts(tilts) => outlook.tilts = tilts,
     }
 }
 
 fn light_choices(
     menus: Res<Menus>,
     brush: Res<Brush>,
+    outlook: Res<Outlook>,
     buttons: Query<(Entity, &Choice, Has<Lit>)>,
     mut commands: Commands,
 ) {
     for (button, choice, lit) in &buttons {
-        match (choice.is_made(&menus, &brush), lit) {
+        match (choice.is_made(&menus, &brush, &outlook), lit) {
             (true, false) => _ = commands.entity(button).insert(Lit),
             (false, true) => _ = commands.entity(button).remove::<Lit>(),
             _ => {}
@@ -757,12 +803,13 @@ fn light_choices(
 fn show_parts(
     menus: Res<Menus>,
     brush: Res<Brush>,
+    outlook: Res<Outlook>,
     mut parts: Query<(Entity, &ShownFor, &mut Node, &mut Visibility)>,
     parents: Query<&ChildOf>,
     mut focus: ResMut<InputFocus>,
 ) {
     for (part, ShownFor(choice), mut node, mut visibility) in &mut parts {
-        if choice.is_made(&menus, &brush) {
+        if choice.is_made(&menus, &brush, &outlook) {
             node.display = Display::Flex;
             *visibility = Visibility::Inherited;
         } else {
@@ -783,7 +830,7 @@ fn start_or_stop_painting(menus: Res<Menus>, mut brush: ResMut<Brush>) {
     let layer = match menus.open {
         Some(Menu::Land) => Some(Layer::Surface),
         Some(Menu::Water) => Some(Layer::Depth),
-        Some(Menu::Map | Menu::Mountains) | None => None,
+        Some(Menu::Map | Menu::Mountains | Menu::View) | None => None,
     };
     brush.active = layer.is_some() && menus.page == Page::Paint;
     if let Some(layer) = layer {

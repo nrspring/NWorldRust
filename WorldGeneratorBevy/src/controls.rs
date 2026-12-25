@@ -1,9 +1,15 @@
-//! Mouse controls: scroll to zoom, drag to pan, click or drag on the minimap to jump.
-//! While the user is painting, only the right and middle buttons pan.
+//! Moving around on the map.
+//!
+//! With the mouse: scroll to zoom, drag to pan, hold the middle button to look around, click or
+//! drag on the minimap to jump. While the user is painting, only the right button pans.
+//!
+//! With the keyboard: W, A, S, D or the arrow keys to fly, faster with Shift, Q and E to turn,
+//! T to tilt the view or to look straight down, N to face north.
 
 use bevy::{
     ecs::system::SystemParam,
     input::mouse::{AccumulatedMouseScroll, MouseScrollPixelsPerLine},
+    input_focus::InputFocus,
     prelude::*,
     ui::RelativeCursorPosition,
     window::PrimaryWindow,
@@ -11,22 +17,45 @@ use bevy::{
 
 use crate::{
     brush::Brush,
-    camera::{Covered, Viewpoint},
+    camera::{Covered, Outlook, Viewpoint},
+    closing::Question,
+    map::WorldMap,
     minimap::Minimap,
+    sight::meet,
     widgets::{CoversMap, GAP},
 };
 
 /// How much one notch of the mouse wheel zooms.
 const ZOOM_PER_NOTCH: f32 = 1.2;
 
+/// How fast the keys move the view, in views per second, and how much faster with Shift.
+const FLIGHT: f32 = 0.7;
+const FAST: f32 = 2.5;
+
+/// How fast the keys turn the view, in radians per second.
+const TURN: f32 = 1.5;
+
+/// How far looking around turns the view, in radians per window pixel.
+const TURN_PER_PIXEL: f32 = 0.005;
+
+/// A frame never counts as longer than this, in seconds, so that nothing jumps after a pause.
+const LONGEST_FRAME: f32 = 0.1;
+
 pub struct ControlsPlugin;
 
 impl Plugin for ControlsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            control_viewpoint.run_if(resource_exists::<Viewpoint>),
-        );
+        app.init_resource::<Outlook>()
+            .init_resource::<InputFocus>()
+            .add_systems(
+                Update,
+                (
+                    choose_outlook,
+                    control_viewpoint.run_if(resource_exists::<WorldMap>),
+                )
+                    .chain()
+                    .run_if(resource_exists::<Viewpoint>),
+            );
     }
 }
 
@@ -47,6 +76,11 @@ impl Pointer<'_, '_> {
     /// Whether there is nothing between the cursor and the map, or the space around the map.
     pub fn is_on_map(&self) -> bool {
         self.position().is_some() && !self.is_on_menu() && !self.minimap.0.cursor_over()
+    }
+
+    /// The place on the ground that is seen under the cursor. There is none in the sky.
+    pub fn place(&self, viewpoint: &Viewpoint, map: &WorldMap) -> Option<Vec3> {
+        meet(map, viewpoint.sight(self.position()?))
     }
 
     fn is_on_minimap(&self) -> bool {
@@ -80,20 +114,102 @@ impl Pointer<'_, '_> {
     }
 }
 
-/// What a mouse button is holding on to.
+/// The keys that move the view.
+#[derive(SystemParam)]
+pub struct Keys<'w, 's> {
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    focus: Res<'w, InputFocus>,
+    questions: Query<'w, 's, (), With<Question>>,
+}
+
+impl Keys<'_, '_> {
+    /// Whether the keys are for the view, and not for a shortcut or a question.
+    fn work(&self) -> bool {
+        let others = [
+            KeyCode::ControlLeft,
+            KeyCode::ControlRight,
+            KeyCode::AltLeft,
+            KeyCode::AltRight,
+            KeyCode::SuperLeft,
+            KeyCode::SuperRight,
+        ];
+        !self.keys.any_pressed(others) && self.questions.is_empty()
+    }
+
+    fn just_pressed(&self, key: KeyCode) -> bool {
+        self.work() && self.keys.just_pressed(key)
+    }
+
+    /// 1 while the first key is down, -1 while the second one is, and 0 otherwise. The arrow
+    /// keys are for sliders and fields while one of those has the focus.
+    fn axis(&self, more: [KeyCode; 2], less: [KeyCode; 2]) -> f32 {
+        let is_down = |[letter, arrow]: [KeyCode; 2]| {
+            self.keys.pressed(letter) || self.focus.get().is_none() && self.keys.pressed(arrow)
+        };
+        if !self.work() {
+            return 0.0;
+        }
+        f32::from(i8::from(is_down(more)) - i8::from(is_down(less)))
+    }
+
+    /// Where the user wants to fly, to the right and forward, in views per second.
+    fn flight(&self) -> Vec2 {
+        let direction = Vec2::new(
+            self.axis(
+                [KeyCode::KeyD, KeyCode::ArrowRight],
+                [KeyCode::KeyA, KeyCode::ArrowLeft],
+            ),
+            self.axis(
+                [KeyCode::KeyW, KeyCode::ArrowUp],
+                [KeyCode::KeyS, KeyCode::ArrowDown],
+            ),
+        );
+        let shift = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
+        let speed = if self.keys.any_pressed(shift) {
+            FLIGHT * FAST
+        } else {
+            FLIGHT
+        };
+        direction.normalize_or_zero() * speed
+    }
+
+    /// How fast the user wants to turn clockwise, in radians per second.
+    fn turning(&self) -> f32 {
+        TURN * self.axis([KeyCode::KeyE; 2], [KeyCode::KeyQ; 2])
+    }
+}
+
+/// Switches between a view that tilts and one from straight above. Both start with north at
+/// the top.
+fn choose_outlook(keys: Keys, mut outlook: ResMut<Outlook>, mut viewpoint: ResMut<Viewpoint>) {
+    if keys.just_pressed(KeyCode::KeyT) {
+        outlook.tilts = !outlook.tilts;
+    }
+    if outlook.is_changed() && !outlook.is_added() || keys.just_pressed(KeyCode::KeyN) {
+        viewpoint.settle();
+    }
+}
+
+/// What a mouse button is doing for as long as it is down.
 #[derive(Clone, Copy)]
 pub enum Grab {
-    /// The map position that was under the cursor when the button went down.
-    Map(Vec2),
+    /// Holding on to the place that was under the cursor when the button went down.
+    Map(Vec3),
+    /// Looking around. The cursor was here in the last frame.
+    Look(Vec2),
     Minimap,
 }
 
 pub fn control_viewpoint(
     pointer: Pointer,
+    keys: Keys,
     brush: Res<Brush>,
     buttons: Res<ButtonInput<MouseButton>>,
     scroll: Res<AccumulatedMouseScroll>,
     pixels_per_line: Res<MouseScrollPixelsPerLine>,
+    time: Res<Time>,
+    outlook: Res<Outlook>,
+    map: Res<WorldMap>,
     mut viewpoint: ResMut<Viewpoint>,
     mut held: Local<Option<(MouseButton, Grab)>>,
 ) {
@@ -103,13 +219,22 @@ pub fn control_viewpoint(
         return;
     }
     viewpoint.resize(size, pointer.covered(brush.active));
+    let seconds = time.delta_secs().min(LONGEST_FRAME);
+    let turning = keys.turning();
+    if turning != 0.0 {
+        viewpoint.turn(turning * seconds, 0.0);
+    }
 
     let cursor = pointer.position();
     let cursor_on_map = cursor.filter(|_| pointer.is_on_map());
+    let hold = |viewpoint: &Viewpoint, cursor: Vec2| {
+        viewpoint.hold(cursor, meet(&map, viewpoint.sight(cursor)))
+    };
     let notches = scroll.to_lines(&pixels_per_line).delta.y;
     if notches != 0.0 && !pointer.is_on_menu() {
         let target = cursor_on_map.unwrap_or(size / 2.0);
-        viewpoint.zoom_at(target, ZOOM_PER_NOTCH.powf(notches));
+        let place = hold(&viewpoint, target);
+        viewpoint.zoom_by(ZOOM_PER_NOTCH.powf(notches), place, target);
     }
 
     for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
@@ -118,7 +243,11 @@ pub fn control_viewpoint(
             continue;
         }
         let grab = if let Some(cursor) = cursor_on_map {
-            Some(Grab::Map(viewpoint.position_at(cursor)))
+            Some(if button == MouseButton::Middle {
+                Grab::Look(cursor)
+            } else {
+                Grab::Map(hold(&viewpoint, cursor))
+            })
         } else if pointer.is_on_minimap() {
             Some(Grab::Minimap)
         } else {
@@ -126,10 +255,21 @@ pub fn control_viewpoint(
         };
         *held = grab.map(|grab| (button, grab));
     }
+
+    if let Some((_, Grab::Look(last))) = &mut *held
+        && let Some(cursor) = cursor
+    {
+        let turn = (cursor - *last) * TURN_PER_PIXEL;
+        *last = cursor;
+        if turn != Vec2::ZERO {
+            viewpoint.turn(turn.x, -turn.y);
+        }
+    }
+    viewpoint.advance(seconds, keys.flight(), &outlook, &map);
     match *held {
-        Some((_, Grab::Map(position))) => {
+        Some((_, Grab::Map(place))) => {
             if let Some(cursor) = cursor {
-                viewpoint.drag_to(position, cursor);
+                viewpoint.drag_to(place, cursor);
             }
         }
         Some((_, Grab::Minimap)) => {
@@ -139,7 +279,7 @@ pub fn control_viewpoint(
                 viewpoint.look_at(position);
             }
         }
-        None => {}
+        Some((_, Grab::Look(_))) | None => {}
     }
     // Checked last, so a click that starts and ends within one frame still counts.
     if held.is_some_and(|(button, _)| !buttons.pressed(button)) {
@@ -149,6 +289,8 @@ pub fn control_viewpoint(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     const MAP: Vec2 = Vec2::new(1024.0, 768.0);
@@ -156,17 +298,23 @@ mod tests {
     /// Close enough to the map that it can be moved in every direction.
     fn zoomed_in() -> Viewpoint {
         let mut viewpoint = Viewpoint::new(MAP, MAP);
-        viewpoint.zoom_at(MAP / 2.0, 4.0);
+        let middle = viewpoint.hold(MAP / 2.0, None);
+        viewpoint.zoom_by(4.0, middle, MAP / 2.0);
+        viewpoint.finish(&Outlook { tilts: false }, &WorldMap::new(1024, 768));
         viewpoint
     }
 
     fn app() -> App {
         let mut app = App::new();
         app.init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Time>()
             .init_resource::<AccumulatedMouseScroll>()
             .init_resource::<MouseScrollPixelsPerLine>()
             .init_resource::<Brush>()
             .insert_resource(zoomed_in())
+            .insert_resource(WorldMap::new(1024, 768))
+            .insert_resource(Outlook { tilts: false })
             .add_plugins(ControlsPlugin);
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut()
@@ -191,6 +339,8 @@ mod tests {
             cursor_over: minimap.is_some(),
             normalized: minimap,
         };
+        let mut time = app.world_mut().resource_mut::<Time>();
+        time.advance_by(Duration::from_millis(16));
         app.update();
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
@@ -203,7 +353,7 @@ mod tests {
     }
 
     fn center(app: &App) -> Vec2 {
-        app.world().resource::<Viewpoint>().visible().center()
+        app.world().resource::<Viewpoint>().center()
     }
 
     #[test]
@@ -227,14 +377,14 @@ mod tests {
     }
 
     #[test]
-    fn only_the_other_buttons_pan_while_painting() {
+    fn only_the_right_button_pans_while_painting() {
         let mut app = app();
         app.world_mut().resource_mut::<Brush>().active = true;
         let start = center(&app);
         for (button, pans) in [
             (MouseButton::Left, false),
             (MouseButton::Right, true),
-            (MouseButton::Middle, true),
+            (MouseButton::Middle, false),
         ] {
             app.insert_resource(zoomed_in());
             mouse(&mut app).press(button);
@@ -263,7 +413,7 @@ mod tests {
             frame(&mut app, Vec2::new(500.0, 300.0), None);
             let mut viewpoint = app.world_mut().resource_mut::<Viewpoint>();
             viewpoint.look_at(Vec2::ZERO);
-            viewpoint.cursor_at(Vec2::ZERO).x
+            viewpoint.cursor_at(Vec3::ZERO).x
         };
         assert!((left_edge(Display::Flex) - 300.0 - 2.0 * GAP).abs() < 0.1);
         assert!(left_edge(Display::None) < 20.0);
@@ -285,7 +435,7 @@ mod tests {
     #[test]
     fn using_the_menu_leaves_the_map_alone() {
         let mut app = app();
-        let visible = |app: &App| app.world().resource::<Viewpoint>().visible();
+        let visible = |app: &App| app.world().resource::<Viewpoint>().outline();
         frame(&mut app, Vec2::new(100.0, 100.0), None);
         let before = visible(&app);
 
@@ -309,13 +459,95 @@ mod tests {
     #[test]
     fn scrolling_up_zooms_in() {
         let mut app = app();
-        let width = |app: &App| app.world().resource::<Viewpoint>().visible().width();
-        let before = width(&app);
+        let scale = |app: &App| app.world().resource::<Viewpoint>().scale();
+        let before = scale(&app);
         app.insert_resource(AccumulatedMouseScroll {
             delta: Vec2::Y,
             ..default()
         });
+        for _ in 0..60 {
+            frame(&mut app, Vec2::new(600.0, 300.0), None);
+        }
+        assert!((scale(&app) / before - ZOOM_PER_NOTCH).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_middle_button_looks_around() {
+        let mut app = app();
+        let direction = |app: &App| {
+            let viewpoint = app.world().resource::<Viewpoint>();
+            viewpoint.sight(Vec2::new(640.0, 360.0)).direction
+        };
+        mouse(&mut app).press(MouseButton::Middle);
         frame(&mut app, Vec2::new(600.0, 300.0), None);
-        assert!((before / width(&app) - ZOOM_PER_NOTCH).abs() < 0.001);
+        assert!(direction(&app).distance(Vec3::NEG_Y) < 1e-3);
+        frame(&mut app, Vec2::new(700.0, 200.0), None);
+        // Up in the window is the north, and so is where a tilted view goes.
+        assert!(direction(&app).z < -0.3 && direction(&app).x > 0.1);
+    }
+
+    #[test]
+    fn keys_fly_and_turn_unless_they_are_for_something_else() {
+        let mut app = app();
+        let mut moves = |keys: &[KeyCode], focus: Option<Entity>| {
+            app.insert_resource(zoomed_in());
+            app.insert_resource(InputFocus::default());
+            if let Some(focus) = focus {
+                app.insert_resource(InputFocus::from_entity(focus));
+            }
+            let mut input = ButtonInput::<KeyCode>::default();
+            for &key in keys {
+                input.press(key);
+            }
+            app.insert_resource(input);
+            for _ in 0..30 {
+                frame(&mut app, Vec2::new(600.0, 300.0), None);
+            }
+            let moved = center(&app) - MAP / 2.0;
+            let shift = app.world().resource::<Viewpoint>().sight(MAP).direction;
+            (moved, shift)
+        };
+        let (still, straight) = moves(&[], None);
+        assert!(still.length() < 0.01);
+
+        let (north, _) = moves(&[KeyCode::KeyW], None);
+        assert!(north.y < -10.0 && north.x.abs() < 0.01);
+        let (fast, _) = moves(&[KeyCode::KeyW, KeyCode::ShiftLeft], None);
+        assert!(fast.y < 2.0 * north.y);
+        let (east, _) = moves(&[KeyCode::ArrowRight], None);
+        assert!(east.x > 10.0 && east.y.abs() < 0.01);
+        let (_, turned) = moves(&[KeyCode::KeyE], None);
+        assert!(turned.distance(straight) > 0.05);
+
+        // Ctrl+S saves, and arrow keys move the slider that was used last.
+        assert_eq!(moves(&[KeyCode::KeyS, KeyCode::ControlLeft], None).0, still);
+        let slider = Some(Entity::PLACEHOLDER);
+        assert_eq!(moves(&[KeyCode::ArrowRight], slider).0, still);
+        assert!(moves(&[KeyCode::KeyD], slider).0.x > 10.0);
+    }
+
+    #[test]
+    fn t_and_n_change_the_outlook() {
+        let mut app = app();
+        let press = |app: &mut App, key: KeyCode| {
+            let mut input = ButtonInput::<KeyCode>::default();
+            input.press(key);
+            app.insert_resource(input);
+            frame(app, Vec2::new(600.0, 300.0), None);
+            app.insert_resource(ButtonInput::<KeyCode>::default());
+            for _ in 0..200 {
+                frame(app, Vec2::new(600.0, 300.0), None);
+            }
+            let viewpoint = app.world().resource::<Viewpoint>();
+            (viewpoint.tilt(), viewpoint.sight(Vec2::ZERO).direction)
+        };
+        let (tilt, _) = press(&mut app, KeyCode::KeyT);
+        assert!(tilt > 0.1);
+        let (tilt, straight) = press(&mut app, KeyCode::KeyT);
+        assert!(tilt < 1e-3);
+
+        app.world_mut().resource_mut::<Viewpoint>().turn(1.0, 0.0);
+        let (_, direction) = press(&mut app, KeyCode::KeyN);
+        assert!(direction.distance(straight) < 0.01);
     }
 }

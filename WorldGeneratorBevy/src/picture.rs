@@ -1,0 +1,639 @@
+//! Turns the `WorldMap` into pictures for the graphics card, and keeps them up to date.
+//!
+//! One shows the colors of the map, and the other says how high the ground is and what it is
+//! made of. The second one has a pixel for each map pixel.
+
+use std::borrow::Cow;
+
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
+    prelude::*,
+    render::{
+        ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems,
+        render_asset::RenderAssets,
+        render_resource::{
+            Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDimension,
+            TextureFormat,
+        },
+        renderer::RenderQueue,
+        texture::GpuImage,
+    },
+    tasks::{ComputeTaskPool, ParallelSliceMut, TaskPool},
+};
+
+use crate::{
+    distance::inflate,
+    grid::smooth_step,
+    map::{ELEVATIONS_PER_PIXEL, Elevation, MapChanged, Terrain, WorldMap},
+};
+
+/// Red, green, blue and alpha, as sRGB.
+type Color = [u8; 4];
+
+/// Coloring is split up between this many rows of pixels at a time.
+const ROWS_PER_TASK: u32 = 64;
+
+/// Making a smaller version is split up between this many of its rows at a time. With more, each
+/// part would need so much memory that asking for it takes longer than the rest.
+const HALF_ROWS_PER_TASK: u32 = 8;
+
+/// The direction to the sun. It is in the north-west, as on most maps, because hills would look
+/// like hollows otherwise.
+pub const SUN: Vec3 = Vec3::new(-0.6, 0.55, -0.58);
+
+/// How much light there is where the sun doesn't shine, compared to straight below it.
+pub const SHADE: f32 = 0.45;
+
+/// How high the lowest snow is, as a share of the square root of the map's area. That makes it
+/// the same mountains that have snow on them on small and on large maps.
+const SNOW_LINE: f32 = 0.0155;
+
+/// The color of snow.
+pub const SNOW: Vec3 = Vec3::new(236.0, 240.0, 245.0);
+
+/// If a side of the map is longer than this, the picture of its colors is only half as large as
+/// the map. Up close they don't come from there, and that is a lot less to hand over to the
+/// graphics card.
+const LARGE_MAP: u32 = 2048;
+
+/// How many bits of a ground code are for the height. The two above them are for the terrain.
+const HEIGHT_BITS: u32 = 14;
+
+/// How many elevations one step in a ground code stands for. Without this, the highest ones
+/// wouldn't fit in.
+const ELEVATIONS_PER_STEP: Elevation = 2;
+
+pub struct PicturePlugin;
+
+impl Plugin for PicturePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<MapPictures>()
+            .init_resource::<Patches>()
+            .add_systems(Update, draw_map.run_if(resource_exists::<WorldMap>));
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app
+                .init_resource::<Patches>()
+                .add_systems(ExtractSchedule, hand_over_patches)
+                .add_systems(
+                    Render,
+                    apply_patches.in_set(RenderSystems::PrepareResources),
+                );
+        }
+    }
+}
+
+/// The pictures of the map. New ones replace them when the map gets another size. All other
+/// changes are patched into them.
+#[derive(Resource, Default)]
+pub struct MapPictures {
+    /// What the map looks like from above, with light and shade on its slopes.
+    pub colors: Handle<Image>,
+    /// What `ground_code` returns for every pixel.
+    pub ground: Handle<Image>,
+    /// Nothing on the map is higher than this, in map pixels.
+    pub highest: f32,
+    /// Smaller and smaller versions of the colors, each half as wide as the one before. They
+    /// are for ground that is so far away that several map pixels share one in the window.
+    smaller: Vec<Smaller>,
+    /// How many of the largest versions the picture leaves out.
+    left_out: usize,
+}
+
+struct Smaller {
+    size: UVec2,
+    colors: Vec<Color>,
+}
+
+/// New pixels for a picture, or a part of it. Drawing them over it on the graphics card is far
+/// quicker than making a new picture, which matters while the user is painting or moving a
+/// slider.
+struct Patch {
+    /// Keeps the picture around until the patch has been applied.
+    image: Handle<Image>,
+    /// 0 for the picture itself, 1 for the one that is half as large and so on.
+    level: usize,
+    area: URect,
+    bytes: Vec<u8>,
+}
+
+/// Patches on their way to the graphics card, in the order they were made.
+#[derive(Resource, Default)]
+pub struct Patches(Vec<Patch>);
+
+/// The sRGB color of a terrain, as red, green, blue, alpha. On slopes, it is lighter or darker.
+pub fn color(terrain: Terrain) -> Color {
+    match terrain {
+        Terrain::DeepWater => [13, 48, 97, 255],
+        Terrain::ShallowWater => [45, 104, 148, 255],
+        Terrain::Lowland => [104, 142, 84, 255],
+        Terrain::Hills => [158, 147, 98, 255],
+        Terrain::Mountains => [135, 126, 120, 255],
+    }
+}
+
+/// What the ground is like on a pixel, in a single number: its height, and its terrain in the
+/// bits above that. All water has the same terrain and is told apart by the height, which it
+/// doesn't need. `surface.wesl` reads this.
+fn ground_code(terrain: Terrain, elevation: Elevation) -> u16 {
+    let height = (elevation / ELEVATIONS_PER_STEP) as u16;
+    let terrain = match terrain {
+        Terrain::DeepWater => return 0,
+        Terrain::ShallowWater => return 1,
+        Terrain::Lowland => 1,
+        Terrain::Hills => 2,
+        Terrain::Mountains => 3,
+    };
+    terrain << HEIGHT_BITS | height
+}
+
+/// How high one step in a ground code is, in map pixels.
+pub fn step_height() -> f32 {
+    f32::from(ELEVATIONS_PER_STEP) / ELEVATIONS_PER_PIXEL
+}
+
+/// From which height on there is snow, in map pixels.
+pub fn snow_line(map: Vec2) -> f32 {
+    SNOW_LINE * map.element_product().sqrt()
+}
+
+pub fn draw_map(
+    mut changes: MessageReader<MapChanged>,
+    map: Res<WorldMap>,
+    mut patches: ResMut<Patches>,
+    mut pictures: ResMut<MapPictures>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    // How light a pixel is depends on those next to it. The smaller versions need whole pairs
+    // of rows and columns.
+    let mut changed: Vec<URect> = changes
+        .read()
+        .map(|change| in_pairs(inflate(change.area, 1)).intersect(map.area()))
+        .filter(|area| !area.is_empty())
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let size = map.area().size();
+    let has_pictures = images
+        .get(&pictures.ground)
+        .is_some_and(|ground| ground.size() == size);
+    if !has_pictures {
+        *pictures = MapPictures::new(size, &mut images);
+    }
+    if !has_pictures || changed.contains(&map.area()) {
+        changed = vec![map.area()];
+        pictures.highest = 0.0;
+    }
+    for area in changed {
+        let (codes, highest) = ground_codes(&map, area);
+        // It can be too high after something has been painted over, which does no harm.
+        pictures.highest = pictures.highest.max(highest);
+        patches.0.push(Patch {
+            image: pictures.ground.clone(),
+            level: 0,
+            area,
+            bytes: codes,
+        });
+        let patches_for_colors = pictures.update_colors(&map, area);
+        patches.0.extend(patches_for_colors);
+    }
+}
+
+impl MapPictures {
+    /// Makes pictures that have nothing on them yet.
+    fn new(size: UVec2, images: &mut Assets<Image>) -> Self {
+        let picture = |size: UVec2, format| {
+            Image::new_uninit(
+                Extent3d {
+                    width: size.x,
+                    height: size.y,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                format,
+                RenderAssetUsages::RENDER_WORLD,
+            )
+        };
+        let mut smaller = Vec::new();
+        let mut half = size;
+        while half.max_element() > 1 {
+            half = (half / 2).max(UVec2::ONE);
+            smaller.push(Smaller {
+                size: half,
+                colors: vec![[0; 4]; half.element_product() as usize],
+            });
+        }
+        let left_out = usize::from(size.max_element() > LARGE_MAP);
+        let size_of_colors = match left_out {
+            0 => size,
+            _ => smaller[left_out - 1].size,
+        };
+        let mut colors = picture(size_of_colors, TextureFormat::Rgba8UnormSrgb);
+        colors.texture_descriptor.mip_level_count = (1 + smaller.len() - left_out) as u32;
+        colors.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::ClampToEdge,
+            address_mode_v: ImageAddressMode::ClampToEdge,
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Linear,
+            // Keeps ground sharp that is seen from the side.
+            anisotropy_clamp: 16,
+            ..default()
+        });
+        Self {
+            colors: images.add(colors),
+            ground: images.add(picture(size, TextureFormat::R16Uint)),
+            highest: 0.0,
+            smaller,
+            left_out,
+        }
+    }
+
+    /// Brings the smaller versions up to date after an area of the map has changed. Returns the
+    /// patches for the picture.
+    fn update_colors(&mut self, map: &WorldMap, area: URect) -> Vec<Patch> {
+        let mut patches = Vec::new();
+        let full = (self.left_out == 0).then(|| colors(map, area));
+        let mut half = area;
+        for number in 0..self.smaller.len() {
+            let (before, after) = self.smaller.split_at_mut(number);
+            let smaller = &mut after[0];
+            half = URect {
+                min: half.min / 2,
+                max: half.max.map(|end| end.div_ceil(2)).min(smaller.size),
+            };
+            // The first one is made from the colors of the map, and the others from the one
+            // before.
+            match (before.last(), &full) {
+                (Some(larger), _) => {
+                    let whole = URect::from_corners(UVec2::ZERO, larger.size);
+                    halve(whole, smaller, half, |_| (Cow::from(&larger.colors), whole));
+                }
+                (None, Some(colors)) => {
+                    halve(map.area(), smaller, half, |_| (Cow::from(colors), area));
+                }
+                (None, None) => halve(map.area(), smaller, half, |part| {
+                    let mut colors = vec![[0; 4]; part.size().element_product() as usize];
+                    color_rows(map, part, &mut colors);
+                    (Cow::from(colors), part)
+                }),
+            }
+            if number + 1 >= self.left_out {
+                patches.push(Patch {
+                    image: self.colors.clone(),
+                    level: number + 1 - self.left_out,
+                    area: half,
+                    bytes: smaller.part(half),
+                });
+            }
+        }
+        if let Some(colors) = full {
+            patches.push(Patch {
+                image: self.colors.clone(),
+                level: 0,
+                area,
+                bytes: colors.into_flattened(),
+            });
+        }
+        patches
+    }
+}
+
+impl Smaller {
+    fn part(&self, area: URect) -> Vec<u8> {
+        let width = self.size.x as usize;
+        let columns = area.min.x as usize..area.max.x as usize;
+        let mut bytes = Vec::with_capacity(4 * area.size().element_product() as usize);
+        for y in area.min.y..area.max.y {
+            let row = &self.colors[y as usize * width..][..width];
+            bytes.extend_from_slice(row[columns.clone()].as_flattened());
+        }
+        bytes
+    }
+}
+
+/// Fills an area of a smaller version with the averages of two by two pixels of the one before,
+/// which covers the area `whole`. `source` returns the colors of at least a part of that, and
+/// which part they are for.
+fn halve<'a>(
+    whole: URect,
+    smaller: &mut Smaller,
+    area: URect,
+    source: impl Fn(URect) -> (Cow<'a, [Color]>, URect) + Sync,
+) {
+    let width = smaller.size.x as usize;
+    let mut rows = &mut smaller.colors[area.min.y as usize * width..area.max.y as usize * width];
+    if rows.is_empty() {
+        return;
+    }
+    rows.par_chunk_map_mut(
+        ComputeTaskPool::get_or_init(TaskPool::default),
+        HALF_ROWS_PER_TASK as usize * width,
+        |task, rows| {
+            let top = area.min.y + task as u32 * HALF_ROWS_PER_TASK;
+            let bottom = area.max.y.min(top + HALF_ROWS_PER_TASK);
+            let pairs = URect::new(area.min.x, top, area.max.x, bottom);
+            let (source, seen) = source(URect {
+                min: pairs.min * 2,
+                max: (pairs.max * 2).min(whole.max),
+            });
+            let source_width = seen.width() as usize;
+            for (y, row) in (top..).zip(rows.chunks_mut(width)) {
+                let source_row = |y: u32| {
+                    let start = (y.min(seen.max.y - 1) - seen.min.y) as usize * source_width;
+                    let row = &source[start..start + source_width];
+                    // Only a picture that is a single pixel wide has no pair at the end.
+                    row[(2 * area.min.x - seen.min.x) as usize..].chunks(2)
+                };
+                let pairs = source_row(2 * y).zip(source_row(2 * y + 1));
+                let pixels = &mut row[area.min.x as usize..area.max.x as usize];
+                for (pixel, (north, south)) in pixels.iter_mut().zip(pairs) {
+                    let last = north.len() - 1;
+                    *pixel = average([north[0], north[last], south[0], south[last]]);
+                }
+            }
+        },
+    );
+}
+
+fn average(colors: [Color; 4]) -> Color {
+    // Works on every other part of the colors at a time, which leaves room for the sums.
+    const EVERY_OTHER: u32 = 0x00ff_00ff;
+    let averages = |shift: u32| {
+        let parts = colors.map(|color| u32::from_le_bytes(color) >> shift & EVERY_OTHER);
+        let sums: u32 = parts.into_iter().sum();
+        (sums + 0x0002_0002) >> 2 & EVERY_OTHER
+    };
+    (averages(0) | averages(8) << 8).to_le_bytes()
+}
+
+/// Makes an area larger until it starts and ends at even numbers.
+fn in_pairs(area: URect) -> URect {
+    URect {
+        min: area.min / 2 * 2,
+        max: area.max.map(|end| end.next_multiple_of(2)),
+    }
+}
+
+/// The ground codes of an area, as image data, and how high it is at most, in map pixels.
+fn ground_codes(map: &WorldMap, area: URect) -> (Vec<u8>, f32) {
+    let mut codes = vec![[0; 2]; area.size().element_product() as usize];
+    let highest = fill(&mut codes, area, |part, codes| {
+        let mut terrain = map.terrain(part);
+        let mut highest = 0;
+        for (y, codes) in (part.min.y..).zip(codes.chunks_mut(part.width() as usize)) {
+            let row = map.index(part.min.x, y)..map.index(part.max.x, y);
+            let elevations = &map.elevations()[row];
+            for ((code, &elevation), terrain) in codes.iter_mut().zip(elevations).zip(&mut terrain)
+            {
+                *code = ground_code(terrain, elevation).to_le_bytes();
+                highest = highest.max(elevation);
+            }
+        }
+        highest
+    });
+    let highest = highest.into_iter().max().unwrap_or_default();
+    (
+        codes.into_flattened(),
+        f32::from(highest) / ELEVATIONS_PER_PIXEL,
+    )
+}
+
+/// The colors of an area.
+fn colors(map: &WorldMap, area: URect) -> Vec<Color> {
+    let mut colors = vec![[0; 4]; area.size().element_product() as usize];
+    fill(&mut colors, area, |part, colors| {
+        color_rows(map, part, colors);
+    });
+    colors
+}
+
+/// Fills in the colors of an area row by row.
+fn color_rows(map: &WorldMap, area: URect, colors: &mut [Color]) {
+    let mut terrain = map.terrain(area);
+    for (y, row) in (area.min.y..).zip(colors.chunks_mut(area.width() as usize)) {
+        let ground = Ground::new(map, y);
+        for ((x, pixel), terrain) in (area.min.x..).zip(row).zip(&mut terrain) {
+            *pixel = if terrain.is_land() {
+                ground.color(x as usize, terrain)
+            } else {
+                color(terrain)
+            };
+        }
+    }
+}
+
+/// Fills in the pixels of an area, with several rows at the same time. Returns what comes out
+/// of that for each group of rows.
+fn fill<T: Send, R: Send + 'static>(
+    pixels: &mut [T],
+    area: URect,
+    rows: impl Fn(URect, &mut [T]) -> R + Sync,
+) -> Vec<R> {
+    if pixels.is_empty() {
+        return Vec::new();
+    }
+    let mut pixels = pixels;
+    pixels.par_chunk_map_mut(
+        ComputeTaskPool::get_or_init(TaskPool::default),
+        (ROWS_PER_TASK * area.width()) as usize,
+        |task, pixels| {
+            let top = area.min.y + task as u32 * ROWS_PER_TASK;
+            let part = URect {
+                min: UVec2::new(area.min.x, top),
+                max: UVec2::new(area.max.x, area.max.y.min(top + ROWS_PER_TASK)),
+            };
+            rows(part, pixels)
+        },
+    )
+}
+
+/// A row of pixels, and those next to it that decide how steep it is.
+struct Ground<'a> {
+    row: &'a [Elevation],
+    north: &'a [Elevation],
+    south: &'a [Elevation],
+    snow_line: f32,
+}
+
+impl<'a> Ground<'a> {
+    fn new(map: &'a WorldMap, y: u32) -> Self {
+        let row = |y: u32| &map.elevations()[map.index(0, y)..map.index(0, y + 1)];
+        Self {
+            row: row(y),
+            north: row(y.saturating_sub(1)),
+            south: row((y + 1).min(map.height() - 1)),
+            snow_line: snow_line(map.size()) * ELEVATIONS_PER_PIXEL,
+        }
+    }
+
+    fn color(&self, x: usize, terrain: Terrain) -> Color {
+        let plain = color(terrain);
+        let east = self.row[(x + 1).min(self.row.len() - 1)];
+        let west = self.row[x.saturating_sub(1)];
+        let (north, south) = (self.north[x], self.south[x]);
+        let is_snowy =
+            terrain == Terrain::Mountains && f32::from(self.row[x]) > 0.9 * self.snow_line;
+        if east == west && north == south && !is_snowy {
+            return plain;
+        }
+
+        let [red, green, blue, alpha] = plain;
+        let mut color = Vec3::new(red.into(), green.into(), blue.into());
+        if is_snowy {
+            let height = f32::from(self.row[x]) / self.snow_line;
+            color = color.lerp(SNOW, smooth_step(0.9, 1.1, height));
+        }
+        let rise = |low: Elevation, high: Elevation| {
+            (f32::from(high) - f32::from(low)) / (2.0 * ELEVATIONS_PER_PIXEL)
+        };
+        let up = Vec3::new(-rise(west, east), 1.0, -rise(north, south)).normalize();
+        let light = (SHADE + up.dot(SUN).max(0.0)) / (SHADE + SUN.y);
+        // These colors aren't proportional to the light that they stand for.
+        let [red, green, blue] = (color * light.powf(1.0 / 2.2))
+            .to_array()
+            .map(|it| it as u8);
+        [red, green, blue, alpha]
+    }
+}
+
+/// Moves the patches to where the graphics card can be reached.
+fn hand_over_patches(mut main: ResMut<MainWorld>, mut patches: ResMut<Patches>) {
+    patches.0.append(&mut main.resource_mut::<Patches>().0);
+}
+
+fn apply_patches(
+    mut patches: ResMut<Patches>,
+    images: Res<RenderAssets<GpuImage>>,
+    queue: Res<RenderQueue>,
+) {
+    patches.0.retain(|patch| {
+        let Some(image) = images.get(&patch.image) else {
+            // The picture isn't on the graphics card yet.
+            return true;
+        };
+        let size = patch.area.size();
+        if size.min_element() == 0 {
+            return false;
+        }
+        queue.write_texture(
+            TexelCopyTextureInfo {
+                mip_level: patch.level as u32,
+                origin: Origin3d {
+                    x: patch.area.min.x,
+                    y: patch.area.min.y,
+                    z: 0,
+                },
+                ..image.texture.as_image_copy()
+            },
+            &patch.bytes,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(patch.bytes.len() as u32 / size.y),
+                rows_per_image: None,
+            },
+            Extent3d {
+                width: size.x,
+                height: size.y,
+                depth_or_array_layers: 1,
+            },
+        );
+        false
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::{Landform, Paint, Relief, Surface};
+
+    #[test]
+    fn slopes_toward_the_sun_are_lighter() {
+        // A ridge from north to south, with flat land in the west and water in the east.
+        let mut map = WorldMap::new(8, 3);
+        let land = [true, true, true, true, true, true, true, false];
+        let heights = [1, 1, 1, 100, 200, 100, 1, 0];
+        map.set_land(
+            land.repeat(3),
+            Relief {
+                elevations: heights.repeat(3),
+                landforms: vec![Landform::Lowland; 24],
+            },
+        );
+        let picture = colors(&map, map.area());
+        assert_eq!(picture.len(), 8 * 3);
+        let green = |x: usize| picture[8 + x][1];
+        let plain = color(Terrain::Lowland)[1];
+        assert_eq!((green(0), green(1), green(4)), (plain, plain, plain));
+        assert!(green(3) > plain && green(5) < plain);
+        assert_eq!(green(7), color(Terrain::DeepWater)[1]);
+
+        // A part of the picture is the same as that part of the whole.
+        let part = colors(&map, URect::new(3, 1, 6, 2));
+        assert_eq!(part, picture[8 + 3..8 + 6]);
+    }
+
+    #[test]
+    fn ground_codes_keep_height_and_terrain_apart() {
+        let terrain = [Terrain::Lowland, Terrain::Hills, Terrain::Mountains];
+        for (kind, terrain) in (1..).zip(terrain) {
+            for elevation in [1, 2, 1000, Elevation::MAX] {
+                let code = ground_code(terrain, elevation);
+                assert_eq!(code >> HEIGHT_BITS, kind);
+                let height = f32::from(code % (1 << HEIGHT_BITS)) * step_height();
+                assert!((height - f32::from(elevation) / ELEVATIONS_PER_PIXEL).abs() < 0.011);
+            }
+        }
+        assert_eq!(ground_code(Terrain::DeepWater, 0), 0);
+        assert_eq!(ground_code(Terrain::ShallowWater, 0), 1);
+    }
+
+    #[test]
+    fn a_part_can_be_changed_in_the_smaller_versions() {
+        let sizes = [(64, 48), (37, 5), (9, 70), (LARGE_MAP + 8, 4)];
+        for size in sizes.map(UVec2::from) {
+            let whole = URect::from_corners(UVec2::ZERO, size);
+            let mut map = WorldMap::new(size.x, size.y);
+            let mut images = Assets::default();
+            let mut patched = MapPictures::new(size, &mut images);
+            patched.update_colors(&map, whole);
+
+            // Every version ends in a single pixel, and that has the color of the sea.
+            let last = patched.smaller.last().unwrap();
+            assert_eq!(last.size, UVec2::ONE);
+            assert_eq!(last.colors, [color(Terrain::DeepWater)]);
+
+            let land = Paint {
+                surface: Surface::Land,
+                ..default()
+            };
+            for x in 3..size.x {
+                map.set_paint(map.index(x, 2), land);
+            }
+            let changed = in_pairs(URect::new(3, 2, size.x, 3)).intersect(whole);
+            let patches = patched.update_colors(&map, changed);
+            let picture = images.get(&patched.colors).unwrap();
+            assert_eq!(
+                picture.texture_descriptor.mip_level_count,
+                patches.len() as u32
+            );
+            for patch in patches {
+                let pixels = patch.area.size().element_product() as usize;
+                assert_eq!(patch.bytes.len(), 4 * pixels);
+                let size = picture.size().map(|side| (side >> patch.level).max(1));
+                assert!(
+                    patch.area.max.cmple(size).all(),
+                    "{:?} of {size}",
+                    patch.area
+                );
+            }
+
+            let mut fresh = MapPictures::new(size, &mut images);
+            fresh.update_colors(&map, whole);
+            for (patched, fresh) in patched.smaller.iter().zip(&fresh.smaller) {
+                assert!(patched.colors == fresh.colors, "{} of {size}", fresh.size);
+            }
+        }
+    }
+}

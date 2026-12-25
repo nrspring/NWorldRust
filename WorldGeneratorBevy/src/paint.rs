@@ -6,15 +6,12 @@ use bevy::{
 };
 
 use crate::{
-    brush::{Brush, Shape},
+    brush::Brush,
     camera::Viewpoint,
     controls::{Pointer, control_viewpoint},
     history::{Change, History},
-    map::{Depth, Layer, MapChanged, MapOpened, Paint, Surface, Terrain, WorldMap},
-    minimap::Minimap,
-    view::color,
+    map::{Layer, MapChanged, MapOpened, Paint, WorldMap},
     water::update_depths,
-    widgets::{CoversMap, PAPER},
 };
 
 pub struct PaintPlugin;
@@ -23,10 +20,10 @@ impl Plugin for PaintPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Brush>()
             .init_resource::<Painting>()
-            .add_systems(Startup, spawn_ring)
+            .init_resource::<BrushMark>()
             .add_systems(
                 Update,
-                (paint_strokes, show_ring)
+                (paint_strokes, mark_brush)
                     .chain()
                     .after(control_viewpoint)
                     .before(update_depths)
@@ -102,7 +99,8 @@ impl Stroke {
 /// A stroke that isn't finished yet.
 struct Ongoing {
     stroke: Stroke,
-    /// Where the brush was in the last frame, unless the cursor was outside the window.
+    /// Where the brush was in the last frame, unless the cursor was outside the window or in
+    /// the sky.
     last: Option<Vec2>,
 }
 
@@ -137,8 +135,8 @@ fn paint_strokes(
     };
 
     let position = pointer
-        .position()
-        .map(|cursor| brush.snap(viewpoint.position_at(cursor)));
+        .place(&viewpoint, &map)
+        .map(|place| brush.snap(place.xz()));
     if let Some(position) = position
         && ongoing.last != Some(position)
     {
@@ -196,43 +194,28 @@ fn clear_paint(
     changes.write(MapChanged { area });
 }
 
-/// Shows what the brush would cover at the cursor.
-#[derive(Component)]
-struct Ring;
+/// The map position that the brush is centered on, while it could paint there.
+#[derive(Resource, Default, Clone, Copy, PartialEq)]
+pub struct BrushMark(pub Option<Vec2>);
 
-/// Rules out the nodes that `Pointer` looks at.
-type RingOnly = (With<Ring>, Without<CoversMap>, Without<Minimap>);
-
-fn spawn_ring(mut commands: Commands) {
-    commands.spawn((
-        Name::new("Brush"),
-        Ring,
-        Node {
-            display: Display::None,
-            ..default()
-        },
-        BackgroundColor::default(),
-        BorderColor::all(PAPER),
-        // Makes it stand out from bright land as well.
-        Outline::new(px(1), px(0), Color::BLACK.with_alpha(0.5)),
-        // Below the menus and the minimap.
-        GlobalZIndex(-1),
-        Pickable::IGNORE,
-    ));
-}
-
-fn show_ring(
+pub fn mark_brush(
     brush: Res<Brush>,
     viewpoint: Res<Viewpoint>,
     painting: Res<Painting>,
     pointer: Pointer,
-    ring: Single<(&mut Node, &mut BackgroundColor), RingOnly>,
+    map: Res<WorldMap>,
+    mut mark: ResMut<BrushMark>,
     window: Single<(Entity, Option<&CursorIcon>), With<PrimaryWindow>>,
     mut commands: Commands,
 ) {
-    let (mut node, mut background) = ring.into_inner();
     let (window, icon) = *window;
     let can_paint = brush.active && (pointer.is_on_map() || painting.is_busy());
+    let place = if can_paint {
+        pointer.place(&viewpoint, &map)
+    } else {
+        None
+    };
+    mark.set_if_neq(BrushMark(place.map(|place| brush.snap(place.xz()))));
 
     let wanted = if can_paint {
         SystemCursorIcon::Crosshair
@@ -247,42 +230,6 @@ fn show_ring(
     {
         commands.entity(window).insert(CursorIcon::from(wanted));
     }
-
-    let Some(cursor) = pointer.position().filter(|_| can_paint) else {
-        if node.display != Display::None {
-            node.display = Display::None;
-        }
-        return;
-    };
-    let center = viewpoint.cursor_at(brush.snap(viewpoint.position_at(cursor)));
-    let width = brush.width as f32 * viewpoint.scale();
-    node.set_if_neq(Node {
-        position_type: PositionType::Absolute,
-        left: px(center.x - width / 2.0),
-        top: px(center.y - width / 2.0),
-        width: px(width),
-        height: px(width),
-        border: UiRect::all(px(1.5)),
-        border_radius: match brush.shape {
-            Shape::Round => BorderRadius::MAX,
-            Shape::Square => BorderRadius::ZERO,
-        },
-        ..default()
-    });
-    let terrain = match (brush.layer, brush.surface, brush.depth) {
-        (Layer::Surface, Surface::Land, _) => Some(Terrain::Lowland),
-        (Layer::Surface, Surface::Water, _) => Some(Terrain::DeepWater),
-        (Layer::Depth, _, Depth::Shallow) => Some(Terrain::ShallowWater),
-        (Layer::Depth, _, Depth::Deep) => Some(Terrain::DeepWater),
-        (Layer::Surface, Surface::Generated, _) | (Layer::Depth, _, Depth::ByDistance) => None,
-    };
-    background.set_if_neq(BackgroundColor(terrain.map_or(Color::NONE, tint)));
-}
-
-/// A see-through version of a terrain color.
-fn tint(terrain: Terrain) -> Color {
-    let [red, green, blue, _] = color(terrain);
-    Color::srgb_u8(red, green, blue).with_alpha(0.45)
 }
 
 #[cfg(test)]
@@ -292,9 +239,10 @@ mod tests {
     use super::*;
     use crate::{
         history::{Direction, go},
-        map::Relief,
+        map::{Depth, Relief, Surface, Terrain},
         testing::{self, create_map},
         water::Water,
+        widgets::CoversMap,
     };
 
     const SIZE: UVec2 = UVec2::new(200, 100);
@@ -315,7 +263,7 @@ mod tests {
     fn frame(app: &mut App, position: Option<Vec2>) {
         let cursor = position.map(|position| {
             let viewpoint = app.world().resource::<Viewpoint>();
-            viewpoint.cursor_at(position)
+            viewpoint.cursor_at(Vec3::new(position.x, 0.0, position.y))
         });
         let world = app.world_mut();
         world

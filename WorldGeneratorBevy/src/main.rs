@@ -21,14 +21,17 @@ mod numbers;
 mod outline;
 mod paint;
 mod passes;
+mod picture;
 mod ranges;
 mod runs;
 mod saved_map;
 mod shallows;
 mod shortcuts;
+mod sight;
+mod sky;
+mod surface;
 #[cfg(test)]
 mod testing;
-mod view;
 mod water;
 mod widgets;
 
@@ -45,7 +48,9 @@ use menu::MenuPlugin;
 use minimap::MinimapPlugin;
 use mountains::MountainsPlugin;
 use paint::PaintPlugin;
-use view::MapViewPlugin;
+use picture::PicturePlugin;
+use sky::SkyPlugin;
+use surface::SurfacePlugin;
 use water::WaterPlugin;
 use widgets::WidgetsPlugin;
 
@@ -69,7 +74,7 @@ fn main() {
         }))
         .add_plugins((
             MapPlugin,
-            MapViewPlugin,
+            (PicturePlugin, SurfacePlugin, SkyPlugin),
             CameraPlugin,
             ControlsPlugin,
             MinimapPlugin,

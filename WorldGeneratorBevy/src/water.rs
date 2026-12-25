@@ -7,8 +7,8 @@ use crate::{
     generation::{Grown, Work},
     history::{Change, History},
     map::{MapChanged, WorldMap},
+    picture::draw_map,
     shallows::Shallows,
-    view::draw_map,
 };
 
 pub struct WaterPlugin;

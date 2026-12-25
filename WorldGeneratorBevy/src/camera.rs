@@ -1,17 +1,52 @@
-//! The top-down camera, and which part of the map it is looking at.
+//! The camera, and which part of the map it is looking at.
+//!
+//! It looks straight down while the whole map is in view. The closer it gets, the more it
+//! tilts toward the horizon, so that zooming in ends with a flight over the land.
+
+use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
 use bevy::{
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     prelude::*,
 };
 
-use crate::{controls::control_viewpoint, map::MapOpened};
+use crate::{
+    controls::control_viewpoint,
+    grid::smooth_step,
+    map::{MapOpened, WorldMap},
+    sight::{Sight, height_at},
+};
 
 /// How much larger than the map the view is when fully zoomed out.
 const MARGIN: f32 = 1.05;
 
 /// Window pixels per map pixel when fully zoomed in.
 const MAX_SCALE: f32 = 32.0;
+
+/// The angle between the upper and the lower edge of the view.
+const FIELD_OF_VIEW: f32 = FRAC_PI_4;
+
+/// How far the camera tilts by itself, and how far zoomed in it is when it has done so. That is
+/// far enough to see the horizon.
+const USUAL_TILT: f32 = 72.0 * PI / 180.0;
+const TILTED_ZOOM: f32 = 10.0;
+
+/// How far the user can tilt it.
+const MAX_TILT: f32 = 83.0 * PI / 180.0;
+
+/// How steeply the camera looks down at least, where that decides how far away something is.
+/// Close to the horizon, a tiny movement of the mouse would cross the whole map otherwise.
+const FLATTEST: f32 = 0.1;
+
+/// How quickly the view gets to where it should be. Each of these closes about two thirds of
+/// the gap in one over this many seconds.
+const ZOOMING: f32 = 14.0;
+const TURNING: f32 = 6.0;
+const RISING: f32 = 3.5;
+const SPEEDING_UP: f32 = 8.0;
+
+/// How many places between the camera and what it looks at must not be in the way.
+const PLACES: usize = 24;
 
 pub struct CameraPlugin;
 
@@ -28,18 +63,54 @@ impl Plugin for CameraPlugin {
     }
 }
 
+/// How the user wants to look at the map.
+#[derive(Resource)]
+pub struct Outlook {
+    /// Whether the camera tilts when it gets closer. Otherwise it always looks straight down.
+    pub tilts: bool,
+}
+
+impl Default for Outlook {
+    fn default() -> Self {
+        Self { tilts: true }
+    }
+}
+
 /// The part of the map shown in the window. It doesn't exist until there is a map.
 ///
-/// Map positions are in map pixels from the north-west corner of the map. Cursor
-/// positions are in logical window pixels from the top-left corner of the window.
+/// Map positions are in map pixels from the north-west corner of the map, and `sight.rs`
+/// explains places. Cursor positions are in logical window pixels from the top-left corner of
+/// the window.
 #[derive(Resource)]
 pub struct Viewpoint {
     map: Vec2,
     window: Vec2,
+    /// The map position in the middle of the window.
     center: Vec2,
+    /// How high the ground is there. It can be higher than that, to see over a mountain.
+    ground: f32,
     covered: Covered,
     /// 1 fits the whole map in the window, 2 shows it twice as large, and so on.
     zoom: f32,
+    zooming: Option<Zooming>,
+    /// The direction that is up in the window, as an angle clockwise from north.
+    heading: f32,
+    /// Goes from 0 to 1 when the camera should start tilting by itself, and back.
+    tilts: f32,
+    /// How much the user has tilted the camera on top of that.
+    extra_tilt: f32,
+    /// Whether what the user has turned and tilted is going back to normal.
+    settling: bool,
+    /// How fast the view moves to the right and forward, in views per second.
+    speed: Vec2,
+}
+
+/// A change of the zoom that isn't finished yet.
+struct Zooming {
+    goal: f32,
+    /// This place stays under the cursor.
+    held: Vec3,
+    cursor: Vec2,
 }
 
 /// How far things that float over the map reach into the window, in window pixels. The map
@@ -50,6 +121,14 @@ pub struct Covered {
     pub right: f32,
 }
 
+/// Where the camera is, and the directions that are forward, right and up from there.
+struct Eye {
+    place: Vec3,
+    forward: Vec3,
+    right: Vec3,
+    up: Vec3,
+}
+
 impl Viewpoint {
     /// Shows the whole map.
     pub fn new(map: Vec2, window: Vec2) -> Self {
@@ -57,8 +136,15 @@ impl Viewpoint {
             map,
             window,
             center: map / 2.0,
+            ground: 0.0,
             covered: Covered::default(),
             zoom: 1.0,
+            zooming: None,
+            heading: 0.0,
+            tilts: 1.0,
+            extra_tilt: 0.0,
+            settling: false,
+            speed: Vec2::ZERO,
         }
     }
 
@@ -69,14 +155,48 @@ impl Viewpoint {
         self.look_at(self.center);
     }
 
-    /// The map position under the cursor.
-    pub fn position_at(&self, cursor: Vec2) -> Vec2 {
-        self.center + (cursor - self.window / 2.0) / self.scale()
+    pub fn map(&self) -> Vec2 {
+        self.map
     }
 
-    /// Where a map position is in the window. The opposite of `position_at`.
-    pub fn cursor_at(&self, position: Vec2) -> Vec2 {
-        self.window / 2.0 + (position - self.center) * self.scale()
+    /// Where the camera is.
+    pub fn eye(&self) -> Vec3 {
+        self.camera().place
+    }
+
+    /// The line of sight through a cursor position.
+    pub fn sight(&self, cursor: Vec2) -> Sight {
+        let eye = self.camera();
+        let half_height = self.window.y / 2.0;
+        let offset = (cursor - self.window / 2.0) / half_height * (FIELD_OF_VIEW / 2.0).tan();
+        Sight {
+            from: eye.place,
+            direction: eye.forward + eye.right * offset.x - eye.up * offset.y,
+        }
+    }
+
+    /// Something to hold on to at a cursor position, given the place on the ground that is seen
+    /// there, if any.
+    pub fn hold(&self, cursor: Vec2, seen: Option<Vec3>) -> Vec3 {
+        // Mountains can be higher than the camera, and can't be held from below.
+        let eye = self.eye().y;
+        let height = seen.map_or(0.0, |place| place.y);
+        let height = if height < self.ground.lerp(eye, 0.75) {
+            height
+        } else {
+            self.ground
+        };
+        let position = self.position_at(cursor, height);
+        Vec3::new(position.x, height, position.y)
+    }
+
+    /// The map position under the cursor for ground of a certain height. Toward the horizon,
+    /// this stays closer than it should. See `FLATTEST`.
+    fn position_at(&self, cursor: Vec2, height: f32) -> Vec2 {
+        let Sight { from, direction } = self.sight(cursor);
+        let direction = direction.normalize();
+        let distance = (from.y - height) / (-direction.y).max(FLATTEST);
+        (from + direction * distance).xz()
     }
 
     /// Centers the view on a map position, or gets as close to that as the edges of the map
@@ -86,42 +206,149 @@ impl Viewpoint {
         self.center = position.clamp(first, last);
     }
 
-    /// Pans so that a map position ends up under the cursor.
-    pub fn drag_to(&mut self, position: Vec2, cursor: Vec2) {
-        self.look_at(position - (cursor - self.window / 2.0) / self.scale());
+    /// Pans so that a place ends up under the cursor.
+    pub fn drag_to(&mut self, held: Vec3, cursor: Vec2) {
+        self.look_at(self.center + held.xz() - self.position_at(cursor, held.y));
     }
 
-    /// Zooms while holding the map position under the cursor still.
-    /// Zooming all the way out centers the map again.
-    pub fn zoom_at(&mut self, cursor: Vec2, factor: f32) {
-        let position = self.position_at(cursor);
-        self.zoom = (self.zoom * factor).clamp(1.0, self.max_zoom());
-        if self.zoom == 1.0 {
-            self.look_at(self.map / 2.0);
-        } else {
-            self.drag_to(position, cursor);
+    /// Starts to zoom while holding a place under the cursor still. Zooming all the way out
+    /// brings the usual view of the whole map back.
+    pub fn zoom_by(&mut self, factor: f32, held: Vec3, cursor: Vec2) {
+        let zoom = self.zooming.as_ref().map_or(self.zoom, |it| it.goal);
+        let goal = (zoom * factor).clamp(1.0, self.max_zoom());
+        if goal == 1.0 {
+            self.settle();
+        }
+        self.zooming = Some(Zooming { goal, held, cursor });
+    }
+
+    /// Turns the view clockwise and tilts it toward the horizon.
+    pub fn turn(&mut self, heading: f32, tilt: f32) {
+        self.settling = false;
+        self.heading = (self.heading + heading + PI).rem_euclid(TAU) - PI;
+        if tilt != 0.0 {
+            let tilt = (self.tilt() + tilt).clamp(0.0, MAX_TILT);
+            self.extra_tilt = tilt - self.tilts * self.usual_tilt();
         }
     }
 
-    /// The visible area in map pixels. It can reach past the edges of the map.
-    pub fn visible(&self) -> Rect {
-        Rect::from_center_size(self.center, self.window / self.scale())
+    /// Starts to turn north again and to tilt as usual.
+    pub fn settle(&mut self) {
+        self.settling = true;
     }
 
-    pub fn map(&self) -> Vec2 {
-        self.map
+    /// Lets the view go on for a moment. `flight` is where the user wants to move, to the right
+    /// and forward, in views per second.
+    pub fn advance(&mut self, seconds: f32, flight: Vec2, outlook: &Outlook, map: &WorldMap) {
+        let share = |quickness: f32| 1.0 - (-quickness * seconds).exp();
+
+        let tilts = if outlook.tilts { 1.0 } else { 0.0 };
+        self.tilts += (tilts - self.tilts) * share(TURNING);
+        if self.settling {
+            self.heading *= 1.0 - share(TURNING);
+            self.extra_tilt *= 1.0 - share(TURNING);
+            if self.heading.abs().max(self.extra_tilt.abs()) < 1e-3 {
+                (self.heading, self.extra_tilt) = (0.0, 0.0);
+                self.settling = false;
+            }
+        }
+
+        self.speed += (flight - self.speed) * share(SPEEDING_UP);
+        if self.speed.length() < 1e-3 {
+            self.speed = Vec2::ZERO;
+        }
+        let forward = Vec2::from_angle(self.heading - PI / 2.0);
+        let velocity = self.speed.x * forward.perp() + self.speed.y * forward;
+        let step = velocity * self.window.y / self.scale() * seconds;
+        self.look_at(self.center + step);
+
+        if let Some(zooming) = &mut self.zooming {
+            zooming.held += Vec3::new(step.x, 0.0, step.y);
+            let share = share(ZOOMING);
+            let left = (zooming.goal / self.zoom).ln();
+            let is_done = left.abs() < 2e-3;
+            self.zoom = if is_done {
+                zooming.goal
+            } else {
+                self.zoom * (left * share).exp()
+            };
+            if zooming.goal == 1.0 {
+                let middle = self.map / 2.0;
+                let share = if is_done { 1.0 } else { share };
+                self.look_at(self.center.lerp(middle, share));
+            } else {
+                let (held, cursor) = (zooming.held, zooming.cursor);
+                self.drag_to(held, cursor);
+            }
+            if is_done {
+                self.zooming = None;
+            }
+        }
+
+        self.ground += (self.clear_ground(map) - self.ground) * share(RISING);
+        let eye = self.eye();
+        let depth = height_at(map, eye.xz()) + 0.02 * self.distance() - eye.y;
+        self.ground += depth.max(0.0);
+        if let Some(Zooming { held, cursor, goal }) = self.zooming
+            && goal != 1.0
+        {
+            self.drag_to(held, cursor);
+        }
     }
 
-    /// Window pixels per map pixel.
+    /// How high the ground in the middle of the window has to be taken to be, so that nothing
+    /// is between it and the camera.
+    fn clear_ground(&self, map: &WorldMap) -> f32 {
+        let eye = self.eye();
+        let height = eye.y - self.ground;
+        let highest = (0..=PLACES)
+            .map(|number| {
+                let way = number as f32 / PLACES as f32;
+                let position = self.center.lerp(eye.xz(), way);
+                // The line of sight has some room below it.
+                height_at(map, position) - 0.75 * height * way
+            })
+            .fold(0.0, f32::max);
+        // It doesn't matter from far away, where the whole map should stay in place.
+        highest * (1.0 - 1.0 / self.zoom)
+    }
+
+    /// The corners of the area that is in view, clockwise from the upper left one. They can be
+    /// outside of the map. Where the view goes on to the horizon, the area ends before that.
+    pub fn outline(&self) -> [Vec2; 4] {
+        let Vec2 { x, y } = self.window;
+        [
+            Vec2::ZERO,
+            Vec2::new(x, 0.0),
+            self.window,
+            Vec2::new(0.0, y),
+        ]
+        .map(|corner| self.position_at(corner, self.ground))
+    }
+
+    /// Window pixels per map pixel, in the middle of the window.
     pub fn scale(&self) -> f32 {
         self.fit_scale() * self.zoom
     }
 
+    /// The angle between the direction of the camera and straight down.
+    pub fn tilt(&self) -> f32 {
+        (self.tilts * self.usual_tilt() + self.extra_tilt).clamp(0.0, MAX_TILT)
+    }
+
+    fn usual_tilt(&self) -> f32 {
+        let closest = self.max_zoom().min(TILTED_ZOOM);
+        if closest <= 1.0 {
+            return 0.0;
+        }
+        USUAL_TILT * smooth_step(0.0, 1.0, self.zoom.ln() / closest.ln())
+    }
+
     /// The first and last map position that the view can be centered on.
     ///
-    /// They keep the space around the map out of the window. The map can't be moved away
-    /// from the edges of the window, and where it is too small to reach them it stays in the
-    /// middle.
+    /// Seen from above, they keep the space around the map out of the window. The map can't be
+    /// moved away from the edges of the window, and where it is too small to reach them it
+    /// stays in the middle. A view that is tilted or turned can be centered on the whole map.
     fn centers(&self) -> (Vec2, Vec2) {
         // A map edge stops this far inside the window, so that it can be seen. That is as
         // much space as there is around the whole map.
@@ -135,7 +362,12 @@ impl Viewpoint {
         let first_corner = (room / 2.0).min(room - edges_after);
 
         let center = |corner: Vec2| (self.window / 2.0 - corner) / self.scale();
-        (center(last_corner), center(first_corner))
+        let turned = (self.heading.abs() / 0.5).min(1.0);
+        let freedom = smooth_step(0.0, 0.4, self.tilt()).max(turned);
+        (
+            center(last_corner).lerp(Vec2::ZERO, freedom),
+            center(first_corner).lerp(self.map, freedom),
+        )
     }
 
     fn fit_scale(&self) -> f32 {
@@ -146,13 +378,57 @@ impl Viewpoint {
         (MAX_SCALE / self.fit_scale()).max(1.0)
     }
 
-    /// Where a camera pointing straight down, north up, sees exactly the visible area.
-    fn camera_transform(&self, fov: f32) -> Transform {
-        let visible = self.visible();
-        let distance = visible.height() / 2.0 / (fov / 2.0).tan();
-        let ground = visible.center() - self.map / 2.0;
-        Transform::from_xyz(ground.x, distance, ground.y).looking_to(Vec3::NEG_Y, Vec3::NEG_Z)
+    /// How far the camera is from what is in the middle of the window.
+    pub fn distance(&self) -> f32 {
+        self.window.y / self.scale() / 2.0 / (FIELD_OF_VIEW / 2.0).tan()
     }
+
+    fn camera(&self) -> Eye {
+        let (east, north) = self.heading.sin_cos();
+        let (flat, down) = self.tilt().sin_cos();
+        let forward = Vec3::new(flat * east, -down, -flat * north);
+        let right = Vec3::new(north, 0.0, east);
+        let middle = Vec3::new(self.center.x, self.ground, self.center.y);
+        Eye {
+            place: middle - forward * self.distance(),
+            forward,
+            right,
+            up: right.cross(forward),
+        }
+    }
+
+    fn camera_transform(&self) -> Transform {
+        let eye = self.camera();
+        Transform::from_translation(to_world(eye.place, self.map)).looking_to(eye.forward, eye.up)
+    }
+
+    /// Where a place is in the window. The opposite of `sight`.
+    #[cfg(test)]
+    pub fn cursor_at(&self, place: Vec3) -> Vec2 {
+        let eye = self.camera();
+        let offset = place - eye.place;
+        let sideways = Vec2::new(offset.dot(eye.right), -offset.dot(eye.up));
+        let depth = offset.dot(eye.forward) * (FIELD_OF_VIEW / 2.0).tan();
+        self.window / 2.0 + sideways / depth * self.window.y / 2.0
+    }
+
+    #[cfg(test)]
+    pub fn center(&self) -> Vec2 {
+        self.center
+    }
+
+    /// Lets enough time pass for everything to get to where it should be.
+    #[cfg(test)]
+    pub fn finish(&mut self, outlook: &Outlook, map: &WorldMap) {
+        for _ in 0..600 {
+            self.advance(1.0 / 60.0, Vec2::ZERO, outlook, map);
+        }
+    }
+}
+
+/// The center of the map is the origin of the world.
+pub fn to_world(place: Vec3, map: Vec2) -> Vec3 {
+    place - Vec3::new(map.x / 2.0, 0.0, map.y / 2.0)
 }
 
 fn spawn_camera(mut commands: Commands) {
@@ -161,7 +437,10 @@ fn spawn_camera(mut commands: Commands) {
         // Show the terrain colors exactly as they are defined.
         Tonemapping::None,
         DebandDither::Disabled,
-        Projection::Perspective(PerspectiveProjection::default()),
+        Projection::Perspective(PerspectiveProjection {
+            fov: FIELD_OF_VIEW,
+            ..default()
+        }),
     ));
 }
 
@@ -179,14 +458,8 @@ fn show_whole_map(
     }
 }
 
-fn aim_camera(
-    viewpoint: Res<Viewpoint>,
-    mut camera: Single<(&Projection, &mut Transform), With<Camera3d>>,
-) {
-    let (projection, transform) = &mut *camera;
-    if let Projection::Perspective(lens) = projection {
-        **transform = viewpoint.camera_transform(lens.fov);
-    }
+pub fn aim_camera(viewpoint: Res<Viewpoint>, mut camera: Single<&mut Transform, With<Camera3d>>) {
+    camera.set_if_neq(viewpoint.camera_transform());
 }
 
 #[cfg(test)]
@@ -194,60 +467,114 @@ mod tests {
     use bevy::camera::CameraProjection;
 
     use super::*;
+    use crate::map::Relief;
 
     const MAP: Vec2 = Vec2::new(1024.0, 768.0);
     const WINDOW: Vec2 = Vec2::new(1280.0, 720.0);
 
+    const FROM_ABOVE: Outlook = Outlook { tilts: false };
+    const TILTED: Outlook = Outlook { tilts: true };
+
     fn assert_near(a: Vec2, b: Vec2) {
         assert!(a.distance(b) < 0.05, "{a} is not close to {b}");
+    }
+
+    fn sea() -> WorldMap {
+        WorldMap::new(MAP.x as u32, MAP.y as u32)
+    }
+
+    /// Zooms at a cursor position, on a map that is all sea.
+    fn zoom(view: &mut Viewpoint, factor: f32, cursor: Vec2, outlook: &Outlook) {
+        let held = view.hold(cursor, None);
+        view.zoom_by(factor, held, cursor);
+        view.finish(outlook, &sea());
+    }
+
+    /// The map positions in the upper left and the lower right corner of the window.
+    fn corners(view: &Viewpoint) -> Rect {
+        let [first, _, last, _] = view.outline();
+        Rect::from_corners(first, last)
+    }
+
+    fn seen_at(view: &Viewpoint, position: Vec2) -> Vec2 {
+        view.cursor_at(Vec3::new(position.x, 0.0, position.y))
     }
 
     #[test]
     fn starts_with_the_whole_map_in_view() {
         for map in [MAP, Vec2::new(8000.0, 10.0), Vec2::new(10.0, 8000.0)] {
             for window in [WINDOW, Vec2::new(500.0, 1400.0), Vec2::splat(300.0)] {
-                let visible = Viewpoint::new(map, window).visible();
+                let view = Viewpoint::new(map, window);
+                let visible = corners(&view);
                 assert!(visible.contains(Vec2::ZERO) && visible.contains(map));
-                assert_near(visible.center(), map / 2.0);
+                assert!(visible.center().distance(map / 2.0) < 0.001 * map.max_element());
+                assert_eq!(view.tilt(), 0.0);
             }
         }
     }
 
     #[test]
-    fn zooming_holds_the_position_under_the_cursor() {
-        let mut view = Viewpoint::new(MAP, WINDOW);
-        let cursor = Vec2::new(400.0, 500.0);
-        let position = view.position_at(cursor);
+    fn zooming_holds_the_place_under_the_cursor() {
+        for outlook in [FROM_ABOVE, TILTED] {
+            let mut view = Viewpoint::new(MAP, WINDOW);
+            view.finish(&outlook, &sea());
+            let cursor = Vec2::new(500.0, 500.0);
+            let held = view.hold(cursor, None);
+            view.zoom_by(3.0, held, cursor);
+            view.finish(&outlook, &sea());
+            assert_near(view.cursor_at(held), cursor);
+            assert!((view.zoom - 3.0).abs() < 1e-3);
 
-        view.zoom_at(cursor, 3.0);
-
-        assert_near(view.position_at(cursor), position);
-        assert!(view.visible().width() < Viewpoint::new(MAP, WINDOW).visible().width());
+            // The edges of the map aren't in the way any more now.
+            view.zoom_by(3.0, held, cursor);
+            for _ in 0..60 {
+                view.advance(0.01, Vec2::ZERO, &outlook, &sea());
+                assert_near(view.cursor_at(held), cursor);
+            }
+        }
     }
 
     #[test]
-    fn zoom_has_limits_and_recenters_when_fully_out() {
+    fn zoom_has_limits_and_brings_the_whole_map_back() {
         let mut view = Viewpoint::new(MAP, WINDOW);
-        view.zoom_at(Vec2::new(900.0, 100.0), 1e6);
+        zoom(&mut view, 1e6, Vec2::new(900.0, 400.0), &TILTED);
         assert!((view.scale() - MAX_SCALE).abs() < 0.01);
+        view.turn(2.0, 0.1);
 
-        view.zoom_at(Vec2::new(900.0, 100.0), 1e-6);
-        assert_eq!(view.zoom, 1.0);
+        zoom(&mut view, 1e-6, Vec2::new(900.0, 100.0), &TILTED);
+        assert_eq!((view.zoom, view.heading, view.tilt()), (1.0, 0.0, 0.0));
         assert_near(view.center, MAP / 2.0);
     }
 
     #[test]
-    fn the_space_around_the_map_stays_out_of_view() {
+    fn tilts_toward_the_horizon_when_it_gets_closer() {
         let mut view = Viewpoint::new(MAP, WINDOW);
-        view.zoom_at(WINDOW / 2.0, 4.0);
+        let mut before = view.tilt();
+        for _ in 0..5 {
+            zoom(&mut view, 1.6, WINDOW / 2.0, &TILTED);
+            assert!(view.tilt() > before);
+            before = view.tilt();
+        }
+        assert!((view.tilt() - USUAL_TILT).abs() < 1e-3);
+        // The sky is at the top of the window, and the ground is everywhere else.
+        assert!(view.sight(Vec2::new(640.0, 0.0)).direction.y > 0.0);
+        assert!(view.sight(Vec2::new(640.0, 200.0)).direction.y < 0.0);
+
+        view.finish(&FROM_ABOVE, &sea());
+        assert!(view.tilt() < 1e-3);
+    }
+
+    #[test]
+    fn the_space_around_the_map_stays_out_of_view_from_above() {
+        let mut view = Viewpoint::new(MAP, WINDOW);
+        zoom(&mut view, 4.0, WINDOW / 2.0, &FROM_ABOVE);
         for direction in [Vec2::ONE, Vec2::NEG_ONE, Vec2::new(1.0, -1.0)] {
             view.look_at(MAP / 2.0 + direction * 1e6);
             // The same narrow strip as around the whole map.
             let strip = (WINDOW.y - WINDOW.y / MARGIN) / 2.0 / view.scale();
-            let visible = view.visible();
             let corner = |rect: Rect| rect.center() + direction * rect.half_size();
             let map = Rect::from_corners(Vec2::ZERO, MAP);
-            assert_near(corner(visible), corner(map) + direction * strip);
+            assert_near(corner(corners(&view)), corner(map) + direction * strip);
         }
     }
 
@@ -259,10 +586,10 @@ mod tests {
         assert_near(view.center, MAP / 2.0);
 
         // Now it is too high for the window, but still not wide enough.
-        view.zoom_at(window / 2.0, 1.5);
+        zoom(&mut view, 1.5, window / 2.0, &FROM_ABOVE);
         view.look_at(Vec2::ZERO);
-        assert_near(Vec2::new(view.center.x, 0.0), Vec2::new(MAP.x / 2.0, 0.0));
-        assert!(view.cursor_at(Vec2::ZERO).y < 15.0);
+        assert!((view.center.x - MAP.x / 2.0).abs() < 0.05);
+        assert!(seen_at(&view, Vec2::ZERO).y < 15.0);
     }
 
     #[test]
@@ -272,40 +599,104 @@ mod tests {
             left: 350.0,
             right: 250.0,
         };
-        for zoom in [1.0, 1.3, 5.0] {
-            view.zoom_at(WINDOW / 2.0, zoom);
+        for factor in [1.0, 1.3, 5.0] {
+            zoom(&mut view, factor, WINDOW / 2.0, &FROM_ABOVE);
             view.resize(WINDOW, covered);
             view.look_at(Vec2::ZERO);
-            assert!((view.cursor_at(Vec2::ZERO).x - covered.left).abs() < 0.05);
+            assert!((seen_at(&view, Vec2::ZERO).x - covered.left).abs() < 0.05);
             view.look_at(MAP);
-            assert!((view.cursor_at(MAP).x - (WINDOW.x - covered.right)).abs() < 0.05);
+            assert!((seen_at(&view, MAP).x - (WINDOW.x - covered.right)).abs() < 0.05);
 
             // It goes back when the menu closes.
             view.look_at(Vec2::ZERO);
             view.resize(WINDOW, Covered::default());
-            assert!(view.cursor_at(Vec2::ZERO).x < covered.left / 1.5);
+            assert!(seen_at(&view, Vec2::ZERO).x < covered.left / 1.5);
         }
     }
 
-    /// The controls work out positions on their own, so they must agree with the camera.
     #[test]
-    fn the_camera_draws_positions_where_the_controls_expect_them() {
+    fn flies_to_where_the_view_is_turned() {
         let mut view = Viewpoint::new(MAP, WINDOW);
-        view.zoom_at(Vec2::new(300.0, 200.0), 2.5);
+        zoom(&mut view, 8.0, WINDOW / 2.0, &TILTED);
+        for (heading, expected) in [(0.0, Vec2::NEG_Y), (PI / 2.0, Vec2::X), (PI, Vec2::Y)] {
+            view.look_at(MAP / 2.0);
+            view.turn(heading - view.heading, 0.0);
+            for _ in 0..30 {
+                view.advance(0.02, Vec2::Y, &TILTED, &sea());
+            }
+            let way = view.center - MAP / 2.0;
+            assert!(way.length() > 20.0 && way.normalize().dot(expected) > 0.999);
+            // What lies ahead is further up in the window.
+            let ahead = seen_at(&view, view.center + 10.0 * expected);
+            assert!(ahead.y < WINDOW.y / 2.0 - 10.0 && (ahead.x - WINDOW.x / 2.0).abs() < 0.1);
+            view.speed = Vec2::ZERO;
+        }
+    }
 
-        let lens = PerspectiveProjection {
-            aspect_ratio: WINDOW.x / WINDOW.y,
-            ..default()
-        };
-        let clip_from_world =
-            lens.get_clip_from_view() * view.camera_transform(lens.fov).to_matrix().inverse();
+    #[test]
+    fn rises_over_mountains() {
+        let mut map = sea();
+        let mut relief = Relief::flat(map.elevations().len());
+        // A steep wall from west to east.
+        for y in 380..400 {
+            let row = map.index(0, y)..map.index(0, y + 1);
+            relief.elevations[row].fill(3000);
+        }
+        map.set_land(vec![true; map.elevations().len()], relief);
 
-        for cursor in [Vec2::ZERO, WINDOW, Vec2::new(200.0, 650.0)] {
-            let ground = view.position_at(cursor) - MAP / 2.0;
-            let ndc = clip_from_world.project_point3(Vec3::new(ground.x, 0.0, ground.y));
-            let drawn_at = (ndc.truncate() * Vec2::new(0.5, -0.5) + 0.5) * WINDOW;
-            assert_near(drawn_at, cursor);
-            assert_near(view.cursor_at(view.position_at(cursor)), cursor);
+        let mut view = Viewpoint::new(MAP, WINDOW);
+        view.look_at(Vec2::new(512.0, 420.0));
+        view.zoom_by(1e6, Vec3::new(512.0, 0.0, 420.0), WINDOW / 2.0);
+        for frame in 0..1000 {
+            let flight = Vec2::new(0.0, if frame < 100 { 0.0 } else { 0.5 });
+            view.advance(1.0 / 60.0, flight, &TILTED, &map);
+            let eye = view.eye();
+            assert!(eye.y > height_at(&map, eye.xz()), "{eye} in frame {frame}");
+        }
+        // It has got to the other side.
+        assert!(view.center.y < 360.0, "{}", view.center);
+    }
+
+    #[test]
+    fn holds_on_to_what_is_under_the_cursor() {
+        let mut view = Viewpoint::new(MAP, WINDOW);
+        zoom(&mut view, 6.0, WINDOW / 2.0, &TILTED);
+        view.turn(0.7, 0.0);
+        let held = view.hold(Vec2::new(300.0, 600.0), None);
+        for cursor in [Vec2::new(500.0, 300.0), Vec2::new(900.0, 650.0)] {
+            view.drag_to(held, cursor);
+            assert_near(view.cursor_at(held), cursor);
+        }
+
+        // Dragging the sky doesn't throw the view across the map.
+        let before = view.center;
+        let held = view.hold(Vec2::new(640.0, 5.0), None);
+        view.drag_to(held, Vec2::new(650.0, 1.0));
+        assert!(view.center.distance(before) < 100.0);
+    }
+
+    /// The controls work out places on their own, so they must agree with the camera.
+    #[test]
+    fn the_camera_draws_places_where_the_controls_expect_them() {
+        for (factor, heading) in [(1.0, 0.0), (2.5, 0.0), (9.0, 0.8), (20.0, -2.5)] {
+            let mut view = Viewpoint::new(MAP, WINDOW);
+            zoom(&mut view, factor, Vec2::new(500.0, 300.0), &TILTED);
+            view.turn(heading, 0.0);
+
+            let lens = PerspectiveProjection {
+                fov: FIELD_OF_VIEW,
+                aspect_ratio: WINDOW.x / WINDOW.y,
+                ..default()
+            };
+            let clip_from_world =
+                lens.get_clip_from_view() * view.camera_transform().to_matrix().inverse();
+            for cursor in [Vec2::new(0.0, 250.0), WINDOW, Vec2::new(200.0, 650.0)] {
+                let place = view.hold(cursor, Some(Vec3::Y));
+                let ndc = clip_from_world.project_point3(to_world(place, MAP));
+                let drawn_at = (ndc.truncate() * Vec2::new(0.5, -0.5) + 0.5) * WINDOW;
+                assert_near(drawn_at, cursor);
+                assert_near(view.cursor_at(place), cursor);
+            }
         }
     }
 }

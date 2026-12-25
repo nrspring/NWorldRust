@@ -42,6 +42,7 @@ pub fn app() -> App {
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<AccumulatedMouseScroll>()
         .init_resource::<MouseScrollPixelsPerLine>()
+        .init_resource::<Time>()
         .add_message::<KeyboardInput>()
         .add_message::<WindowCloseRequested>()
         .add_plugins((
