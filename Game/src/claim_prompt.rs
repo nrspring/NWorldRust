@@ -53,6 +53,13 @@ impl ClaimPrompt {
         self.next();
     }
 
+    /// Asks about the region numbered `region`, because the player asked for it by double clicking it, even if it was turned down
+    /// before. Nothing is asked if no country is being played, or the region has one.
+    pub fn ask(&mut self, day: &DaySave, region: u16) {
+        self.declined.remove(&region);
+        self.placed_in(day, &[region]);
+    }
+
     /// What Esc does: says no to the region being asked about.
     pub fn escape(&mut self) {
         self.decline();
@@ -184,6 +191,23 @@ mod tests {
         prompt.placed_in(&day, &[0x4005]);
         assert!(!prompt.is_open());
         prompt.placed_in(&DaySave::new(Date::FIRST, "x"), &[0x4006]);
+        assert!(!prompt.is_open());
+    }
+
+    #[test]
+    fn asking_on_purpose_asks_even_about_a_region_that_was_turned_down() {
+        let mut day = day();
+        let mut prompt = ClaimPrompt::default();
+        prompt.placed_in(&day, &[0x4005]);
+        prompt.escape();
+        prompt.placed_in(&day, &[0x4005]);
+        assert!(!prompt.is_open(), "turned down, so it isn't asked about by itself");
+        prompt.ask(&day, 0x4005);
+        assert_eq!(prompt.asking, Some(0x4005));
+        // One that has a country is not asked about, even on purpose.
+        prompt.escape();
+        day.claim_region(0x4005).unwrap();
+        prompt.ask(&day, 0x4005);
         assert!(!prompt.is_open());
     }
 

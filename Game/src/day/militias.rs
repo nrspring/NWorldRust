@@ -4,7 +4,7 @@ use macroquad::math::{vec2, Vec2};
 
 use super::{DaySave, Round};
 use crate::format;
-use crate::ids::{CityId, CountryId, FortId, MilitiaId};
+use crate::ids::{CityId, CountryId, FortId, MilitiaId, PersonId};
 use crate::militia::{self, InFort, Militia};
 use crate::movement::DAILY_POINTS;
 use crate::newsreel::{Cost, Event, News};
@@ -128,9 +128,14 @@ impl DaySave {
         }
         let units: Vec<MilitiaId> = self.army_of(id).iter().map(|m| m.id).collect();
         let name = militia.title().to_owned();
+        // The people who travel with an army go where it goes, and it costs them nothing.
+        let riders: Vec<PersonId> = self.army_id_of(id).map_or_else(Vec::new, |army| self.army_people(army).iter().map(|p| p.id).collect());
         for militia in self.militias.iter_mut().filter(|m| units.contains(&m.id)) {
             militia.points -= cost;
             (militia.x, militia.z) = (to.x, to.y);
+        }
+        for person in self.people.iter_mut().filter(|p| riders.contains(&p.id)) {
+            person.at = Some((to.x, to.y));
         }
         let event = match units.len() {
             1 => Event::MilitiaMoved { name, points: cost, region },

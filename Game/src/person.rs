@@ -7,7 +7,7 @@ use nworld_map::world::{WaterClass, World};
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::DAYS_PER_YEAR;
-use crate::ids::{CountryId, PersonId, ShipId, TitleTypeId};
+use crate::ids::{ArmyId, CountryId, PersonId, ShipId, TitleTypeId};
 use crate::militia::InFort;
 use crate::movement::DAILY_POINTS;
 use crate::text;
@@ -79,6 +79,10 @@ pub struct Person {
     /// The ship they are aboard, if they are aboard one (see [`crate::transport`]), where they are as one in a fort is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aboard: Option<ShipId>,
+    /// The army they travel with, if they do (see [`crate::army`]). They then stand where it does, move when it moves, and aren't shown
+    /// for themselves. It only counts while there is an army of their country with that id (see [`crate::day::DaySave::person_army`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub army: Option<ArmyId>,
 }
 
 fn full_points() -> u32 {

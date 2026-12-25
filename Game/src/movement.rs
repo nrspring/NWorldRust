@@ -201,6 +201,11 @@ fn search(
 /// Where a unit at `from` with `points` movement points can get to, over the ground of `world`, with the paths, roads and
 /// bridges of `network`.
 pub fn reach(world: &World, network: &Network, from: Vec2, points: f32) -> Reach {
+    reach_where(world, network, from, points, &|_| true)
+}
+
+/// As [`reach`], going only where `allowed` says, which is asked of the middle of each cell.
+pub fn reach_where(world: &World, network: &Network, from: Vec2, points: f32, allowed: &dyn Fn(Vec2) -> bool) -> Reach {
     let half = world.half_extents();
     let mut result = window(world, from, points, ROAD_COST);
     let size = result.size;
@@ -226,7 +231,7 @@ pub fn reach(world: &World, network: &Network, from: Vec2, points: f32) -> Reach
     let mut open: Vec<Option<bool>> = vec![None; size * size];
     let mut is_open = |result: &Reach, cell: (i32, i32)| -> bool {
         let Some(n) = result.index(cell) else { return false };
-        *open[n].get_or_insert_with(|| passable(world, centre_of(half, cell), cell, ground[n]))
+        *open[n].get_or_insert_with(|| passable(world, centre_of(half, cell), cell, ground[n]) && allowed(centre_of(half, cell)))
     };
     search(&mut result, &mut is_open, &|n| ground[n].cost(), &|n, m| ground[n] == Ground::Bridge && ground[m] == Ground::Bridge);
     result
@@ -237,6 +242,11 @@ pub fn reach(world: &World, network: &Network, from: Vec2, points: f32) -> Reach
 /// bridge, and not on the water it can't sail (a small ship stays out of the deep sea, and a large one out of the rivers). Paths,
 /// roads and bridges are nothing to it.
 pub fn reach_by_water(world: &World, can_sail: &dyn Fn(WaterClass) -> bool, meter_cost: f32, from: Vec2, points: f32) -> Reach {
+    reach_by_water_where(world, can_sail, meter_cost, from, points, &|_| true)
+}
+
+/// As [`reach_by_water`], going only where `allowed` says, which is asked of the middle of each cell.
+pub fn reach_by_water_where(world: &World, can_sail: &dyn Fn(WaterClass) -> bool, meter_cost: f32, from: Vec2, points: f32, allowed: &dyn Fn(Vec2) -> bool) -> Reach {
     let half = world.half_extents();
     let mut result = window(world, from, points, meter_cost);
     let size = result.size;
@@ -249,7 +259,7 @@ pub fn reach_by_water(world: &World, can_sail: &dyn Fn(WaterClass) -> bool, mete
                 return false;
             }
             let at = centre_of(half, cell);
-            can_sail(world.water_class(at.x, at.y))
+            can_sail(world.water_class(at.x, at.y)) && allowed(at)
         })
     };
     search(&mut result, &mut is_open, &|_| meter_cost, &|_, _| false);

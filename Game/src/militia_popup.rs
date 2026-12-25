@@ -7,7 +7,6 @@ use nworld_map::world::World;
 use nworld_view::style::{self, Style, Weight};
 
 use crate::city_popup::members_at;
-use crate::army;
 use crate::day::DaySave;
 use crate::format::{money, thousands};
 use crate::ids::{ArmyId, CountryId, MilitiaId};
@@ -50,12 +49,14 @@ pub enum Change {
     Garrison(MilitiaId, bool),
     /// The militia is disbanded.
     Disband(MilitiaId),
-    /// The militia `other` joins the militia `unit` in an army; the map regions they stand in are given.
-    JoinArmy { unit: MilitiaId, other: MilitiaId, regions: (Option<u16>, Option<u16>) },
+    /// The militia starts an army of its own, which others join by being moved onto it.
+    StartArmy(MilitiaId),
     /// The militia leaves its army, to stand at this place.
     LeaveArmy { unit: MilitiaId, at: Vec2 },
     /// The army the militia is in is broken up, with these units standing at these places.
     BreakUpArmy { unit: MilitiaId, spots: Vec<(MilitiaId, Vec2)> },
+    /// The person leaves the army they travel with, to stand at this place.
+    LeaveArmyPerson { person: crate::ids::PersonId, at: Vec2 },
 }
 
 impl Change {
@@ -69,19 +70,20 @@ impl Change {
             Self::EndMoves(id) => day.end_militia_moves(*id),
             Self::Garrison(id, garrison) => day.set_militia_garrison(*id, *garrison),
             Self::Disband(id) => day.disband_militia(*id),
-            Self::JoinArmy { unit, other, regions } => day.join_army(*unit, *other, *regions),
+            Self::StartArmy(id) => day.start_army(*id),
             Self::LeaveArmy { unit, at } => day.leave_army(*unit, *at),
             Self::BreakUpArmy { unit, spots } => day.break_up_army(*unit, spots),
+            Self::LeaveArmyPerson { person, at } => day.leave_army_person(*person, *at),
         }
     }
 
     /// The militia it is about, which can't be changed while they are walking.
     pub fn militia(&self) -> Vec<MilitiaId> {
         match self {
-            Self::Country(id, _) | Self::Split { id, .. } | Self::Siege(id, _) | Self::EndMoves(id) | Self::Garrison(id, _) | Self::Disband(id) => vec![*id],
+            Self::Country(id, _) | Self::Split { id, .. } | Self::Siege(id, _) | Self::EndMoves(id) | Self::Garrison(id, _) | Self::Disband(id) | Self::StartArmy(id) => vec![*id],
             Self::Merge { keep, absorb, .. } => vec![*keep, *absorb],
-            Self::JoinArmy { unit, other, .. } => vec![*unit, *other],
             Self::LeaveArmy { unit, .. } | Self::BreakUpArmy { unit, .. } => vec![*unit],
+            Self::LeaveArmyPerson { .. } => Vec::new(),
         }
     }
 }
@@ -93,8 +95,8 @@ pub enum ArmyEntry {
     Open,
     /// Another unit in the army, to look at.
     Member(MilitiaId),
-    /// A unit that could join.
-    Join(MilitiaId),
+    /// This unit starts an army.
+    Start,
     /// This unit leaves the army.
     Leave,
     /// The army is broken up.
@@ -108,23 +110,27 @@ impl ArmyEntry {
         match *self {
             Self::Open => ("Open the army".to_owned(), style::ACCENT_HOVER),
             Self::Member(id) => (format!("With {}", unit(id)), style::TEXT),
-            Self::Join(id) => (format!("+ Add {}", unit(id)), style::ACCENT_HOVER),
+            Self::Start => ("Start an army with this unit".to_owned(), style::ACCENT_HOVER),
             Self::Leave => ("Take this unit out of the army".to_owned(), style::TEXT_MUTED),
             Self::BreakUp => ("Break up the army".to_owned(), style::ERROR),
         }
     }
 }
 
-/// What the list under "Army" has for `unit`: for one in an army, the army itself, and then the others in it, those that could join, which stand in the same map region
-/// (`region` says which that is), each army among them once, and for one in an army, the ways out of it.
-pub fn army_entries(day: &DaySave, unit: &Militia, region: &dyn Fn(&Militia) -> Option<u16>) -> Vec<ArmyEntry> {
-    let army = day.army_of(unit.id);
-    let mut entries: Vec<ArmyEntry> = if army.len() > 1 { vec![ArmyEntry::Open] } else { Vec::new() };
-    entries.extend(army.iter().filter(|m| m.id != unit.id).map(|m| ArmyEntry::Member(m.id)));
-    entries.extend(day.militias.iter().filter(|m| !army::is_follower(&day.militias, m) && day.join_problem(unit.id, m.id, (region(unit), region(m))).is_none()).map(|m| ArmyEntry::Join(m.id)));
-    if army.len() > 1 {
-        entries.extend([ArmyEntry::Leave, ArmyEntry::BreakUp]);
+/// What the list under "Army" has for `unit`: for one in no army, starting one (the only way an army starts, with others moved
+/// onto it after); for one in an army, the army itself, the others in it, and the ways out of it (leaving it, if there are others,
+/// and breaking it up).
+pub fn army_entries(day: &DaySave, unit: &Militia) -> Vec<ArmyEntry> {
+    if unit.army.is_none() {
+        return if day.start_army_problem(unit.id).is_none() { vec![ArmyEntry::Start] } else { Vec::new() };
     }
+    let army = day.army_of(unit.id);
+    let mut entries = vec![ArmyEntry::Open];
+    entries.extend(army.iter().filter(|m| m.id != unit.id).map(|m| ArmyEntry::Member(m.id)));
+    if army.len() > 1 {
+        entries.push(ArmyEntry::Leave);
+    }
+    entries.push(ArmyEntry::BreakUp);
     entries
 }
 
@@ -372,7 +378,7 @@ impl MilitiaPopup {
 
         // Its army: a row that opens the list of what can be done about it, which is to look at another unit in it, to have
         // another join it, to take this one out and to break it up.
-        let entries = army_entries(day, unit, &|m| region_of(world, m));
+        let entries = army_entries(day, unit);
         let over_army = army_row.contains(mouse) && !self.choosing && !self.combining && !entries.is_empty();
         if over_army || self.marshalling {
             style::rounded_rect(Rect::new(army_row.x - 8.0, army_row.y + 1.0, army_row.w + 16.0, army_row.h - 2.0), 8.0, style::HOVER);
@@ -380,12 +386,12 @@ impl MilitiaPopup {
         let middle = army_row.center().y;
         style.text_mid("Army", inner_x, middle, 13, Weight::Regular, style::TEXT_MUTED);
         let army = day.army_of(unit.id);
-        let said = if army.len() > 1 {
-            format!("{} units, {} points to march", army.len(), day.marching_points(unit.id))
+        let said = if unit.army.is_some() {
+            format!("{} {}, {} points to march", army.len(), if army.len() == 1 { "unit" } else { "units" }, day.marching_points(unit.id))
         } else if entries.is_empty() {
-            "None here to march with".to_owned()
+            "Can't start one here".to_owned()
         } else {
-            format!("{} here to march with", entries.len())
+            "Not in an army".to_owned()
         };
         let said_color = if entries.is_empty() { style::TEXT_MUTED } else { style::TEXT };
         let said_right = if entries.is_empty() { army_row.right() } else { army_row.right() - 18.0 };
@@ -606,11 +612,7 @@ impl MilitiaPopup {
                 if clicked && rect.contains(mouse) {
                     match *entry {
                         ArmyEntry::Member(id) => open = Some(id),
-                        ArmyEntry::Join(other) => {
-                            if let Some(found) = day.militia(other) {
-                                change = Some(Change::JoinArmy { unit: unit.id, other, regions: (region_of(world, unit), region_of(world, found)) });
-                            }
-                        }
+                        ArmyEntry::Start => change = Some(Change::StartArmy(unit.id)),
                         ArmyEntry::Leave => match spot_apart(world, day, vec2(unit.x, unit.z), &[]) {
                             Some(at) => change = Some(Change::LeaveArmy { unit: unit.id, at }),
                             None => self.error = Some(format!("There is no room near {} for it to stand apart.", unit.title())),
@@ -698,36 +700,36 @@ mod tests {
     }
 
     #[test]
-    fn the_army_list_has_those_in_it_those_that_could_join_and_the_ways_out() {
+    fn a_unit_can_start_an_army_and_the_list_has_those_in_it_and_the_ways_out() {
         use crate::calendar::Date;
         let mut day = DaySave::new(Date::FIRST, "Assets/map.nworld");
         day.found_country("Aldoria").unwrap();
         day.add_money(day.countries[0].id, 100_000).unwrap();
-        for (n, size) in [100, 50, 30].into_iter().enumerate() {
+        for (n, size) in [100, 50].into_iter().enumerate() {
             day.found_city(&format!("City {n}"), n as f32 * 900.0, 0.0, None).unwrap();
             day.cities[n].population = 100_000;
             day.raise_militia(day.cities[n].id, size, vec2(n as f32 * 40.0, 300.0)).unwrap();
         }
         let ids: Vec<MilitiaId> = day.militias.iter().map(|m| m.id).collect();
-        let [a, b, c] = ids[..] else { panic!() };
-        let here = |_: &Militia| Some(1);
-        let entries = |day: &DaySave, id| army_entries(day, day.militia(id).unwrap(), &here);
-        assert_eq!(entries(&day, a), [ArmyEntry::Join(b), ArmyEntry::Join(c)]);
+        let [a, b] = ids[..] else { panic!() };
+        let entries = |day: &DaySave, id| army_entries(day, day.militia(id).unwrap());
+        // A unit in no army can only start one: the others are not listed for adding, they are moved onto it.
+        assert_eq!(entries(&day, a), [ArmyEntry::Start]);
+        let start = Change::StartArmy(a);
+        assert_eq!(start.militia(), [a]);
+        start.apply(&mut day).unwrap();
+        assert!(day.in_army(a) && day.army_units(day.army_id_of(a).unwrap()).len() == 1, "an army of one");
+        assert!(start.apply(&mut day).is_err(), "it is in an army already");
+        assert_eq!(entries(&day, a), [ArmyEntry::Open, ArmyEntry::BreakUp], "alone, there is no leaving");
+        assert_eq!(entries(&day, b), [ArmyEntry::Start]);
 
-        let join = Change::JoinArmy { unit: a, other: b, regions: (Some(1), Some(1)) };
-        assert_eq!(join.militia(), [a, b]);
-        join.apply(&mut day).unwrap();
-        assert_eq!(entries(&day, a), [ArmyEntry::Open, ArmyEntry::Member(b), ArmyEntry::Join(c), ArmyEntry::Leave, ArmyEntry::BreakUp]);
-        // An army is offered to join once, and not each of its units.
-        assert_eq!(entries(&day, c), [ArmyEntry::Join(a)]);
-
+        day.join_army(a, b, (Some(1), Some(1))).unwrap();
+        assert_eq!(entries(&day, a), [ArmyEntry::Open, ArmyEntry::Member(b), ArmyEntry::Leave, ArmyEntry::BreakUp]);
         Change::LeaveArmy { unit: b, at: vec2(500.0, 500.0) }.apply(&mut day).unwrap();
-        assert!(!day.in_army(a));
-        join.apply(&mut day).unwrap();
+        assert!(day.in_army(a) && !day.in_army(b), "the one left is still an army");
         Change::BreakUpArmy { unit: a, spots: Vec::new() }.apply(&mut day).unwrap();
-        assert!(!day.in_army(a) && !day.in_army(b));
-        // None in another region.
-        assert!(army_entries(&day, day.militia(a).unwrap(), &|m| Some(u16::from(m.id == a))).is_empty());
+        assert!(!day.in_army(a));
+        assert_eq!(day.newsreel.iter().filter(|n| n.headline(&day).ends_with("starts an army")).count(), 1);
     }
 
     #[test]

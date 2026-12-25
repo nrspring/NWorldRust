@@ -47,9 +47,9 @@ pub fn look(militia: &Militia) -> Look {
     }
 }
 
-/// What stands on the map for `militia`, one of `militias`: an army's piece if it marches with others, and else its own.
-pub fn look_on_map(militias: &[Militia], militia: &Militia) -> Look {
-    if army::members_in(militias, militia).len() > 1 { Look::Army } else { look(militia) }
+/// What stands on the map for `militia`: an army's piece if it is in one, even alone, and else its own.
+pub fn look_on_map(militia: &Militia) -> Look {
+    if militia.army.is_some() { Look::Army } else { look(militia) }
 }
 
 /// The token of `militia`, which looks like `look`, standing at `at` for a camera at `eye`, stepping to the time `marching` if it is walking.
@@ -71,7 +71,7 @@ pub fn draw(world: &World, day: &DaySave, walks: &Walks, time: f32, eye: Vec3) {
         let country = day.country(militia.country).map_or(NO_COUNTRY, |c| c.color.color());
         let marching = walks.is_walking(militia.id).then_some(time);
         let turn = Mat3::from_rotation_y(walks.facing(militia.id));
-        Some(token(world, look_on_map(&day.militias, militia), at, marching, eye).model(turn, country, Moment { time, busy: true }))
+        Some(token(world, look_on_map(militia), at, marching, eye).model(turn, country, Moment { time, busy: true }))
     });
     pieces::draw_models(eye, Vec4::ZERO, models);
 }
@@ -79,17 +79,24 @@ pub fn draw(world: &World, day: &DaySave, walks: &Walks, time: f32, eye: Vec3) {
 /// The militia the ray (where it starts and which way it points, as `mouse_ray` gives it) goes through first, if it goes
 /// through any.
 pub fn under_ray(ray: (Vec3, Vec3), world: &World, militias: &[Militia], walks: &Walks) -> Option<MilitiaId> {
-    militias
+    all_under_ray(ray, world, militias, walks).first().copied()
+}
+
+/// Every militia the ray goes through, the one it reaches first first. Units that stand close are drawn over each other, so one
+/// behind another can only be found this way.
+pub fn all_under_ray(ray: (Vec3, Vec3), world: &World, militias: &[Militia], walks: &Walks) -> Vec<MilitiaId> {
+    let mut hits: Vec<(f32, MilitiaId)> = militias
         .iter()
         .filter(|m| !m.is_inside() && !army::is_follower(militias, m))
-        .filter_map(|militia| Some((token(world, look_on_map(militias, militia), walks.position(militia), None, ray.0).hit(ray)?, militia.id)))
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, id)| id)
+        .filter_map(|militia| Some((token(world, look_on_map(militia), walks.position(militia), None, ray.0).hit(ray)?, militia.id)))
+        .collect();
+    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    hits.into_iter().map(|(_, id)| id).collect()
 }
 
 /// Draws the tooltip for `militia`, round it.
 pub fn tooltip(style: &Style, world: &World, camera: &Camera3D, walks: &Walks, day: &DaySave, militia: &Militia) {
-    let anchor = Anchor::of(&token(world, look_on_map(&day.militias, militia), walks.position(militia), None, camera.position));
+    let anchor = Anchor::of(&token(world, look_on_map(militia), walks.position(militia), None, camera.position));
     let units = day.army_of(militia.id);
     if units.len() > 1 {
         return army_tooltip(style, world, camera, day, militia, &units, anchor);

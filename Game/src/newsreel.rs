@@ -137,12 +137,18 @@ pub enum Event {
     PersonBorn { name: String, parent: String, country: Option<CountryId> },
     /// The subject is a newborn, the child of the person called `parent`, who was named `name`.
     ChildNamed { name: String, parent: String },
+    /// The subject is a militia, called `name`, which started an army.
+    ArmyStarted { name: String },
     /// The subject is a militia, called `with`, which the units called `name` joined, making an army of `units` units.
     ArmyJoined { name: String, with: String, units: u32 },
     /// The subject is a militia in an army that was called `from`, and is now called `to`.
     ArmyRenamed { from: String, to: String },
     /// The subject is a militia, called `name`, which left its army.
     ArmyLeft { name: String },
+    /// The subject is a person, called `name`, who joined the army that is called `army`, and travels with it.
+    PersonJoinedArmy { name: String, army: String },
+    /// The subject is a person, called `name`, who left the army that was called `army`.
+    PersonLeftArmy { name: String, army: String },
     /// The subject is a militia, called `name`, whose army of `units` units was broken up.
     ArmyBrokenUp { name: String, units: String },
     /// The subject is a militia in an army of `units` units, which marched to the region numbered `region`, if there is one,
@@ -336,6 +342,8 @@ pub enum Event {
     /// The subject is a militia called `name` of `members` people, which was disbanded. The members are gone: they don't
     /// go back to a city.
     MilitiaDisbanded { name: String, members: u32 },
+    /// A battle was fought in the region numbered `region`: how it ended, and how many members each country there lost.
+    BattleFought { region: u16, result: crate::combat::BattleResult, losses: Vec<(CountryId, u32)> },
     /// The subject is a shipyard of `kind`, which the country `country` built, in the region numbered `region` if the map has
     /// regions, for `cost`.
     ShipyardBuilt {
@@ -839,8 +847,11 @@ impl News {
                 }
             }
             Event::ArmyJoined { ref name, ref with, units } => format!("{name} joins {with} in an army of {units} units"),
+            Event::ArmyStarted { ref name } => format!("{name} starts an army"),
             Event::ArmyRenamed { ref from, ref to } => format!("{from} is renamed {to}"),
             Event::ArmyLeft { ref name } => format!("{name} leaves its army"),
+            Event::PersonJoinedArmy { ref name, ref army } => format!("{name} joins {army}"),
+            Event::PersonLeftArmy { ref name, ref army } => format!("{name} leaves {army}"),
             Event::ArmyBrokenUp { ref name, ref units } => format!("The army of {units} units that {name} marched in is broken up"),
             Event::ArmyMoved { units, points, region } => {
                 let to = region.map_or_else(String::new, |r| format!(" to {}", day.region_label(r)));
@@ -860,6 +871,17 @@ impl News {
                 format!("{name} splits off {} members as {new_name}, leaving {}", thousands(members), thousands(remaining))
             }
             Event::MilitiaDisbanded { ref name, members } => format!("{name} is disbanded, and its {} disappear{}", if members == 1 { "1 member".to_owned() } else { format!("{} members", thousands(members)) }, if members == 1 { "s" } else { "" }),
+            Event::BattleFought { region, result, ref losses } => {
+                let place = day.region_label(region);
+                let what = match result {
+                    crate::combat::BattleResult::Won { winner, withdrew: false } => format!("{} wins the battle in {place}", day.country_name(winner)),
+                    crate::combat::BattleResult::Won { winner, withdrew: true } => format!("{} wins the battle in {place} as the others withdraw", day.country_name(winner)),
+                    crate::combat::BattleResult::Held { defender } => format!("{} holds {place} after {} rounds of battle", day.country_name(defender), crate::combat::MOST_ROUNDS),
+                    crate::combat::BattleResult::Draw => format!("The battle in {place} ends with no victor"),
+                };
+                let lost: Vec<String> = losses.iter().map(|(country, members)| format!("{} loses {}", day.country_name(*country), thousands(*members))).collect();
+                if lost.is_empty() { what } else { format!("{what}: {}", lost.join(", ")) }
+            }
             Event::ShipyardBuilt { kind, country, region, ref cost } => {
                 let place = region.map_or_else(String::new, |region| format!(" in {}", day.region_label(region)));
                 format!("{} builds {}{place}{}", day.country_name(country), kind.a_noun(), for_cost(cost))

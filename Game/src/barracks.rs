@@ -262,7 +262,15 @@ pub struct Barracks {
     pub ready_on: Option<Date>,
 }
 
+/// How far from a training building a militia can stand to be moved onto it, and so be asked about training, in meters.
+pub const TRAIN_REACH: f32 = 60.0;
+
 impl Barracks {
+    /// Whether a unit standing at (`x`, `z`) is next to it: within [`TRAIN_REACH`].
+    pub fn is_next_to(&self, x: f32, z: f32) -> bool {
+        (self.x - x).hypot(self.z - z) <= TRAIN_REACH
+    }
+
     /// How many days it still has to rest on `today`: 0 if it can train now.
     pub fn rest_left(&self, today: Date) -> u32 {
         self.ready_on.map_or(0, |ready| today.days_until(ready))
@@ -386,7 +394,7 @@ impl DaySave {
 
     /// Trains all the members of the militia with this id, which stands in the map region numbered `region`, at the barracks with
     /// this id, for the country being played, which pays 20 coins and 1 iron (or 2 wood, at an archery range) for each of them.
-    /// The militia is soldiers (or archers) from then on, and the barracks rests for a day for every hundred members. This is
+    /// The militia is soldiers (or archers) from then on and has no movement points left today, and the barracks rests for a day for every hundred members. This is
     /// reported in the newsreel. An error says why it can't be done, and nothing changes.
     pub fn train_militia(&mut self, barracks: BarracksId, militia: MilitiaId, region: Option<u16>) -> Result<(), String> {
         if let Some(problem) = self.train_problem(barracks, militia, region) {
@@ -398,6 +406,8 @@ impl DaySave {
         self.add_resource(country, kind.training_resource(), -(kind.training_materials(members) as i64))?;
         if let Some(unit) = self.militias.iter_mut().find(|m| m.id == militia) {
             unit.set_class(kind.class());
+            // Training takes the rest of the day.
+            unit.points = 0;
         }
         let ready = self.date.plus_days(rest_days(members));
         if let Some(found) = self.barracks.iter_mut().find(|b| b.id == barracks) {
@@ -539,6 +549,7 @@ mod tests {
         day.train_militia(barracks, unit, HERE).unwrap();
 
         assert!(day.militia(unit).unwrap().trained);
+        assert_eq!(day.militia(unit).unwrap().points, 0, "training takes the rest of the day's movement");
         assert_eq!(day.militia(unit).unwrap().members, 150, "every member is trained, none are lost");
         assert_eq!(day.country(aldoria).unwrap().money, coins - 3_000);
         assert_eq!(day.country(aldoria).unwrap().stock.iron, iron - 150);
@@ -547,6 +558,14 @@ mod tests {
         let name = day.militia(unit).unwrap().name.clone();
         assert_eq!(day.newsreel.last(), Some(&News::about(unit, Event::MilitiaTrained { name: name.clone(), kind: BarracksKind::Barracks, country: aldoria, members: 150, region: HERE, cost: BarracksKind::Barracks.training_cost(150) })));
         assert_eq!(day.newsreel.last().unwrap().headline(&day), format!("Aldoria trains {name}, 150 members, as soldiers in region 5 for 3,000 coins and 150 iron"));
+    }
+
+    #[test]
+    fn a_militia_is_next_to_a_training_building_within_60_meters() {
+        let (day, _, _) = day_with_a_militia(100);
+        let yard = day.barracks[0];
+        assert!(yard.is_next_to(yard.x + 59.0, yard.z) && yard.is_next_to(yard.x, yard.z - 60.0));
+        assert!(!yard.is_next_to(yard.x + 61.0, yard.z) && !yard.is_next_to(yard.x + 50.0, yard.z + 50.0));
     }
 
     #[test]

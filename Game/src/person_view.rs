@@ -45,8 +45,8 @@ pub fn position(walks: &Walks, person: &Person) -> Option<Vec2> {
 /// gatherer, a shipyard, a barracks or a fort would hide them is drawn just clear of it, on the camera's side. That is only how they are shown:
 /// where they stand in the game is not changed. One who is walking is shown on their way.
 pub fn shown_at(world: &World, day: &DaySave, walks: &Walks, person: &Person, eye: Vec3) -> Option<Vec2> {
-    // One in a fort or aboard a ship is not seen for themselves.
-    let at = position(walks, person).filter(|_| !person.is_inside())?;
+    // One in a fort or aboard a ship is not seen for themselves, and nor is one who travels with an army, which is.
+    let at = position(walks, person).filter(|_| !person.is_inside() && day.person_army(person.id).is_none())?;
     if walks.is_walking(person.id) {
         return Some(at);
     }
@@ -143,7 +143,7 @@ mod tests {
     use crate::test_support;
 
     fn person_at(at: Option<(f32, f32)>) -> Person {
-        Person { id: PersonId::new(), name: "Mara Voss".to_owned(), title: "President".to_owned(), title_type: TitleTypeId::new(), country: Some(CountryId::new()), at, points: 200, age_days: 0, no_more_children: false, parent: None, unnamed_child_of: None, in_fort: None, aboard: None }
+        Person { id: PersonId::new(), name: "Mara Voss".to_owned(), title: "President".to_owned(), title_type: TitleTypeId::new(), country: Some(CountryId::new()), at, points: 200, age_days: 0, no_more_children: false, parent: None, unnamed_child_of: None, in_fort: None, aboard: None, army: None }
     }
 
     #[test]

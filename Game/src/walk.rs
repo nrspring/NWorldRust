@@ -98,15 +98,23 @@ impl Walks {
         }
     }
 
-    /// Lets `seconds` pass. The walks that are over are done with.
-    pub fn update(&mut self, seconds: f32) {
+    /// Lets `seconds` pass. The walks that are over are done with, and the ids of those that finished now, that have got where they
+    /// were going, are given.
+    pub fn update(&mut self, seconds: f32) -> Vec<Guid> {
         for walk in &mut self.walks {
             walk.elapsed += seconds;
             if let Some(heading) = walk.heading() {
                 self.facings.insert(walk.id, yaw_of(heading));
             }
         }
+        let arrived = self.walks.iter().filter(|walk| walk.elapsed >= walk.duration).map(|walk| walk.id).collect();
         self.walks.retain(|walk| walk.elapsed < walk.duration);
+        arrived
+    }
+
+    /// Whether anything at all is walking.
+    pub fn any(&self) -> bool {
+        !self.walks.is_empty()
     }
 
     /// Whether the militia with this id is walking.
@@ -125,6 +133,11 @@ impl Walks {
     pub fn position_of(&self, id: impl Into<Guid>, resting: Vec2) -> Vec2 {
         let id = id.into();
         self.walks.iter().find(|walk| walk.id == id).map_or(resting, Walk::at)
+    }
+
+    /// Has the unit with this id face the turn `yaw` (see [`Walks::facing`]) while it stands.
+    pub fn face(&mut self, id: impl Into<Guid>, yaw: f32) {
+        self.facings.insert(id.into(), yaw);
     }
 
     /// Which way the unit with this id faces, as a turn about the upright from the east (as [`crate::model::Model::new`] takes
@@ -182,8 +195,9 @@ mod tests {
             last = x;
         }
         // 100 m at 70 m/s is about 1.4 s; a little over that, it has got there.
-        walks.update(1.0);
+        assert_eq!(walks.update(1.0), vec![Guid::from(unit.id)], "it is said to have arrived, once");
         assert!(!walks.is_walking(unit.id));
+        assert!(walks.update(1.0).is_empty());
         assert_eq!(walks.position(&unit), vec2(100.0, 0.0), "and is shown where it is");
     }
 

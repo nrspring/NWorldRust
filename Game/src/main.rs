@@ -6,8 +6,12 @@ mod advance_popup;
 mod alerts;
 mod army;
 mod army_popup;
+mod arrival;
+mod formation;
 mod name_box;
 mod idle_units;
+mod turns;
+mod combat;
 mod upkeep;
 mod upkeep_popup;
 mod autosave;
@@ -15,6 +19,8 @@ mod battle;
 mod bridge;
 mod bridge_tool;
 mod claim_prompt;
+mod train_prompt;
+mod join_prompt;
 mod destroy_tool;
 mod connection;
 mod costs;
@@ -131,6 +137,8 @@ use treasury::Treasury;
 use options::{Options, OptionsUi};
 use bridge_tool::BridgeTool;
 use claim_prompt::ClaimPrompt;
+use train_prompt::TrainPrompt;
+use join_prompt::JoinPrompt;
 use region_bar::RegionBar;
 use destroy_tool::DestroyTool;
 use gatherer::GathererKind;
@@ -317,8 +325,10 @@ async fn main() {
     // The popup for what the game is asking for, while it is.
     let mut asking: Option<(Asking, Popup)> = None;
     let mut cities = CityRenderer::new();
-    // The battle map of a contested region, while it is up, and the panel that lists the regions there are to open.
+    // The battle map of a contested region, while it is up, those that were left and may be taken up again, and the panel that
+    // lists the regions there are to open.
     let mut battle_map: Option<BattleMap> = None;
+    let mut battles_left: Vec<BattleMap> = Vec::new();
     let mut battle_panel = BattlePanel::default();
     let mut clicks = ClickTracker::default();
     // The popup for the name of the city being founded, and where it is going.
@@ -340,6 +350,10 @@ async fn main() {
     let mut treasury = Treasury::default();
     // The question of whether to claim a region that something was just placed in.
     let mut claim_prompt = ClaimPrompt::default();
+    let mut train_prompt = TrainPrompt::default();
+    let mut join_prompt = JoinPrompt::default();
+    // Questions to ask because a unit has come up next to an army or a training building, one at a time as the screen is free.
+    let mut arrival_asks: Vec<arrival::Ask> = Vec::new();
     let mut options = Options::default();
     let mut options_ui = OptionsUi::default();
     let mut overlays_ui = OverlaysUi::default();
@@ -414,11 +428,29 @@ async fn main() {
         if let Some(battle) = battle_map.as_mut() {
             let dt = get_frame_time();
             time += dt;
-            if !battle.frame(&style, &world, &region_map, &mut view, dt, time) {
-                if let Some(battle) = battle_map.take() {
-                    battle.close(&world, &mut view);
+            match battle.frame(&style, &world, &region_map, &mut view, dt, time) {
+                battle::Step::Stay => {}
+                battle::Step::Back => {
+                    if let Some(battle) = battle_map.take() {
+                        battle.close(&world, &mut view);
+                        battles_left.push(battle);
+                    }
+                    camera.skip_frame();
                 }
-                camera.skip_frame();
+                battle::Step::Apply { take } => {
+                    // Only keep what the battle did if it is saved too. A battle that is over is done with.
+                    let mut updated = day.clone();
+                    match battle.apply(&mut updated, take).and_then(|()| autosave.save_now(&saves, &updated)) {
+                        Ok(()) => {
+                            day = updated;
+                            if let Some(battle) = battle_map.take() {
+                                battle.close(&world, &mut view);
+                            }
+                            camera.skip_frame();
+                        }
+                        Err(message) => battle.fail(message),
+                    }
+                }
             }
             // A change made just before it was opened is still saved in its turn.
             autosave.update(&saves, &day, get_time());
@@ -431,6 +463,10 @@ async fn main() {
                 renaming = None;
             } else if claim_prompt.is_open() {
                 claim_prompt.escape();
+            } else if train_prompt.is_open() {
+                train_prompt.escape();
+            } else if join_prompt.is_open() {
+                join_prompt.escape();
             } else if treasury.is_open() {
                 treasury.escape();
             } else if advance_popup.is_open() {
@@ -510,6 +546,11 @@ async fn main() {
         }
         let dt = get_frame_time();
         time += dt;
+        // A battle that was left is called off once what is in its region has changed some other way.
+        battles_left.retain(|battle| battle.is_current(&world, &day));
+        // The regions where a battle is under way, whose units are held there until it is over.
+        let under_way: Vec<u16> = battles_left.iter().map(|b| b.region().raw()).collect();
+        let held = |day: &day::DaySave, regions: [Option<u16>; 2]| regions.into_iter().flatten().find(|r| under_way.contains(r)).map(|r| format!("A battle is under way in {}: finish it on the battle map first.", day.region_label(r)));
         // A gatherer that has been cut off from a city, or has got a route to one, since last looked at is news. This is
         // not saved at once: the autosave finds the change. The routes are only worked out when something they depend on
         // has changed.
@@ -529,7 +570,7 @@ async fn main() {
         }
 
         // While a popup is up, typing is for it and not for the camera.
-        let modal = asking.is_some() || naming_city.is_some() || naming_region.is_some() || noting.is_some() || introducing.is_some() || editing_person.is_some() || claim_prompt.is_open() || treasury.is_open() || country_menu.is_open() || city_popup.is_open() || gatherer_popup.is_open() || shipyard_popup.is_open() || barracks_popup.is_open() || fort_popup.is_open() || person_popup.is_open() || militia_popup.is_open() || army_popup.is_open() || ship_popup.is_open() || upkeep_popup.is_open() || advance_popup.is_open();
+        let modal = asking.is_some() || naming_city.is_some() || naming_region.is_some() || noting.is_some() || introducing.is_some() || editing_person.is_some() || claim_prompt.is_open() || train_prompt.is_open() || join_prompt.is_open() || treasury.is_open() || country_menu.is_open() || city_popup.is_open() || gatherer_popup.is_open() || shipyard_popup.is_open() || barracks_popup.is_open() || fort_popup.is_open() || person_popup.is_open() || militia_popup.is_open() || army_popup.is_open() || ship_popup.is_open() || upkeep_popup.is_open() || advance_popup.is_open();
         if modal {
             toolbar.close();
         }
@@ -650,7 +691,17 @@ async fn main() {
         shipyard_view::draw(&world, &day, eye.position, time);
         barracks_view::draw(&world, &day, eye.position, time);
         fort_view::draw(&world, &day, eye.position, time);
-        walks.update(dt);
+        // A unit of the player's that has got where it was going next to an army or a training building is asked about it.
+        for id in walks.update(dt) {
+            let walking = |id: ids::Guid| walks.is_walking(id);
+            let region_of = |x, z| world.region_at(x, z).map(|r| r.raw());
+            let asks = arrival::asks(&day, &walking, &region_of, ids::MilitiaId::from(id)).into_iter().chain(arrival::person_asks(&day, &walking, &region_of, ids::PersonId::from(id)));
+            for ask in asks {
+                if !arrival_asks.contains(&ask) {
+                    arrival_asks.push(ask);
+                }
+            }
+        }
         militia_view::draw(&world, &day, &walks, time, eye.position);
         // Where the militia that was clicked can go, tinted over everything else on the map, once it has got where it is going.
         // (One that has gone into a fort or aboard a ship is not selected any more.)
@@ -663,7 +714,8 @@ async fn main() {
         }
         person_view::draw(&world, &day, &walks, time, eye.position);
         // (Nor is one who has gone into a fort or aboard a ship.)
-        if selected_person.is_some_and(|id| day.person(id).is_none_or(|p| p.is_inside())) {
+        // (Or one who travels with an army, who goes where it does.)
+        if selected_person.is_some_and(|id| day.person(id).is_none_or(|p| p.is_inside()) || day.person_army(id).is_some()) {
             selected_person = None;
         }
         // The overlay is for the militia, the ship or the person that is selected, whichever it is, once it has got where it is going.
@@ -738,6 +790,16 @@ async fn main() {
         // A click on the map puts away a menu of tools that was left open.
         if clicked {
             toolbar.close();
+        }
+        // The next question about a unit that has come up to something, once nothing else is asking and the click isn't one that
+        // would be taken for the answer.
+        arrival_asks.retain(|ask| !ask.is_stale(&day));
+        if !modal && !clicked && !arrival_asks.is_empty() {
+            match arrival_asks.remove(0) {
+                arrival::Ask::Join { target, joining } => join_prompt.ask(target, joining),
+                arrival::Ask::JoinPerson { target, person } => join_prompt.ask(target, person),
+                arrival::Ask::Train { yard, unit } => train_prompt.ask(yard, unit),
+            }
         }
         // With the path tool or the road tool on, clicks are for choosing the ends of a segment of it.
         if !modal && (path_tool.is_active() || road_tool.is_active()) {
@@ -889,7 +951,24 @@ async fn main() {
             } else if let Some(id) = barracks_hover {
                 options_ui.close();
                 overlays_ui.close();
-                barracks_popup.open(id);
+                // A militia of the country being played that is picked, and not trained yet, is moved onto a training building of its
+                // country by a click on it: if it is next to it, whether to train it there is asked, and it does not move either way.
+                let moving_on = selected_militia.and_then(|unit| day.militia(unit)).zip(day.find_barracks(id)).filter(|(unit, yard)| {
+                    !unit.trained && !unit.is_inside() && unit.country == yard.country && day.player_country().is_some_and(|c| c.id == unit.country)
+                });
+                match moving_on {
+                    Some((unit, _)) if walks.is_walking(unit.id) => {
+                        move_error = Some(format!("{} is still marching.", unit.title()));
+                    }
+                    Some((unit, yard)) if !yard.is_next_to(unit.x, unit.z) => {
+                        move_error = Some(format!("Move {} next to the {} (within {:.0} m) to train it there.", unit.title(), yard.kind.noun(), barracks::TRAIN_REACH));
+                    }
+                    Some((unit, _)) => {
+                        move_error = None;
+                        train_prompt.ask(id, unit.id);
+                    }
+                    None => barracks_popup.open(id),
+                }
             } else if let Some(id) = fort_hover {
                 options_ui.close();
                 overlays_ui.close();
@@ -904,8 +983,40 @@ async fn main() {
                 overlays_ui.close();
                 move_error = None;
                 selected_ship = None;
-                selected_person = None;
-                if selected_militia == Some(id) {
+                let picked_person = selected_person.take();
+                // A militia of the country being played that is picked is moved onto an army of its country that it stands next to by a
+                // click on that one: whether it should join is asked, and the one picked stands where the army does if so. (An army is
+                // started from a unit's popup, and the rest of its units move in.)
+                // Units stand close enough to be drawn over each other, so whatever the click goes through counts, not only what is in front. It
+                // works either way about: the unit picked onto an army, or the army picked onto a unit that is in none.
+                let join_pair = selected_militia.and_then(|picked| {
+                    let mut hits = militia_view::all_under_ray(mouse_ray(&eye, mouse), &world, &day.militias, &walks);
+                    if !hits.contains(&id) {
+                        hits.push(id);
+                    }
+                    hits.into_iter().find_map(|hit| day.join_pair(picked, hit))
+                });
+                // A person of the country being played who is picked and stands next to an army of it is asked about travelling with it.
+                let joining_person = picked_person.filter(|&who| {
+                    day.person(who).zip(day.militia(id)).is_some_and(|(p, b)| {
+                        b.army.is_some() && p.country == Some(b.country) && day.player_country().is_some_and(|c| Some(c.id) == p.country) && !b.is_inside() && p.position().is_some_and(|at| at.distance(vec2(b.x, b.z)) <= army::JOIN_REACH)
+                    })
+                });
+                if let Some(who) = joining_person.filter(|_| join_pair.is_none()) {
+                    if walks.is_walking(who) || walks.is_walking(id) {
+                        move_error = Some(format!("{} is still marching.", if walks.is_walking(who) { day.person(who).map_or("They", |p| p.name.as_str()).to_owned() } else { day.marching_title(id) }));
+                        selected_person = Some(who);
+                    } else {
+                        join_prompt.ask(id, who);
+                        selected_person = Some(who);
+                    }
+                } else if let Some((target, joining)) = join_pair {
+                    if walks.is_walking(joining) || walks.is_walking(target) {
+                        move_error = Some(format!("{} is still marching.", day.marching_title(if walks.is_walking(joining) { joining } else { target })));
+                    } else {
+                        join_prompt.ask(target, joining);
+                    }
+                } else if selected_militia == Some(id) {
                     // An army has a popup of its own.
                     match day.army_id_of(id) {
                         Some(army) => army_popup.open(army),
@@ -982,7 +1093,9 @@ async fn main() {
                         // Only keep the move if it is saved too.
                         let mut updated = day.clone();
                         let region = world.region_at(to.x, to.y).map(|r| r.raw());
-                        match updated.move_ship(id, to, cost, region).and_then(|()| autosave.save_now(&saves, &updated)) {
+                        let from = day.ship(id).and_then(|s| world.region_at(s.x, s.z)).map(|r| r.raw());
+                        let held = held(&day, [from, region]).map_or(Ok(()), Err);
+                        match held.and_then(|()| updated.move_ship(id, to, cost, region)).and_then(|()| autosave.save_now(&saves, &updated)) {
                             Ok(()) => {
                                 day = updated;
                                 move_error = None;
@@ -1014,7 +1127,9 @@ async fn main() {
                         // Where it was, to know if it goes into another region, and whose it is.
                         let before = day.militia(id).and_then(|m| militia_popup::region_of(&world, m));
                         let country = day.militia(id).map(|m| m.country);
-                        match updated.move_militia(id, to, cost, region).and_then(|()| autosave.save_now(&saves, &updated)) {
+                        let from = day.militia(id).and_then(|m| world.region_at(m.x, m.z)).map(|r| r.raw());
+                        let held = held(&day, [from, region]).map_or(Ok(()), Err);
+                        match held.and_then(|()| updated.move_militia(id, to, cost, region)).and_then(|()| autosave.save_now(&saves, &updated)) {
                             Ok(()) => {
                                 day = updated;
                                 move_error = None;
@@ -1054,17 +1169,23 @@ async fn main() {
                     let at = if named { body.label } else { ground_at().unwrap_or(body.label) };
                     renaming = NameBox::new(&day, subject, At::Map(at));
                 }
-            } else if options.show_region_names {
-                // With the region names showing, a double click on a region, if nothing else is there, is for naming it.
+            } else if options.show_region_names || !options.show_named_places {
+                // The lowest thing a click can be for, when nothing else has it: a double click on a region. If no country has the
+                // region, it asks whether the country being played should; and with the region names showing, one that is held can
+                // be named or given to another.
                 let now = get_time();
                 let double = region_click.is_some_and(|(then, at)| now - then <= DOUBLE_CLICK_SECONDS && at.distance(mouse) <= DOUBLE_CLICK_PIXELS);
                 region_click = if double { None } else { Some((now, mouse)) };
                 if let Some(region) = ground_at().and_then(|at| world.region_at(at.x, at.y)).filter(|_| double) {
                     options_ui.close();
                     overlays_ui.close();
-                    let owner = day.region_owner(region.raw()).map_or("", |id| day.country_name(id));
-                    let countries = day.countries.iter().map(|c| (c.name.clone(), c.color.color())).collect();
-                    naming_region = Some((region.raw(), RegionBar::new(day.region_name(region.raw()).unwrap_or(""), region_name::kind_text(region), owner, countries, day.region_owner_note(region.raw()).as_deref())));
+                    if day.region_owner(region.raw()).is_none() && day.player_country().is_some() {
+                        claim_prompt.ask(&day, region.raw());
+                    } else if options.show_region_names {
+                        let owner = day.region_owner(region.raw()).map_or("", |id| day.country_name(id));
+                        let countries = day.countries.iter().map(|c| (c.name.clone(), c.color.color())).collect();
+                        naming_region = Some((region.raw(), RegionBar::new(day.region_name(region.raw()).unwrap_or(""), region_name::kind_text(region), owner, countries, day.region_owner_note(region.raw()).as_deref())));
+                    }
                 }
             } else if options.show_named_places {
                 // Anywhere else on the map, with the named places showing, a click is for adding a place there.
@@ -1196,7 +1317,7 @@ async fn main() {
             }
             // Where units of two or more countries stand face to face, under the units list, each to be opened as a battle map.
             let contests = battle::contests(&world, &day);
-            if let Some(region) = battle_panel.show(&style, &day, &contests, idle_units_ui.bottom() + 8.0, country_dropdown.has_mouse(mouse) || people_dropdown.has_mouse(mouse)) {
+            if let Some(region) = battle_panel.show(&style, &day, &contests, &battles_left.iter().map(|b| b.region()).collect::<Vec<_>>(), idle_units_ui.bottom() + 8.0, country_dropdown.has_mouse(mouse) || people_dropdown.has_mouse(mouse)) {
                 options_ui.close();
                 overlays_ui.close();
                 toolbar.close();
@@ -1208,7 +1329,7 @@ async fn main() {
                 view.set_glowing_regions(&world, &[]);
                 glowing.clear();
                 label_hovered = None;
-                battle_map = BattleMap::open(&world, &mut view, &day, region);
+                battle_map = BattleMap::open(&world, &mut view, &day, region, &mut battles_left);
             }
             // The person to start putting on the map, if the player asked to, by an alert or the drop-down of people.
             let mut start_placing = None;
@@ -1420,6 +1541,12 @@ async fn main() {
             if now_on != was_on {
                 toolbar.close();
             }
+            // Turning a tool on takes the focus off any unit, so its movement lines go away.
+            if now_on.iter().zip(&was_on).any(|(now, was)| *now && !*was) {
+                selected_militia = None;
+                selected_ship = None;
+                selected_person = None;
+            }
             if now_on.iter().filter(|on| **on).count() > 1 {
                 // The one that was already on gives way.
                 if was_on[0] && now_on[0] {
@@ -1540,8 +1667,9 @@ async fn main() {
         }
 
         if advance_popup.show(&style) {
-            // The day that ended is saved as it was, and the game goes on to the next.
-            match saves.advance(&day) {
+            // The day that ended is saved as it was, and the game goes on to the next, once no battle is left under way.
+            let unfinished = under_way.first().map(|r| format!("Finish the battle in {} first: open it from the battle panel.", day.region_label(*r)));
+            match unfinished.map_or_else(|| saves.advance(&day), Err) {
                 Ok(next) => {
                     // The alerts about the day that ended are cleared, and those about the new day begin.
                     day_failures = alerts::Alert::new_failures(&day, &next);
@@ -1586,7 +1714,37 @@ async fn main() {
             }
         }
 
-        if let Some(change) = barracks_popup.show(&style, &day, &world) {
+        if let Some((target, joining, regions)) = join_prompt.show(&style, &day, &world) {
+            // Only keep the army if it is saved too.
+            let mut updated = day.clone();
+            let joined = match joining {
+                join_prompt::Joiner::Militia(unit) => updated.join_army(target, unit, regions),
+                join_prompt::Joiner::Person(person) => updated.join_person(target, person, regions),
+            };
+            match joined.and_then(|()| autosave.save_now(&saves, &updated)) {
+                Ok(()) => {
+                    day = updated;
+                    join_prompt.joined();
+                    // The one that was picked is now where the other stands, and is shown with it as one army.
+                    selected_militia = Some(target);
+                }
+                Err(message) => join_prompt.fail(message),
+            }
+        }
+
+        if let Some((barracks, militia, region)) = train_prompt.show(&style, &day, &world) {
+            // Only keep the training if it is saved too.
+            let mut updated = day.clone();
+            match updated.train_militia(barracks, militia, region).and_then(|()| autosave.save_now(&saves, &updated)) {
+                Ok(()) => {
+                    day = updated;
+                    train_prompt.trained();
+                }
+                Err(message) => train_prompt.fail(message),
+            }
+        }
+
+        if let Some(change) = barracks_popup.show(&style, &day) {
             // Only keep the change if it is saved too.
             let mut updated = day.clone();
             match change.apply(&mut updated).and_then(|()| autosave.save_now(&saves, &updated)) {
@@ -1656,8 +1814,8 @@ async fn main() {
                         selected_militia = None;
                     }
                     day = updated;
-                    // Units that have just been put together are shown as the army they now are.
-                    if let militia_popup::Change::JoinArmy { unit, .. } = change {
+                    // A unit that has just started an army is shown as the army it now is.
+                    if let militia_popup::Change::StartArmy(unit) = change {
                         if let Some(army) = day.army_id_of(unit).filter(|_| !from_army) {
                             militia_popup.close();
                             army_popup.open(army);

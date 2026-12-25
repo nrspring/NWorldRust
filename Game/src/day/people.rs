@@ -29,7 +29,7 @@ impl DaySave {
         let type_name = title_type::clean_name(title_type)?;
         let title_type = self.title_type_id(type_name);
         let id = PersonId::new();
-        self.people.push(Person { id, name: name.clone(), title: title.clone(), title_type, country: Some(country), at: None, points: DAILY_POINTS, age_days: 0, no_more_children: false, parent: None, unnamed_child_of: None, in_fort: None, aboard: None });
+        self.people.push(Person { id, name: name.clone(), title: title.clone(), title_type, country: Some(country), at: None, points: DAILY_POINTS, age_days: 0, no_more_children: false, parent: None, unnamed_child_of: None, in_fort: None, aboard: None, army: None });
         self.newsreel.push(News::about(id, Event::PersonJoined { title, name, country: Some(country) }));
         Ok(())
     }
@@ -70,7 +70,7 @@ impl DaySave {
             let title_type = self.title_type_id(person::CHILD_TITLE.to_owned());
             let id = PersonId::new();
             let name = person::child_name(&parent.name);
-            self.people.push(Person { id, name: name.clone(), title: person::CHILD_TITLE.to_owned(), title_type, country: parent.country, at: parent.at, points: if parent.is_inside() { 0 } else { DAILY_POINTS }, age_days: 0, no_more_children: false, parent: Some(parent.id), unnamed_child_of: Some(parent.name.clone()), in_fort: parent.in_fort, aboard: parent.aboard });
+            self.people.push(Person { id, name: name.clone(), title: person::CHILD_TITLE.to_owned(), title_type, country: parent.country, at: parent.at, points: if parent.is_inside() { 0 } else { DAILY_POINTS }, age_days: 0, no_more_children: false, parent: Some(parent.id), unnamed_child_of: Some(parent.name.clone()), in_fort: parent.in_fort, aboard: parent.aboard, army: None });
             self.newsreel.push(News::about(id, Event::PersonBorn { name, parent: parent.name, country: parent.country }));
         }
     }
@@ -137,6 +137,8 @@ impl DaySave {
         }
         let from = std::mem::replace(&mut person.country, to);
         if from != to {
+            // They travel with no army of the country they have left.
+            person.army = None;
             let name = person.name.clone();
             self.newsreel.push(News::about(id, Event::PersonChangedCountry { name, from, to }));
             // They can't stay in the fort of the country they have left.
@@ -179,6 +181,10 @@ impl DaySave {
     pub fn move_person(&mut self, id: PersonId, to: Vec2, cost: u32, region: Option<u16>) -> Result<(), String> {
         if !to.x.is_finite() || !to.y.is_finite() {
             return Err("That is not a place on the map.".to_owned());
+        }
+        if let Some(army) = self.person_army(id) {
+            let person = self.person(id).map_or("They", |p| p.name.as_str());
+            return Err(format!("{person} travels with {}: move the army, or have them leave it first.", self.army_name(army)));
         }
         let person = self.people.iter_mut().find(|p| p.id == id).ok_or("There is no such person.")?;
         if person.at.is_none() {

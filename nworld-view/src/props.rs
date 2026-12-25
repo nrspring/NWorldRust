@@ -33,6 +33,8 @@ const TILE_REACH: f32 = TILE_SIZE * 0.7071 + 30.0 + 16.0;
 /// Most tiles whose props are worked out in one frame, so the first view of a big forest doesn't
 /// stall.
 const TILES_PER_FRAME: usize = 12;
+/// How far each way from a prop the ground is felt for its slope, in meters.
+const SLOPE_REACH: f32 = 2.0;
 
 // ---------------------------------------------------------------------------------- props
 
@@ -172,12 +174,13 @@ pub struct PropKind {
 }
 
 /// One prop as the GPU reads it: where it stands and how big, then how it is turned, tinted and
-/// ranked, and how tall.
+/// ranked, and how tall, and then how the ground rises under it to the east and the south.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Instance {
     at: [f32; 4],
     look: [f32; 4],
+    slope: [f32; 2],
 }
 
 #[repr(C)]
@@ -196,6 +199,7 @@ struct PropUniforms {
     surface_scale: Vec2,
     surface_offset: Vec2,
     only_on: f32,
+    flat: f32,
 }
 
 struct GpuMesh {
@@ -239,6 +243,8 @@ pub struct PropRenderer {
     grey: Option<(Texture2D, Vec2, Vec2)>,
     /// While only one region is drawn, the texture with that region in it, and where the world is in it.
     only: Option<(Texture2D, Vec2, Vec2)>,
+    /// Whether the props are pressed flat on the ground (see [`Self::set_flat`]).
+    flat: bool,
     /// A texture with no region in it, which is bound while everything is in color.
     no_regions: Texture2D,
 }
@@ -255,6 +261,12 @@ impl PropRenderer {
     /// [`set_greyscale`](Self::set_greyscale), or all of them with `None`.
     pub(crate) fn set_only(&mut self, only: Option<(Texture2D, Vec2, Vec2)>) {
         self.only = only;
+    }
+
+    /// Presses the props flat on the ground, following its slope, so that each shows as it is seen from above and hides
+    /// nothing that stands there, or stands them up again.
+    pub(crate) fn set_flat(&mut self, flat: bool) {
+        self.flat = flat;
     }
 
     pub fn new(kind: PropKind) -> Self {
@@ -274,6 +286,7 @@ impl PropRenderer {
                 VertexAttribute::with_buffer("color", VertexFormat::Float3, 0),
                 VertexAttribute::with_buffer("inst_at", VertexFormat::Float4, 1),
                 VertexAttribute::with_buffer("inst_look", VertexFormat::Float4, 1),
+                VertexAttribute::with_buffer("inst_slope", VertexFormat::Float2, 1),
             ],
             shader,
             crate::render::opaque_pipeline(),
@@ -293,7 +306,7 @@ impl PropRenderer {
         let (near, far) = (upload(&kind.shapes), upload(&kind.far_shapes));
         let indices = ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&counting));
         let no_regions = Texture2D::from_rgba8(1, 1, &[0, 0, 0, 0]);
-        Self { kind, pipeline, near, far, indices, tiles: HashMap::new(), world_id: None, in_range: Vec::new(), grey: None, only: None, no_regions }
+        Self { kind, pipeline, near, far, indices, tiles: HashMap::new(), world_id: None, in_range: Vec::new(), grey: None, only: None, flat: false, no_regions }
     }
 
     /// Draws the props of `world` around the camera at `cam`, as seen by `camera`: only those in
@@ -341,6 +354,7 @@ impl PropRenderer {
             surface_scale: self.grey.as_ref().or(self.only.as_ref()).map_or(Vec2::ZERO, |g| g.1),
             surface_offset: self.grey.as_ref().or(self.only.as_ref()).map_or(Vec2::ZERO, |g| g.2),
             only_on: if self.only.is_some() { 1.0 } else { 0.0 },
+            flat: if self.flat { 1.0 } else { 0.0 },
         };
         let regions = self.grey.as_ref().map_or(&self.no_regions, |g| &g.0).raw_miniquad_id();
         let only = self.only.as_ref().map_or(&self.no_regions, |g| &g.0).raw_miniquad_id();
@@ -430,7 +444,9 @@ impl PropRenderer {
                     continue;
                 }
                 for p in (self.kind.generate)(world, cx, cz) {
-                    lists[p.shape].push(Instance { at: [p.pos.x, p.pos.y, p.pos.z, p.scale], look: [p.yaw, p.tint, p.rank, p.aspect] });
+                    let rise = |dx: f32, dz: f32| (world.surface_height(p.pos.x + dx, p.pos.z + dz) - world.surface_height(p.pos.x - dx, p.pos.z - dz)) / (2.0 * SLOPE_REACH);
+                    let slope = [rise(SLOPE_REACH, 0.0), rise(0.0, SLOPE_REACH)];
+                    lists[p.shape].push(Instance { at: [p.pos.x, p.pos.y, p.pos.z, p.scale], look: [p.yaw, p.tint, p.rank, p.aspect], slope });
                 }
             }
         }
@@ -489,6 +505,7 @@ fn uniform_layout() -> UniformBlockLayout {
             U::new("surface_scale", Float2),
             U::new("surface_offset", Float2),
             U::new("only_on", Float1),
+            U::new("flat_on", Float1),
         ],
     }
 }
@@ -503,6 +520,8 @@ attribute vec3 color;
 // Where the prop stands and how big it is; then its turn, its tint, its rank and its height.
 attribute vec4 inst_at;
 attribute vec4 inst_look;
+// How the ground rises under it, east and south.
+attribute vec2 inst_slope;
 
 varying vec3 v_color;
 varying vec3 v_normal;
@@ -515,6 +534,7 @@ uniform vec3 cam_pos;
 uniform float time;
 uniform vec2 fade;
 uniform float wind;
+uniform float flat_on;
 
 void main() {
     // Props thin out with distance: the lower a prop's rank, the farther it stays. One that
@@ -534,6 +554,13 @@ void main() {
 
     // Set a little into the ground so nothing floats on a slope.
     v_world = inst_at.xyz + turned - vec3(0.0, 0.3 * size, 0.0);
+    // Pressed flat, it lies just over the ground, along its slope, and is still. A little of its height is kept, so that
+    // what was on top stays on top.
+    if (flat_on > 0.5) {
+        vec3 still = vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z);
+        float up = 0.15 + 0.02 * still.y + dot(inst_slope, still.xz);
+        v_world = inst_at.xyz + vec3(still.x, up, still.z);
+    }
     v_normal = vec3(c * normal.x + s * normal.z, normal.y, -s * normal.x + c * normal.z);
     v_color = color * (0.82 + 0.36 * inst_look.y);
     v_foot = inst_at.xz;

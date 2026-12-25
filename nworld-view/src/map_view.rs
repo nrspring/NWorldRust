@@ -116,6 +116,14 @@ impl MapView {
         self.terrain.set_only_region(texture);
     }
 
+    /// Presses the trees, rocks and ore flat on the ground, so that they hide nothing that stands among them, or stands them
+    /// up again.
+    pub fn set_flat_props(&mut self, flat: bool) {
+        for kind in &mut self.props {
+            kind.set_flat(flat);
+        }
+    }
+
     /// Shows the colors given by [`set_region_colors`](Self::set_region_colors), whether or not the lines of
     /// the regions are shown, or hides them. They show to begin with.
     pub fn set_show_region_colors(&mut self, show: bool) {

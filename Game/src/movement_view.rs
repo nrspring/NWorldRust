@@ -101,7 +101,7 @@ impl MovementView {
 }
 
 /// The paths, roads and bridges of `day` that stand, along the lines the renderers have drawn them on.
-fn network_of(day: &DaySave, paths: &PathRenderer, roads: &PathRenderer) -> Network {
+pub(crate) fn network_of(day: &DaySave, paths: &PathRenderer, roads: &PathRenderer) -> Network {
     let lines = |kind: Kind, renderer: &PathRenderer| -> Vec<Vec<Vec2>> {
         let pieces = day.segments(kind).iter().map(|s| PathPiece::Segment(*s)).chain(day.links(kind).iter().map(|l| PathPiece::Link(*l)));
         pieces.filter(|piece| !day.is_failed(Thing::of(kind, *piece))).flat_map(|piece| renderer.route_of(piece).to_vec()).collect()

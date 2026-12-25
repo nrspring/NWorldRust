@@ -198,7 +198,11 @@ impl PersonPopup {
             style::rounded_rect(Rect::new(name_x - 18.0, rows[0].center().y - 6.0, 12.0, 12.0), 3.0, country.color.color());
         }
         value_row("Title", &person.title, rows[1], None, style::TEXT);
-        let moves = format!("{} of {} points left", person.points, DAILY_POINTS);
+        // One who travels with an army goes where it does, and says so in place of the points.
+        let moves = match day.person_army(person.id) {
+            Some(army) => format!("Travels with {}", day.army_name(army)),
+            None => format!("{} of {} points left", person.points, DAILY_POINTS),
+        };
         value_row("Age", &person.age_words(), rows[2], None, style::TEXT);
         value_row("Movement", &moves, rows[3], None, if person.points == 0 { style::TEXT_MUTED } else { style::TEXT });
 

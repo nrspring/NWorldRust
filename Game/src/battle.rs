@@ -1,29 +1,38 @@
 //! The battle map: one region on its own, with the ground, the trees and rocks, and whatever stands in it, for where the units
-//! of two or more countries have come face to face. It stands outside the days of the game: it is a look at the day as it is
-//! when it is opened, and changes nothing in it. It is where turn-based battles are to be fought.
+//! of two or more countries have come face to face. It stands outside the days of the game, with turns of its own (see
+//! [`crate::turns`]): it starts from the day as it is when it is first opened, and changes nothing in it. A battle that is left
+//! is taken up again where it was, for as long as the game is open and the units in its region stay as they were in the day.
 //!
 //! The units that make a region contested are militia and ships, those in forts too. People and buildings are shown, but a
 //! person on their own, or a city or fort with nobody of its country's army in it, makes no battle.
 
+use macroquad::models::{draw_mesh, Mesh};
 use macroquad::prelude::*;
 use nworld_map::region_map::RegionMap;
 use nworld_map::regions::RegionId;
 use nworld_map::world::{World, CELL_SIZE};
 use nworld_view::style::{self, Style, Weight};
-use nworld_view::{mouse_ray, MapView};
+use nworld_view::{mouse_ray, pick_terrain, MapView};
 
-use crate::army;
 use crate::camera::GameCamera;
+use crate::combat::{self, BattleResult};
 use crate::day::DaySave;
 use crate::format::{capitalized, thousands};
-use crate::ids::{CountryId, MilitiaId};
+use crate::newsreel::{Event, News};
+use crate::formation;
+use crate::idle_units::Unit;
+use crate::ids::{self, CountryId, Guid, MilitiaId};
 use crate::miniatures::{Look, Moment};
-use crate::militia;
+use crate::movement::Reach;
+use crate::movement_mesh;
+use crate::movement_view::network_of;
 use crate::path::Kind;
 use crate::pieces::{self, Token};
 use crate::path_view::PathRenderer;
+use crate::placement::ClickTracker;
+use crate::turns::{self, Turns};
 use crate::bridge_view::BridgeRenderer;
-use crate::walk::Walks;
+use crate::walk::{self, Walks};
 use crate::{barracks_view, fort_view, gatherer_view, greyscale, hud, militia_view, person_view, ship_view, shipyard_view, unit_bubbles};
 
 const MARGIN: f32 = 16.0;
@@ -62,8 +71,9 @@ pub fn contests(world: &World, day: &DaySave) -> Vec<Contest> {
 }
 
 /// A copy of `day` with only what is in the region numbered `region`: its units, people, cities, buildings, paths, roads and
-/// bridges. The countries are all kept, since what is there belongs to them.
-pub fn only_region(world: &World, day: &DaySave, region: u16) -> DaySave {
+/// bridges. The countries are all kept, since what is there belongs to them. The units are formed up (see
+/// [`formation::form_up`]), and with the copy comes which way each militia faces.
+pub fn only_region(world: &World, day: &DaySave, region: u16) -> (DaySave, Vec<(MilitiaId, Vec2)>) {
     let here = |x: f32, z: f32| number_at(world, x, z) == Some(region);
     let mut shown = day.clone();
     shown.militias.retain(|m| here(m.x, m.z));
@@ -79,35 +89,8 @@ pub fn only_region(world: &World, day: &DaySave, region: u16) -> DaySave {
     shown.bridge_links.retain(|l| l.region == region);
     shown.road_links.retain(|l| l.region == region);
     shown.bridges.retain(|b| b.regions.contains(&Some(region)) || here(b.first.x, b.first.z) || here(b.second.x, b.second.z));
-    break_out(world, &mut shown, region);
-    shown
-}
-
-/// How near two militia can stand, in meters, before one is moved so that both can be seen.
-const TOO_CLOSE: f32 = 10.0;
-
-/// Has each unit stand for itself, as it does on a battle map: no army is shown as one, and any militia that stands where
-/// another does, as those of an army do, moves a little way off, to dry ground in the region numbered `region` that no other
-/// militia is on, if there is any. The one that stood for its army on the map keeps the place.
-fn break_out(world: &World, shown: &mut DaySave, region: u16) {
-    // Those that stand for themselves on the map are placed first, and then those that marched behind them.
-    let mut order: Vec<MilitiaId> = shown.militias.iter().filter(|m| !m.is_inside()).map(|m| m.id).collect();
-    order.sort_by_key(|id| shown.militia(*id).is_some_and(|m| army::is_follower(&shown.militias, m)));
-    for militia in &mut shown.militias {
-        militia.army = None;
-    }
-    let mut taken: Vec<Vec2> = Vec::new();
-    for (n, id) in order.into_iter().enumerate() {
-        let Some(militia) = shown.militias.iter_mut().find(|m| m.id == id) else { continue };
-        let mut at = vec2(militia.x, militia.z);
-        if taken.iter().any(|other| other.distance(at) < TOO_CLOSE) {
-            // With no ground to spare, they still stand a little apart.
-            at = militia::split_spot(world, at, &taken, &|p| number_at(world, p.x, p.y).filter(|&r| r == region))
-                .unwrap_or_else(|| at + Vec2::from_angle(n as f32 * 2.4) * 12.0);
-            (militia.x, militia.z) = (at.x, at.y);
-        }
-        taken.push(at);
-    }
+    let facing = formation::form_up(world, &mut shown, region);
+    (shown, facing)
 }
 
 /// The piece that stands for the city at (`x`, `z`), for a camera at `eye`. A city's houses would cover much of a region,
@@ -192,7 +175,8 @@ impl BattlePanel {
 
     /// Draws it with its top at `top`, and returns the region the player clicked. `covered` says that something is drawn over
     /// the mouse's place, which then isn't for this.
-    pub fn show(&mut self, style: &Style, day: &DaySave, contests: &[Contest], top: f32, covered: bool) -> Option<RegionId> {
+    /// Those in `under_way` have a battle that was left before it was over.
+    pub fn show(&mut self, style: &Style, day: &DaySave, contests: &[Contest], under_way: &[RegionId], top: f32, covered: bool) -> Option<RegionId> {
         if contests.is_empty() {
             self.rect = Rect::default();
             return None;
@@ -215,7 +199,8 @@ impl BattlePanel {
                 }
             }
             style.text_mid(&capitalized(&day.region_label(contest.region.raw())), row.x + 8.0, row.y + 11.0, 13, Weight::Semibold, style::TEXT);
-            let who = hud::wrap(style, &names(day, &contest.countries), 11, row.w - 16.0).into_iter().next().unwrap_or_default();
+            let going = if under_way.contains(&contest.region) { " · battle under way" } else { "" };
+            let who = hud::wrap(style, &format!("{}{going}", names(day, &contest.countries)), 11, row.w - 16.0).into_iter().next().unwrap_or_default();
             style.text_mid(&who, row.x + 8.0, row.y + 27.0, 11, Weight::Regular, style::TEXT_MUTED);
         }
         if contests.len() > rows {
@@ -225,7 +210,60 @@ impl BattlePanel {
     }
 }
 
-/// The battle map of one region, while it is up.
+/// What of the day a battle started from: each militia and ship in the region, how many are in it and where it is.
+fn mustered(world: &World, day: &DaySave, region: u16) -> Vec<(Guid, u32, u32, u32)> {
+    let militia = day.militias.iter().map(|m| (Guid::from(m.id), m.members, m.x, m.z));
+    let ships = day.ships.iter().map(|s| (Guid::from(s.id), 0, s.x, s.z));
+    militia.chain(ships).filter(|&(_, _, x, z)| number_at(world, x, z) == Some(region)).map(|(id, members, x, z)| (id, members, x.to_bits(), z.to_bits())).collect()
+}
+
+/// How many members each country lost in a battle that started with the militia `start` (each with its country and members),
+/// is now as `shown` has it, and has seen those in `destroyed` destroyed: in the order the game has its countries, leaving out
+/// those that lost none.
+fn losses(shown: &DaySave, start: &[(MilitiaId, CountryId, u32)], destroyed: &[MilitiaId]) -> Vec<(CountryId, u32)> {
+    let mut found: Vec<(CountryId, u32)> = Vec::new();
+    for &(id, country, members) in start {
+        let now = if destroyed.contains(&id) { 0 } else { shown.militia(id).map_or(members, |m| m.members) };
+        match found.iter_mut().find(|(c, _)| *c == country) {
+            Some(entry) => entry.1 += members - now,
+            None => found.push((country, members - now)),
+        }
+    }
+    found.retain(|(_, lost)| *lost > 0);
+    found.sort_by_key(|(c, _)| shown.countries.iter().position(|k| k.id == *c));
+    found
+}
+
+/// Puts into `day` what a battle in the region numbered `region` cost (see [`losses`]), which ended with `result`: the members
+/// each militia lost, and those destroyed gone, with nothing else of them changed. It is told in the newsreel, and with `take`
+/// the winner takes the region. An error says why it can't be done.
+fn put_into(day: &mut DaySave, shown: &DaySave, start: &[(MilitiaId, CountryId, u32)], destroyed: &[MilitiaId], region: u16, result: BattleResult, take: bool) -> Result<(), String> {
+    for militia in &mut day.militias {
+        if let Some(now) = shown.militia(militia.id).filter(|_| start.iter().any(|(id, _, _)| *id == militia.id)) {
+            militia.members = now.members;
+        }
+    }
+    day.militias.retain(|m| !destroyed.contains(&m.id));
+    day.newsreel.push(News::happening(Event::BattleFought { region, result, losses: losses(shown, start, destroyed) }));
+    if take {
+        let winner = result.winner().ok_or("Nobody won the battle.")?;
+        day.set_region_owner(region, Some(winner))?;
+    }
+    Ok(())
+}
+
+/// What the battle map asks of the game after a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    /// It stays up.
+    Stay,
+    /// It is left for now, to be taken up again.
+    Back,
+    /// The battle is over, and what it cost is to be put into the day, with the region taken by the winner if `take`.
+    Apply { take: bool },
+}
+
+/// The battle map of one region.
 pub struct BattleMap {
     region: RegionId,
     camera: GameCamera,
@@ -234,45 +272,262 @@ pub struct BattleMap {
     paths: PathRenderer,
     roads: PathRenderer,
     bridges: BridgeRenderer,
-    /// Nobody walks on it yet.
+    /// The units walking to where they were moved, and which way each faces.
     walks: Walks,
+    turns: Turns,
+    /// What of the day it started from (see [`mustered`]).
+    mustered: Vec<(Guid, u32, u32, u32)>,
+    /// The unit that was clicked, which shows where it can go.
+    selected: Option<Unit>,
+    /// Where the selected unit can go, and the tint that shows it, once worked out.
+    reach: Option<Reach>,
+    meshes: Vec<Mesh>,
+    clicks: ClickTracker,
+    /// What there is to say at the bottom of the screen, other than what to do.
+    note: Option<String>,
     /// How far down the list of what is there is scrolled.
     scroll: usize,
+    /// Each militia there was at the start, whose it was and how many it had.
+    start: Vec<(MilitiaId, CountryId, u32)>,
+    /// The militia that have been destroyed.
+    destroyed: Vec<MilitiaId>,
+    /// What has happened, the latest last.
+    log: Vec<String>,
+    /// Why the battle couldn't be put into the game, the last time it was tried.
+    failure: Option<String>,
+    /// How it ended, once it has, and whether the winner can take the region or why not.
+    result: Option<(BattleResult, Result<bool, String>)>,
 }
 
 impl BattleMap {
-    /// The battle map of `region` as `day` has it, or `None` if the map has no such region. `view` is set to draw only that
-    /// region until [`close`](Self::close).
-    pub fn open(world: &World, view: &mut MapView, day: &DaySave, region: RegionId) -> Option<Self> {
+    /// The battle map of `region`: the one among `left` if it is still what `day` has there, and otherwise a new one from
+    /// `day`, or `None` if the map has no such region. `view` is set to draw only that region, with its trees, rocks and ore
+    /// flat, until [`close`](Self::close).
+    pub fn open(world: &World, view: &mut MapView, day: &DaySave, region: RegionId, left: &mut Vec<Self>) -> Option<Self> {
+        let earlier = left.iter().position(|battle| battle.region == region).map(|k| left.remove(k));
+        let mustered = mustered(world, day, region.raw());
+        if let Some(mut battle) = earlier.filter(|battle| battle.mustered == mustered) {
+            Self::show_only(world, view, region);
+            battle.camera.skip_frame();
+            battle.clicks = ClickTracker::default();
+            battle.select(None);
+            return Some(battle);
+        }
         let camera = GameCamera::over(world, bounds(world, region.raw())?);
-        view.set_only_region(world, Some(region));
+        Self::show_only(world, view, region);
+        let (mut shown, facing) = only_region(world, day, region.raw());
+        let mut walks = Walks::default();
+        for (id, way) in facing {
+            walks.face(id, walk::yaw_of(way));
+        }
+        let shown_start: Vec<(MilitiaId, CountryId, u32)> = shown.militias.iter().map(|m| (m.id, m.country, m.members)).collect();
+        let turns = Turns::new(turns::sides(&shown), day.region_owner(region.raw()), &mut ids::random_unit);
+        let mut note = None;
+        if let Some(first) = turns.country() {
+            turns::begin(&mut shown, first);
+            let name = shown.country_name(first);
+            note = Some(match turns.defender {
+                Some(_) => format!("{name} holds this ground, and moves first."),
+                None => format!("Neither side holds this ground: {name} was drawn to move first."),
+            });
+        }
         Some(Self {
             region,
             camera,
-            shown: only_region(world, day, region.raw()),
+            shown,
             paths: PathRenderer::new(Kind::Path),
             roads: PathRenderer::new(Kind::Road),
             bridges: BridgeRenderer::default(),
-            walks: Walks::default(),
+            walks,
             scroll: 0,
+            turns,
+            mustered,
+            selected: None,
+            reach: None,
+            meshes: Vec::new(),
+            clicks: ClickTracker::default(),
+            note,
+            start: shown_start,
+            destroyed: Vec::new(),
+            log: Vec::new(),
+            failure: None,
+            result: None,
         })
     }
 
+    /// The region it is fought in.
+    pub fn region(&self) -> RegionId {
+        self.region
+    }
+
+    /// Whether it is still what `day` has in its region, and so can be taken up again.
+    pub fn is_current(&self, world: &World, day: &DaySave) -> bool {
+        self.mustered == mustered(world, day, self.region.raw())
+    }
+
+    /// How many members each country there has lost, in the order the game has its countries, leaving out those that lost none.
+    pub fn losses(&self) -> Vec<(CountryId, u32)> {
+        losses(&self.shown, &self.start, &self.destroyed)
+    }
+
+    /// Puts what the battle cost into `day`, which must be what it was fought from: the members each militia lost, and those
+    /// destroyed gone. The movement points are left as they were. It is told in the newsreel, and with `take` the winner takes
+    /// the region. An error says why it can't be done.
+    pub fn apply(&self, day: &mut DaySave, take: bool) -> Result<(), String> {
+        let (result, _) = self.result.clone().ok_or("The battle isn't over yet.")?;
+        put_into(day, &self.shown, &self.start, &self.destroyed, self.region.raw(), result, take)
+    }
+
+    /// Sees whether the battle is over, now that a country may have been beaten or may have withdrawn: when one is left, or none.
+    fn check_over(&mut self, withdrew: bool) {
+        let there = turns::sides(&self.shown);
+        if self.turns.keep_only(|id| there.contains(&id)) {
+            if let Some(country) = self.turns.country() {
+                turns::begin(&mut self.shown, country);
+            }
+        }
+        match self.turns.sides() {
+            [winner] => self.finish(BattleResult::Won { winner: *winner, withdrew }),
+            [] => self.finish(BattleResult::Draw),
+            _ => {}
+        }
+    }
+
+    /// Ends the battle with `result`.
+    fn finish(&mut self, result: BattleResult) {
+        self.select(None);
+        let owner = self.shown.region_owner(self.region.raw());
+        let take = match result {
+            BattleResult::Won { winner, .. } if Some(winner) != owner => {
+                let mut trial = self.shown.clone();
+                trial.set_region_owner(self.region.raw(), Some(winner)).map(|()| true)
+            }
+            _ => Ok(false),
+        };
+        self.result = Some((result, take));
+    }
+
+    /// The country whose turn it is leaves the field: its units are out of the battle, as they are, and the battle goes on
+    /// without it.
+    fn withdraw(&mut self) {
+        let Some(country) = self.turns.country() else { return };
+        self.log.push(format!("{} withdraws", self.shown.country_name(country)));
+        self.shown.militias.retain(|m| m.country != country);
+        self.shown.ships.retain(|s| s.country != country);
+        self.check_over(true);
+    }
+
+    /// Has `view` draw only `region`.
+    fn show_only(world: &World, view: &mut MapView, region: RegionId) {
+        view.set_only_region(world, Some(region));
+        // Trees, rocks and ore lie flat here, so that no unit is hidden among them.
+        view.set_flat_props(true);
+    }
+
+    /// Selects `unit`, or nothing.
+    fn select(&mut self, unit: Option<Unit>) {
+        self.selected = unit;
+        self.reach = None;
+        self.meshes.clear();
+    }
+
+    /// Ends the turn that is being taken, and the battle once it has gone its full length.
+    fn end_turn(&mut self) {
+        self.turns.end();
+        self.select(None);
+        self.note = None;
+        if self.turns.round > combat::MOST_ROUNDS {
+            let result = self.turns.defender.filter(|id| self.turns.sides().contains(id)).map_or(BattleResult::Draw, |defender| BattleResult::Held { defender });
+            self.finish(result);
+        } else if let Some(country) = self.turns.country() {
+            turns::begin(&mut self.shown, country);
+        }
+    }
+
+    /// The militia the picked unit is, if it is one.
+    fn picked_militia(&self) -> Option<MilitiaId> {
+        match self.selected {
+            Some(Unit::Militia(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The unit the ray goes through.
+    fn unit_under(&self, world: &World, ray: (Vec3, Vec3)) -> Option<Unit> {
+        militia_view::under_ray(ray, world, &self.shown.militias, &self.walks)
+            .map(Unit::Militia)
+            .or_else(|| ship_view::under_ray(ray, world, &self.shown.ships, &self.walks).map(Unit::Ship))
+            .or_else(|| person_view::under_ray(ray, world, &self.shown, &self.walks).map(Unit::Person))
+    }
+
+    /// A click on the map: on a unit of the country whose turn it is, it picks it, and on a tinted spot it moves the one picked.
+    fn click(&mut self, world: &World, eye: &Camera3D, mouse: Vec2) {
+        self.note = None;
+        if let Some(unit) = self.unit_under(world, mouse_ray(eye, mouse)) {
+            let country = turns::country_of(&self.shown, unit);
+            if country == self.turns.country() {
+                self.select((self.selected != Some(unit)).then_some(unit));
+            } else if let (Some(attacker), Unit::Militia(target)) = (self.picked_militia(), unit) {
+                match combat::attack_problem(&self.shown, attacker, target, self.turns.country()) {
+                    Ok(ranged) => {
+                        let told = combat::strike(&mut self.shown, attacker, target, ranged, (ids::random_unit(), ids::random_unit()), &mut self.destroyed);
+                        self.note = Some(told.clone());
+                        self.log.push(format!("Round {} · {told}", self.turns.round));
+                        self.select(None);
+                        self.check_over(false);
+                    }
+                    Err(message) => self.note = Some(message),
+                }
+            } else if self.selected.is_some() {
+                self.note = Some("Only militia attack, and only militia can be attacked, so far.".to_owned());
+            } else {
+                self.note = self.turns.country().map(|id| format!("It is {}'s turn: pick one of its units first.", self.shown.country_name(id)));
+            }
+            return;
+        }
+        let Some(unit) = self.selected else { return };
+        let moved = match (pick_terrain(eye, world, mouse), &self.reach) {
+            (Some(at), Some(reach)) => turns::advance(&mut self.shown, reach, unit, at),
+            _ => Ok(None),
+        };
+        match moved {
+            Ok(Some(way)) => {
+                match unit {
+                    Unit::Militia(id) => self.walks.start(id, &way),
+                    Unit::Ship(id) => self.walks.start(id, &way),
+                    Unit::Person(id) => self.walks.start(id, &way),
+                }
+                // It stays picked, and what it can still do is worked out again when it gets there.
+                self.select(Some(unit));
+            }
+            Ok(None) => self.select(None),
+            Err(message) => self.note = Some(message),
+        }
+    }
+
     /// Has `view` draw the whole map again.
-    pub fn close(self, world: &World, view: &mut MapView) {
+    pub fn close(&self, world: &World, view: &mut MapView) {
         view.set_only_region(world, None);
+        view.set_flat_props(false);
     }
 
     /// Takes the keyboard and mouse for this frame and draws the battle map, `dt` seconds after the last frame and `time`
-    /// seconds into the game. Returns whether it is to stay up: Esc and the button at the top close it.
-    pub fn frame(&mut self, style: &Style, world: &World, region_map: &RegionMap, view: &mut MapView, dt: f32, time: f32) -> bool {
+    /// seconds into the game. Returns what the game is to do: the button at the top leaves it, and so does Esc with no unit
+    /// picked. The other buttons at the top, and Enter, end the turn and withdraw; once it is over, the buttons of the card
+    /// that says how it ended put it into the game.
+    pub fn frame(&mut self, style: &Style, world: &World, region_map: &RegionMap, view: &mut MapView, dt: f32, time: f32) -> Step {
         let mouse = Vec2::from(mouse_position());
         let lines = roster(&self.shown);
         let room = (((screen_height() - BAR_HEIGHT - MARGIN * 3.0 - 20.0) / ROW) as usize).max(3);
         let rows = lines.len().min(room);
         let panel = Rect::new(screen_width() - PANEL_WIDTH - MARGIN, BAR_HEIGHT + MARGIN, PANEL_WIDTH, rows as f32 * ROW + 20.0);
         let back = Rect::new(screen_width() - MARGIN - 160.0, 10.0, 160.0, 36.0);
-        let over_interface = mouse.y < BAR_HEIGHT || (rows > 0 && panel.contains(mouse));
+        let end = Rect::new(back.x - 10.0 - 130.0, 10.0, 130.0, 36.0);
+        let withdraw = Rect::new(end.x - 10.0 - 110.0, 10.0, 110.0, 36.0);
+        self.walks.update(dt);
+        let over = self.result.is_some();
+        let summary = summary_card();
+        let over_interface = mouse.y < BAR_HEIGHT || (rows > 0 && panel.contains(mouse)) || (over && summary.contains(mouse));
 
         self.camera.update(world, dt, !over_interface);
         let eye = self.camera.camera(world);
@@ -295,6 +550,45 @@ impl BattleMap {
         ship_view::draw(world, &self.shown, &self.walks, time, eye.position);
         person_view::draw(world, &self.shown, &self.walks, time, eye.position);
 
+        // What the player does: not while a unit is still on its way.
+        let walking = self.walks.any();
+        let clicked = self.clicks.update(!over_interface);
+        if clicked && !walking && !over {
+            self.click(world, &eye, mouse);
+        }
+        let pressed = |rect: Rect| rect.contains(mouse) && is_mouse_button_pressed(MouseButton::Left);
+        if !walking && !over && self.turns.country().is_some() {
+            if pressed(end) || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+                self.end_turn();
+            } else if pressed(withdraw) {
+                self.withdraw();
+            }
+        }
+        // The enemies the picked militia can attack from where it stands are ringed in red.
+        if let Some(attacker) = self.picked_militia().filter(|_| !walking) {
+            for foe in &self.shown.militias {
+                if combat::attack_problem(&self.shown, attacker, foe.id, self.turns.country()).is_ok() {
+                    draw_ring(world, vec2(foe.x, foe.z), pieces::BOARD_RADIUS * 1.6, RED);
+                }
+            }
+        }
+        let escaped = is_key_pressed(KeyCode::Escape);
+        let leaving = escaped && self.selected.is_none();
+        if escaped {
+            self.select(None);
+        }
+        // Where the picked unit can go, over everything on the map.
+        if !self.walks.any() {
+            if let (Some(unit), None) = (self.selected, &self.reach) {
+                let network = network_of(&self.shown, &self.paths, &self.roads);
+                self.reach = turns::reach(world, &network, &self.shown, self.region.raw(), unit);
+                self.meshes = self.reach.as_ref().map_or_else(Vec::new, |reach| movement_mesh::build(world, reach));
+            }
+            for mesh in &self.meshes {
+                draw_mesh(mesh);
+            }
+        }
+
         set_default_camera();
         unit_bubbles::draw(world, &self.shown, &self.walks, &eye, self.camera.pitch());
         // The unit or city under the mouse says who it is.
@@ -303,7 +597,8 @@ impl BattleMap {
             let militia = militia_view::under_ray(ray, world, &self.shown.militias, &self.walks).and_then(|id| self.shown.militia(id)).map(|m| (m.title().to_owned(), m.country));
             let ship = || ship_view::under_ray(ray, world, &self.shown.ships, &self.walks).and_then(|id| self.shown.ship(id)).map(|s| (s.title().to_owned(), s.country));
             let city = || self.shown.cities.iter().find(|c| town(world, c.x, c.z, ray.0).hit(ray).is_some()).map(|c| (c.name.clone(), c.country));
-            if let Some((name, country)) = militia.or_else(ship).or_else(city) {
+            let person = || person_view::under_ray(ray, world, &self.shown, &self.walks).and_then(|id| self.shown.person(id)).and_then(|p| Some((p.name.clone(), p.country?)));
+            if let Some((name, country)) = militia.or_else(ship).or_else(person).or_else(city) {
                 let text = format!("{name} · {}", self.shown.country_name(country));
                 let width = style.measure(&text, 13, Weight::Semibold).width + 24.0;
                 let tip = Rect::new((mouse.x + 18.0).min(screen_width() - width - 8.0), mouse.y + 18.0, width, 30.0);
@@ -318,11 +613,55 @@ impl BattleMap {
         let contested = contests(world, &self.shown).into_iter().find(|c| c.region == self.region);
         let who = contested.map_or_else(String::new, |c| format!(" · {}", names(&self.shown, &c.countries)));
         style.text(&format!("{}{who}", capitalized(&self.shown.region_label(self.region.raw()))), MARGIN, 44.0, 12, Weight::Regular, style::TEXT_MUTED);
-        let note = "The day is paused here. Nothing on this map changes the game.";
-        style.text_mid(note, back.x - 16.0 - style.measure(note, 12, Weight::Regular).width, back.center().y, 12, Weight::Regular, style::TEXT_MUTED);
         let over_back = back.contains(mouse);
-        style::rounded_rect(back, 8.0, if over_back { style::ACCENT_HOVER } else { style::ACCENT });
-        style.text_centered("Back to the map", back, 14, Weight::Semibold, WHITE);
+        let pressed_back = pressed(back);
+        style::rounded_rect(back, 8.0, if over_back { style::ACCENT_HOVER } else { style::HOVER });
+        style.text_centered("Back to the map", back, 14, Weight::Semibold, if over_back { WHITE } else { style::TEXT });
+
+        // Whose turn it is, and the way to end it.
+        if let Some(country) = self.turns.country().and_then(|id| self.shown.country(id)).filter(|_| !over) {
+            let over_withdraw = withdraw.contains(mouse);
+            style::rounded_rect(withdraw, 8.0, if over_withdraw { style::BORDER_STRONG } else { style::HOVER });
+            style.text_centered("Withdraw", withdraw, 14, Weight::Semibold, style::ERROR);
+            let over_end = end.contains(mouse);
+            style::rounded_rect(end, 8.0, if over_end { style::ACCENT_HOVER } else { style::ACCENT });
+            style.text_centered("End turn", end, 14, Weight::Semibold, WHITE);
+            let role = if self.turns.defender == Some(country.id) { " (defending)" } else { "" };
+            let text = format!("Round {} · {}'s turn{role}", self.turns.round, country.name);
+            let width = style.measure(&text, 16, Weight::Semibold).width;
+            // In the middle, unless the window is too narrow for that.
+            let x = ((screen_width() - width) * 0.5).min(withdraw.x - width - 16.0);
+            style::rounded_rect(Rect::new(x - 24.0, back.center().y - 8.0, 16.0, 16.0), 4.0, country.color.color());
+            style.text_mid(&text, x, back.center().y, 16, Weight::Semibold, style::TEXT);
+        }
+
+        // What to do, what an attack on the enemy under the mouse would cost, or what has just happened.
+        let ray = mouse_ray(&eye, mouse);
+        let aimed = self.picked_militia().filter(|_| !over_interface && !over).and_then(|attacker| {
+            let target = militia_view::under_ray(ray, world, &self.shown.militias, &self.walks)?;
+            let (unit, foe) = (self.shown.militia(attacker)?, self.shown.militia(target)?);
+            (foe.country != unit.country).then(|| match combat::attack_problem(&self.shown, attacker, target, self.turns.country()) {
+                Ok(ranged) => {
+                    let ((least, most), (lost_least, lost_most)) = combat::forecast(unit, foe, ranged);
+                    let verb = if ranged { "Shoot at" } else { "Attack" };
+                    format!("{verb} {}: they lose {}–{}, you lose {}–{}. Click to attack.", foe.title(), thousands(least), thousands(most), thousands(lost_least), thousands(lost_most))
+                }
+                Err(message) => message,
+            })
+        });
+        let hint = aimed.or_else(|| self.note.clone()).unwrap_or_else(|| {
+            if over {
+                "The battle is over.".to_owned()
+            } else if self.selected.is_some() {
+                "Click a tinted spot to move there, or a red-ringed enemy to attack it. Esc puts the unit down.".to_owned()
+            } else {
+                "Click a unit to see where it can move. Enter ends the turn.".to_owned()
+            }
+        });
+        let width = style.measure(&hint, 13, Weight::Semibold).width + 28.0;
+        let card = Rect::new((screen_width() - width) * 0.5, screen_height() - MARGIN - 32.0, width, 32.0);
+        style::card(card, 8.0, style::GLASS);
+        style.text_mid(&hint, card.x + 14.0, card.center().y, 13, Weight::Semibold, style::TEXT);
 
         // Who and what is there, by country.
         if rows > 0 {
@@ -352,10 +691,121 @@ impl BattleMap {
             }
         }
 
+        // What has happened so far, the latest at the bottom.
+        let shown_log = self.log.len().min(LOG_LINES);
+        if shown_log > 0 {
+            let card = Rect::new(MARGIN, screen_height() - MARGIN * 2.0 - 32.0 - shown_log as f32 * ROW - 16.0, LOG_WIDTH.min(screen_width() * 0.4), shown_log as f32 * ROW + 16.0);
+            style::card(card, 10.0, style::GLASS);
+            for (k, line) in self.log.iter().skip(self.log.len() - shown_log).enumerate() {
+                let text = hud::wrap(style, line, 11, card.w - 24.0).into_iter().next().unwrap_or_default();
+                style.text_mid(&text, card.x + 12.0, card.y + 8.0 + (k as f32 + 0.5) * ROW, 11, Weight::Regular, style::TEXT_MUTED);
+            }
+        }
+
+        let mut step = if leaving || pressed_back { Step::Back } else { Step::Stay };
+        if let Some((result, take)) = self.result.clone() {
+            if let Some(chosen) = self.draw_summary(style, summary, mouse, result, &take) {
+                step = chosen;
+            }
+        }
+
         // The main map's are their usual size again.
         pieces::set_board(false);
+        step
+    }
 
-        !(is_key_pressed(KeyCode::Escape) || (over_back && is_mouse_button_pressed(MouseButton::Left)))
+    /// Draws the card that says how the battle ended and what it cost, in `card`, and returns what was clicked on it.
+    fn draw_summary(&self, style: &Style, card: Rect, mouse: Vec2, result: BattleResult, take: &Result<bool, String>) -> Option<Step> {
+        style::card(card, 12.0, style::GLASS);
+        let name = |id: CountryId| self.shown.country_name(id);
+        let place = self.shown.region_label(self.region.raw());
+        let title = match result {
+            BattleResult::Won { winner, withdrew: false } => format!("{} wins the field", name(winner)),
+            BattleResult::Won { winner, withdrew: true } => format!("{} holds the field: the others withdrew", name(winner)),
+            BattleResult::Held { defender } => format!("{} holds {place}", name(defender)),
+            BattleResult::Draw => "Neither side wins".to_owned(),
+        };
+        style.text(&title, card.x + 20.0, card.y + 34.0, 18, Weight::Semibold, style::TEXT);
+        let mut y = card.y + 64.0;
+        let losses = self.losses();
+        if losses.is_empty() {
+            style.text("Nobody was lost.", card.x + 20.0, y, 13, Weight::Regular, style::TEXT_MUTED);
+            y += 22.0;
+        }
+        for (country, lost) in losses {
+            let started: u32 = self.start.iter().filter(|(_, c, _)| *c == country).map(|(_, _, m)| m).sum();
+            if let Some(c) = self.shown.country(country) {
+                style::rounded_rect(Rect::new(card.x + 20.0, y - 11.0, 12.0, 12.0), 3.0, c.color.color());
+            }
+            style.text(&format!("{} lost {} of {}", name(country), thousands(lost), thousands(started)), card.x + 40.0, y, 13, Weight::Regular, style::TEXT);
+            y += 22.0;
+        }
+        let note = match take {
+            Ok(true) => format!("{} can take {place} now.", result.winner().map_or("The winner", name)),
+            Ok(false) => "Nothing changes hands.".to_owned(),
+            Err(why) => why.clone(),
+        };
+        let note = hud::wrap(style, &note, 12, card.w - 40.0).into_iter().next().unwrap_or_default();
+        style.text(&note, card.x + 20.0, y + 4.0, 12, Weight::Regular, style::TEXT_MUTED);
+
+        let clicked = is_mouse_button_pressed(MouseButton::Left);
+        let both = *take == Ok(true);
+        let half = (card.w - 50.0) / 2.0;
+        let buttons: Vec<(Rect, &str, Step)> = if both {
+            vec![
+                (Rect::new(card.x + 20.0, card.bottom() - 52.0, half, 36.0), "Keep the losses only", Step::Apply { take: false }),
+                (Rect::new(card.x + 30.0 + half, card.bottom() - 52.0, half, 36.0), "Take the region", Step::Apply { take: true }),
+            ]
+        } else {
+            vec![(Rect::new(card.x + 20.0, card.bottom() - 52.0, card.w - 40.0, 36.0), "Apply to the game", Step::Apply { take: false })]
+        };
+        let mut chosen = None;
+        for (k, (rect, label, step)) in buttons.into_iter().enumerate() {
+            let hover = rect.contains(mouse);
+            let main = k == 1 || !both;
+            let fill = match (main, hover) {
+                (true, true) => style::ACCENT_HOVER,
+                (true, false) => style::ACCENT,
+                (false, true) => style::BORDER_STRONG,
+                (false, false) => style::HOVER,
+            };
+            style::rounded_rect(rect, 8.0, fill);
+            style.text_centered(label, rect, 14, Weight::Semibold, if main { WHITE } else { style::TEXT });
+            if hover && clicked {
+                chosen = Some(step);
+            }
+        }
+        if let Some(message) = &self.failure {
+            style.text(message, card.x + 20.0, card.bottom() + 20.0, 12, Weight::Semibold, style::ERROR);
+        }
+        chosen
+    }
+
+    /// Shows why the battle couldn't be put into the game.
+    pub fn fail(&mut self, message: String) {
+        self.failure = Some(message);
+    }
+}
+
+/// How many lines of what happened are shown, and how wide they are, in pixels.
+const LOG_LINES: usize = 5;
+const LOG_WIDTH: f32 = 520.0;
+
+/// Where the card that says how the battle ended goes: in the middle of the screen.
+fn summary_card() -> Rect {
+    let (w, h) = (440.0, 260.0);
+    Rect::new((screen_width() - w) * 0.5, (screen_height() - h) * 0.5, w, h)
+}
+
+/// Draws a ring of `radius` meters round `at` on the ground, in `color`, as seen by the camera that is set.
+fn draw_ring(world: &World, at: Vec2, radius: f32, color: Color) {
+    const SIDES: usize = 24;
+    let point = |k: usize| {
+        let p = at + Vec2::from_angle(std::f32::consts::TAU * k as f32 / SIDES as f32) * radius;
+        vec3(p.x, world.surface_height(p.x, p.y) + 0.6, p.y)
+    };
+    for k in 0..SIDES {
+        draw_line_3d(point(k), point(k + 1), color);
     }
 }
 
@@ -380,11 +830,12 @@ mod tests {
         assert_eq!(day.militia(a).map(|m| (m.x, m.z)), day.militia(c).map(|m| (m.x, m.z)), "together on the map");
 
         let before = day.clone();
-        let shown = only_region(&world, &day, region.raw());
+        let (shown, _) = only_region(&world, &day, region.raw());
         assert_eq!(day, before, "the army is still an army");
         assert!(shown.militias.iter().all(|m| m.army.is_none()));
         let (first, second) = (shown.militia(a).unwrap(), shown.militia(c).unwrap());
-        assert!(vec2(first.x, first.z).distance(vec2(second.x, second.z)) >= 12.0, "apart on the battle map");
+        let apart = vec2(first.x, first.z).distance(vec2(second.x, second.z));
+        assert!(apart >= formation::SPACING * 0.9 && apart < formation::SPACING * 2.5, "side by side on the battle map: {apart}");
         assert_eq!(roster(&shown).iter().filter(|l| l.text.contains("militia")).count(), 2);
     }
 
@@ -433,8 +884,14 @@ mod tests {
         (day.militias[1].x, day.militias[1].z) = (near.x, near.y);
         let region = world.region_at(near.x, near.y).unwrap();
         let before = day.clone();
-        let shown = only_region(&world, &day, region.raw());
+        let (shown, facing) = only_region(&world, &day, region.raw());
         assert_eq!(day, before, "the day is left as it is");
+        // The two stand on the same spot, so they fall back from each other and face across the gap.
+        let (first, second) = (&shown.militias[0], &shown.militias[1]);
+        let across = vec2(second.x - first.x, second.z - first.z);
+        assert!(across.length() > formation::SPACING * 2.0, "{across}");
+        assert_eq!(facing.len(), 2);
+        assert!(facing[0].1.dot(facing[1].1) < -0.99, "face to face: {facing:?}");
         assert_eq!((shown.militias.len(), shown.countries.len()), (2, 2));
         assert_eq!(shown.cities.len(), 1, "the city in the other region is left out: {far:?}");
 
@@ -448,5 +905,46 @@ mod tests {
         let (least, most) = bounds(&world, region.raw()).unwrap();
         assert!(near.cmpge(least - CELL_SIZE).all() && near.cmple(most + CELL_SIZE).all(), "{least} {near} {most}");
         assert!(bounds(&world, 0xFFFF).is_none());
+    }
+
+    #[test]
+    fn what_a_battle_cost_goes_into_the_day_and_the_winner_may_take_the_region() {
+        let world = test_support::regioned_continent();
+        let (mut day, near, _) = day_with_two_armies(&world);
+        (day.militias[1].x, day.militias[1].z) = (near.x, near.y);
+        let region = world.region_at(near.x, near.y).unwrap().raw();
+        let (aldoria, brevon) = (day.countries[0].id, day.countries[1].id);
+        day.militias[0].points = 37;
+        let (mut shown, _) = only_region(&world, &day, region);
+        let start: Vec<_> = shown.militias.iter().map(|m| (m.id, m.country, m.members)).collect();
+        let mut destroyed = Vec::new();
+        let (a, b) = (shown.militias[0].id, shown.militias[1].id);
+        // They fight until Brevon's is gone.
+        let at = |s: &DaySave, id| s.militia(id).map(|m| vec2(m.x, m.z)).unwrap();
+        let next_to = at(&shown, b) + vec2(formation::SPACING, 0.0);
+        if let Some(m) = shown.militias.iter_mut().find(|m| m.id == a) {
+            (m.x, m.z) = (next_to.x, next_to.y);
+        }
+        while shown.militia(b).is_some() {
+            turns::begin(&mut shown, aldoria);
+            combat::strike(&mut shown, a, b, false, (1.0, 0.0), &mut destroyed);
+        }
+        assert_eq!(turns::sides(&shown), [aldoria]);
+        let lost = losses(&shown, &start, &destroyed);
+        assert_eq!(lost.iter().find(|(c, _)| *c == brevon).map(|l| l.1), Some(50));
+
+        let mut after = day.clone();
+        let won = BattleResult::Won { winner: aldoria, withdrew: false };
+        put_into(&mut after, &shown, &start, &destroyed, region, won, false).unwrap();
+        assert!(after.militia(b).is_none(), "destroyed");
+        let kept = after.militia(a).unwrap();
+        assert_eq!((kept.members, kept.points, (kept.x, kept.z)), (shown.militia(a).unwrap().members, 37, (day.militias[0].x, day.militias[0].z)), "only the members change");
+        assert!(after.newsreel.last().unwrap().headline(&after).starts_with("Aldoria wins the battle in"));
+        assert_eq!(after.region_owner(region), day.region_owner(region), "the region doesn't change hands by itself");
+
+        let mut taken = day.clone();
+        taken.region_owners.retain(|o| o.region != region);
+        put_into(&mut taken, &shown, &start, &destroyed, region, won, true).unwrap();
+        assert_eq!(taken.region_owner(region), Some(aldoria));
     }
 }
