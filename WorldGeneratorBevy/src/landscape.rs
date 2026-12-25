@@ -10,7 +10,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use bevy::math::UVec2;
+use bevy::math::{URect, UVec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -45,6 +45,10 @@ pub struct MountainSettings {
     pub passes: u32,
     /// The width of a pass, in map pixels.
     pub pass_width: u32,
+    /// How high mountains and hills are, compared to what is usual.
+    pub height: f32,
+    /// How wild they look, from 0 for soft ones to 1 for ones that are all peaks and cliffs.
+    pub ruggedness: f32,
 }
 
 impl Default for MountainSettings {
@@ -59,6 +63,8 @@ impl Default for MountainSettings {
             width: 0.05,
             passes: 2,
             pass_width: 12,
+            height: 1.0,
+            ruggedness: 0.5,
         }
     }
 }
@@ -71,6 +77,24 @@ pub struct Facts {
     pub hills: f32,
     pub mountains: f32,
     pub passes: usize,
+}
+
+impl Facts {
+    /// Counts what the pixels are like that are land.
+    pub fn new(land: &[bool], landforms: impl Iterator<Item = Landform>, passes: usize) -> Self {
+        let mut counts = [0_usize; 3];
+        for (landform, _) in landforms.zip(land).filter(|(_, land)| **land) {
+            counts[landform as usize] += 1;
+        }
+        let all = counts.iter().sum::<usize>().max(1) as f32;
+        let [lowlands, hills, mountains] = counts.map(|count| count as f32 / all);
+        Self {
+            lowlands,
+            hills,
+            mountains,
+            passes,
+        }
+    }
 }
 
 pub struct Landscape {
@@ -113,6 +137,22 @@ impl Progress {
 /// are larger. Only the last details of the ground need every pixel.
 pub const CELL: f32 = 1.25;
 
+/// Nothing can be higher than this, in units. It is a little less than what fits into an
+/// `Elevation` on the largest map.
+const HIGHEST: f32 = 70.0;
+
+/// Only the tallest mountains with extreme settings are higher than this. What is above it gets
+/// flatter and flatter, so that they still have peaks.
+const VERY_HIGH: f32 = 45.0;
+
+pub fn limited(height: f32) -> f32 {
+    if height <= VERY_HIGH {
+        return height;
+    }
+    let room = HIGHEST - VERY_HIGH;
+    HIGHEST - room * (-(height - VERY_HIGH) / room).exp()
+}
+
 /// Returns nothing if the work is canceled.
 pub fn generate(
     settings: &MountainSettings,
@@ -138,11 +178,24 @@ pub fn generate(
     let uplift = site.uplift(&ranges, &near);
     progress.add(0.05);
 
-    let mut heights = erosion::erode(map, land, (&grid, &uplift), settings.seed, progress)?;
+    let ground = erosion::Site {
+        map,
+        area: URect::from_corners(UVec2::ZERO, map),
+        land,
+        uplift: &|place| grid.sample(&uplift, place),
+        seed: settings.seed,
+        ruggedness: settings.ruggedness,
+    };
+    let mut heights = erosion::erode(&ground, progress)?;
 
     let half_width = settings.pass_width as f32 * pixels.cell / 2.0;
     let mut rough_heights = grid.fill(|index| pixels.sample(&heights, grid.center(index)));
     let mut forms = Landforms::new(&grid, &rough_land, &rough_heights, &near, settings);
+    // What counts as a mountain doesn't depend on how high the user wants them. Passes never get
+    // any steeper, though.
+    for height in heights.iter_mut().chain(&mut rough_heights) {
+        *height = limited(*height * settings.height);
+    }
     let site = passes::Site {
         grid,
         land: &rough_land,
@@ -183,17 +236,7 @@ pub fn generate(
         return None;
     }
 
-    let all = land.iter().filter(|land| **land).count().max(1) as f32;
-    let share = |wanted| {
-        let on_land = landforms.iter().zip(land).filter(|(_, land)| **land);
-        on_land.filter(|(it, _)| **it == wanted).count() as f32 / all
-    };
-    let facts = Facts {
-        lowlands: share(Landform::Lowland),
-        hills: share(Landform::Hills),
-        mountains: share(Landform::Mountains),
-        passes: passes.len(),
-    };
+    let facts = Facts::new(land, landforms.iter().copied(), passes.len());
     Some(Landscape {
         relief: Relief {
             elevations,
@@ -210,6 +253,7 @@ mod tests {
     use crate::{
         continents::{self, ContinentSettings},
         grid::{Areas, NOWHERE},
+        map::MAP_SIDE,
     };
 
     const MAP: UVec2 = UVec2::new(512, 384);
@@ -319,6 +363,19 @@ mod tests {
     }
 
     #[test]
+    fn the_highest_mountains_have_peaks_on_the_largest_map() {
+        let largest = pixel_size(UVec2::splat(*MAP_SIDE.end()));
+        let most = limited(1e6) / largest * ELEVATIONS_PER_PIXEL;
+        assert!(most < f32::from(Elevation::MAX));
+        let mut before = 0.0;
+        for height in 1..120 {
+            let limited = limited(height as f32);
+            assert!(limited > before && limited <= height as f32);
+            before = limited;
+        }
+    }
+
+    #[test]
     fn only_the_seed_and_settings_decide_the_mountains() {
         let land = continents(MAP, 6);
         let elevations = |seed| {
@@ -361,7 +418,7 @@ mod tests {
     #[test]
     fn extreme_settings_work_too() {
         let land = continents(MAP, 8);
-        let changes: [fn(&mut MountainSettings); 10] = [
+        let changes: [fn(&mut MountainSettings); 12] = [
             |it| it.mountains = 1.0,
             |it| (it.mountains, it.hills) = (0.0, 0.0),
             |it| (it.mountains, it.hills) = (0.5, 0.5),
@@ -372,6 +429,8 @@ mod tests {
             |it| it.width = 0.02,
             |it| (it.passes, it.pass_width) = (8, 60),
             |it| (it.passes, it.pass_width) = (0, 2),
+            |it| (it.height, it.ruggedness) = (0.3, 0.0),
+            |it| (it.height, it.ruggedness) = (2.0, 1.0),
         ];
         for change in changes {
             let mut settings = MountainSettings::default();

@@ -10,10 +10,9 @@ use bevy::{input_focus::InputFocus, prelude::*, text::EditableText};
 use crate::{
     files::ClosedMap,
     generation::PastContinents,
+    ground::PastSettings,
     map::WorldMap,
-    mountains::PastMountains,
     paint::{Painting, Stroke},
-    rivers::PastRivers,
     shortcuts::Shortcuts,
     water::Water,
 };
@@ -45,8 +44,8 @@ pub enum Direction {
 pub enum Change {
     Paint(Stroke),
     Continents(PastContinents),
-    Mountains(PastMountains),
-    Rivers(PastRivers),
+    /// The settings for the mountains or for the rivers.
+    Ground(PastSettings),
     /// The settings for the water, as they were before.
     Water(Water),
     /// Another map was created or opened.
@@ -59,8 +58,7 @@ impl Change {
         match self {
             Self::Paint(stroke) => Self::Paint(stroke.revert(world)),
             Self::Continents(past) => Self::Continents(past.bring_back(world)),
-            Self::Mountains(past) => Self::Mountains(past.bring_back(world)),
-            Self::Rivers(past) => Self::Rivers(past.bring_back(world)),
+            Self::Ground(past) => Self::Ground(past.bring_back(world)),
             Self::Water(past) => {
                 let mut water = world.resource_mut::<Water>();
                 Self::Water(std::mem::replace(&mut *water, past))
@@ -120,14 +118,19 @@ impl History {
         self.enter_new_state();
     }
 
-    /// Like `record`, for a slider or field that is being used. Only asks for the change if
-    /// it isn't part of the latest one.
-    pub fn record_adjustment(
+    /// Like `record`, for a change that may have been made with a slider or field. Then it only
+    /// asks for the change if it isn't part of the latest one. `held` is whether the mouse
+    /// button is down.
+    pub fn record_with(
         &mut self,
-        control: Entity,
+        control: Option<Entity>,
         held: bool,
         change: impl FnOnce() -> Change,
     ) {
+        let Some(control) = control else {
+            self.record(change());
+            return;
+        };
         let goes_on = self.adjustment.as_ref().is_some_and(|latest| {
             latest.control == control && (latest.held || latest.time.elapsed() < PAUSE)
         });

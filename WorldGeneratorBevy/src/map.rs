@@ -1,5 +1,7 @@
 //! The world itself. Nothing in here knows how the map is drawn.
 
+use std::ops::Range;
+
 use bevy::prelude::*;
 
 use crate::{
@@ -62,6 +64,31 @@ pub enum Landform {
     Mountains,
 }
 
+/// What the user wants land to be like on a pixel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Form {
+    /// Not painted. It is what was generated there.
+    #[default]
+    Generated,
+    Lowland,
+    Hills,
+    Mountains,
+    /// A way through the mountains. Where there aren't any, it makes no difference.
+    Pass,
+}
+
+impl Form {
+    /// What land is like that was generated as something else, maybe.
+    pub fn over(self, generated: Landform) -> Landform {
+        match (self, generated) {
+            (Self::Lowland, _) => Landform::Lowland,
+            (Self::Hills, _) | (Self::Pass, Landform::Mountains) => Landform::Hills,
+            (Self::Mountains, _) => Landform::Mountains,
+            (Self::Generated | Self::Pass, generated) => generated,
+        }
+    }
+}
+
 /// The shape of the ground, pixel by pixel.
 #[derive(Default)]
 pub struct Relief {
@@ -90,12 +117,13 @@ impl Relief {
     }
 }
 
-/// What the user has painted on a pixel. Both parts are there at the same time, but the depth
-/// only shows where there is water.
+/// What the user has painted on a pixel. All parts are there at the same time, but the depth only
+/// shows where there is water, and the form where there is land.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Paint {
     pub surface: Surface,
     pub depth: Depth,
+    pub form: Form,
 }
 
 /// Whether a pixel is land or water.
@@ -123,6 +151,11 @@ pub enum Depth {
 pub enum Layer {
     Surface,
     Depth,
+    Form,
+}
+
+impl Layer {
+    const ALL: [Self; 3] = [Self::Surface, Self::Depth, Self::Form];
 }
 
 impl Paint {
@@ -130,6 +163,7 @@ impl Paint {
         match layer {
             Layer::Surface => self.surface != Surface::Generated,
             Layer::Depth => self.depth != Depth::ByDistance,
+            Layer::Form => self.form != Form::Generated,
         }
     }
 
@@ -141,6 +175,10 @@ impl Paint {
             },
             Layer::Depth => Self {
                 depth: Depth::ByDistance,
+                ..self
+            },
+            Layer::Form => Self {
+                form: Form::Generated,
                 ..self
             },
         }
@@ -187,8 +225,10 @@ pub struct WorldMap {
     /// What the user has painted over that.
     paint: Vec<Paint>,
     /// How many pixels are painted in each layer.
-    painted: [usize; 2],
-    /// What the ground is like where there is land.
+    painted: [usize; Layer::ALL.len()],
+    /// Goes up whenever another form is painted anywhere.
+    forms_version: u64,
+    /// What the ground is like where there is land. Its landforms are the generated ones.
     relief: Relief,
     /// What comes of all of these together.
     elevations: Vec<Elevation>,
@@ -220,7 +260,8 @@ impl WorldMap {
             height,
             generated: vec![false; pixels],
             paint: vec![Paint::default(); pixels],
-            painted: [0; 2],
+            painted: [0; Layer::ALL.len()],
+            forms_version: 0,
             relief: Relief::flat(pixels),
             elevations: vec![SEA_LEVEL; pixels],
             distances: vec![FAR; pixels],
@@ -271,7 +312,7 @@ impl WorldMap {
                     if fresh >= SHORE {
                         return Terrain::FreshWater;
                     }
-                    return match landform {
+                    return match paint.form.over(*landform) {
                         Landform::Lowland => Terrain::Lowland,
                         Landform::Hills => Terrain::Hills,
                         Landform::Mountains => Terrain::Mountains,
@@ -300,6 +341,11 @@ impl WorldMap {
         } else {
             self.relief.fresh[index]
         }
+    }
+
+    /// What land is like on a pixel, or would be like if there were any.
+    pub fn landform(&self, index: usize) -> Landform {
+        self.paint[index].form.over(self.relief.landforms[index])
     }
 
     /// Whether there is land on a pixel, generated or painted. Lakes and rivers are on land.
@@ -364,22 +410,47 @@ impl WorldMap {
         self.set_layers(land, relief, paint);
     }
 
-    /// Replaces what the ground is like. Land stays where it is.
-    pub fn set_relief(&mut self, relief: Relief) {
+    /// Replaces what the ground is like. Land stays where it is. Returns the area that has every
+    /// pixel in it that is different now.
+    pub fn set_relief(&mut self, relief: Relief) -> URect {
         assert_eq!(relief.elevations.len(), self.elevations.len());
         assert_eq!(relief.landforms.len(), self.elevations.len());
         assert_eq!(relief.fresh.len(), self.elevations.len());
         assert_eq!(relief.on_paint.len(), self.elevations.len());
-        self.relief = relief;
+        let before = std::mem::replace(&mut self.relief, relief);
         self.combine_layers();
+        self.differences(&before)
+    }
+
+    /// The area in which the ground isn't what it was before.
+    fn differences(&self, before: &Relief) -> URect {
+        let after = &self.relief;
+        let is_same = |y: u32, columns: Range<u32>| {
+            let pixels = || self.index(columns.start, y)..self.index(columns.end, y);
+            before.elevations[pixels()] == after.elevations[pixels()]
+                && before.landforms[pixels()] == after.landforms[pixels()]
+                && before.fresh[pixels()] == after.fresh[pixels()]
+                && before.on_paint[pixels()] == after.on_paint[pixels()]
+        };
+        let mut area = URect::EMPTY;
+        // Most rows are the same from one end to the other, which is quick to find out.
+        for y in (0..self.height).filter(|&y| !is_same(y, 0..self.width)) {
+            let mut columns = 0..self.width;
+            let differs = |x: &u32| !is_same(y, *x..x + 1);
+            let first = columns.find(differs).unwrap_or(0);
+            let last = columns.rfind(differs).unwrap_or(first);
+            area = area.union(URect::new(first, y, last + 1, y + 1));
+        }
+        area
     }
 
     /// Replaces everything that is generated and all paint.
     pub fn set_layers(&mut self, generated: Vec<bool>, relief: Relief, paint: Vec<Paint>) {
         assert_eq!(generated.len(), self.elevations.len());
         assert_eq!(paint.len(), self.elevations.len());
-        self.painted = [Layer::Surface, Layer::Depth]
-            .map(|layer| paint.iter().filter(|paint| paint.has(layer)).count());
+        self.painted =
+            Layer::ALL.map(|layer| paint.iter().filter(|paint| paint.has(layer)).count());
+        self.forms_version += 1;
         self.generated = generated;
         self.paint = paint;
         self.set_relief(relief);
@@ -412,11 +483,11 @@ impl WorldMap {
     /// Paints a single pixel, or removes its paint.
     pub fn set_paint(&mut self, index: usize, paint: Paint) {
         let before = std::mem::replace(&mut self.paint[index], paint);
-        for (layer, painted) in [Layer::Surface, Layer::Depth]
-            .into_iter()
-            .zip(&mut self.painted)
-        {
+        for (layer, painted) in Layer::ALL.into_iter().zip(&mut self.painted) {
             *painted = *painted + usize::from(paint.has(layer)) - usize::from(before.has(layer));
+        }
+        if paint.form != before.form {
+            self.forms_version += 1;
         }
 
         let was_land = self.is_land(index);
@@ -430,6 +501,11 @@ impl WorldMap {
                 max: pixel + 1,
             });
         }
+    }
+
+    /// Is a different number after every change to the forms that are painted.
+    pub fn forms_version(&self) -> u64 {
+        self.forms_version
     }
 
     /// Whether there is paint in a layer anywhere.
@@ -458,6 +534,7 @@ mod tests {
     const UNPAINTED: Paint = Paint {
         surface: Surface::Generated,
         depth: Depth::ByDistance,
+        form: Form::Generated,
     };
     const LAND: Paint = Paint {
         surface: Surface::Land,
@@ -672,6 +749,7 @@ mod tests {
             Paint {
                 surface: Surface::Land,
                 depth: Depth::Deep,
+                form: Form::Generated,
             },
         );
         map.measure_distances();
@@ -687,6 +765,73 @@ mod tests {
         assert_eq!(picture(&map), "Lssddd");
         assert!(!map.is_painted(Layer::Depth));
         assert!(map.is_painted(Layer::Surface));
+    }
+
+    #[test]
+    fn a_painted_form_counts_more_than_the_generated_one_but_only_on_land() {
+        let mut map = WorldMap::new(6, 1);
+        set_land(&mut map, &[true, true, true, true, true, false]);
+        let landforms = [
+            Landform::Lowland,
+            Landform::Hills,
+            Landform::Mountains,
+            Landform::Mountains,
+            Landform::Hills,
+            Landform::Mountains,
+        ];
+        let relief = Relief {
+            landforms: landforms.to_vec(),
+            ..Relief::flat(6)
+        };
+        map.set_relief(relief);
+        assert_eq!(picture(&map), "LHMMHd");
+
+        let version = map.forms_version();
+        for (form, expected) in [
+            (Form::Lowland, "LLLLLd"),
+            (Form::Hills, "HHHHHd"),
+            (Form::Mountains, "MMMMMd"),
+            // This only leads through mountains.
+            (Form::Pass, "LHHHHd"),
+        ] {
+            for index in 0..6 {
+                map.set_paint(index, Paint { form, ..UNPAINTED });
+            }
+            assert_eq!(picture(&map), expected);
+        }
+        assert!(map.is_painted(Layer::Form) && !map.is_painted(Layer::Surface));
+        assert_ne!(map.forms_version(), version);
+        // The generated ones are still there.
+        assert_eq!(map.landform(2), Landform::Hills);
+        for index in 0..6 {
+            map.set_paint(index, UNPAINTED);
+        }
+        assert_eq!(picture(&map), "LHMMHd");
+        assert!(!map.is_painted(Layer::Form));
+
+        // Other paint has nothing to do with it.
+        let version = map.forms_version();
+        map.set_paint(0, WATER);
+        assert_eq!(map.forms_version(), version);
+    }
+
+    #[test]
+    fn a_new_relief_only_changes_what_is_different() {
+        let mut map = WorldMap::new(64, 64);
+        set_land(&mut map, &[true; 64 * 64]);
+        let relief = |changed: &[(u32, u32)]| {
+            let mut relief = Relief::flat(64 * 64);
+            for (x, y) in changed {
+                relief.elevations[(y * 64 + x) as usize] = 50;
+            }
+            relief
+        };
+        assert!(map.set_relief(relief(&[])).is_empty());
+        let area = map.set_relief(relief(&[(5, 7), (20, 40)]));
+        assert!(area.contains(UVec2::new(5, 7)) && area.contains(UVec2::new(20, 40)));
+        assert!(area.width() < 64 && area.height() < 64);
+        let area = map.set_relief(relief(&[(5, 7)]));
+        assert!(area.contains(UVec2::new(20, 40)) && !area.contains(UVec2::new(5, 7)));
     }
 
     #[test]

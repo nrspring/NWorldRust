@@ -35,8 +35,8 @@ const COURSES: usize = 40;
 const FOOT: f32 = 1.1;
 
 /// How fast the ground rises in the middle of a range, in hills and in lowlands.
-const MOUNTAINS_RISE: f32 = 6.4;
-const HILLS_RISE: f32 = 0.65;
+pub const MOUNTAINS_RISE: f32 = 6.4;
+pub const HILLS_RISE: f32 = 0.65;
 const LOWLANDS_RISE: f32 = 0.06;
 
 /// The course of a range from one end to the other.
@@ -261,7 +261,8 @@ impl Site<'_> {
                 let varied = 0.85 + 0.45 * variety.layered(along, 3, 0.55);
                 let fullness = 0.12 + 0.88 * range.fullness(point);
                 let power = range.strength * fullness * varied.clamp(0.3, 1.3);
-                let peak = 1.0 + 0.75 * peaks.layered(place / 24.0, 3, 0.55);
+                let uneven = 2.0 * self.settings.ruggedness;
+                let peak = 1.0 + 0.75 * uneven * peaks.layered(place / 24.0, 3, 0.55);
                 let core = (-0.55 * near.distance.powi(4)).exp();
                 rise += MOUNTAINS_RISE * power * core * peak.max(0.25);
                 if range.at_sea != [false; 2] {

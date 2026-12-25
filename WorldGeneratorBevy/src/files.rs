@@ -14,11 +14,12 @@ use rfd::AsyncFileDialog;
 use crate::{
     TITLE,
     generation::{Continents, Work},
+    ground::{GroundWork, PastGround},
     history::{Change, History},
     map::{CreateMap, Layer, MapChanged, MapOpened, Paint, Relief, WorldMap},
-    mountains::{MountainWork, Mountains},
+    mountains::Mountains,
     paint::Painting,
-    rivers::{RiverWork, Rivers},
+    rivers::Rivers,
     saved_map::{self, EXTENSION, PackedMap, SavedMap},
     shortcuts::Shortcuts,
     water::Water,
@@ -136,7 +137,8 @@ impl Unsaved<'_> {
         let is_blank = self.file.path.is_none()
             && !self.continents.added
             && !map.is_painted(Layer::Surface)
-            && !map.is_painted(Layer::Depth);
+            && !map.is_painted(Layer::Depth)
+            && !map.is_painted(Layer::Form);
         // The history only gets to know about a stroke when it is finished.
         let is_changed = self.painting.is_busy() || !self.file.is_up_to_date(&self.history);
         is_changed && !is_blank
@@ -242,9 +244,8 @@ struct Mapped<'w> {
     work: Res<'w, Work>,
     water: Res<'w, Water>,
     mountains: Res<'w, Mountains>,
-    mountain_work: Res<'w, MountainWork>,
     rivers: Res<'w, Rivers>,
-    river_work: Res<'w, RiverWork>,
+    ground: Res<'w, GroundWork>,
 }
 
 impl Mapped<'_> {
@@ -255,9 +256,8 @@ impl Mapped<'_> {
             self.work.grown(),
             &self.water,
             &self.mountains,
-            self.mountain_work.raised(),
             &self.rivers,
-            self.river_work.laid(),
+            PastGround::now(&self.ground, &self.map),
         )
     }
 }
@@ -299,12 +299,11 @@ fn create_map(
             added: false,
             ..mountains.clone()
         },
-        raised: None,
         rivers: Rivers {
-            added: false,
-            ..rivers.clone()
+            settings: rivers.settings.clone(),
+            ..default()
         },
-        laid: None,
+        ground: PastGround::default(),
         relief: Relief::flat(pixels),
     };
     commands.queue(|world: &mut World| open_map(world, map, None));
@@ -366,8 +365,7 @@ fn replace_map(
     world.insert_resource(next.mountains);
     world.insert_resource(next.rivers);
     world.resource_mut::<Work>().resume(next.grown);
-    world.resource_mut::<MountainWork>().resume(next.raised);
-    world.resource_mut::<RiverWork>().resume(next.laid);
+    next.ground.resume(world);
 
     let mut file = world.resource_mut::<MapFile>();
     file.problem = None;
@@ -405,12 +403,12 @@ mod tests {
 
     use super::*;
     use crate::{
+        by_hand::{ByHand, What},
         generation::EditContinents,
+        ground::EditGround,
         history::{Direction, go},
-        map::{Depth, Surface, Terrain},
-        mountains::EditMountains,
-        rivers::EditRivers,
-        testing::{self, Folder, app, paint, save, settle, terrain},
+        map::{Depth, Form, Surface, Terrain},
+        testing::{self, Folder, app, paint, paint_form, save, settle, terrain},
     };
 
     const WATER: Water = Water {
@@ -431,8 +429,8 @@ mod tests {
             })
             .unwrap();
         app.world_mut()
-            .run_system_once(|mut edit: EditMountains| {
-                edit.apply(None, |mountains| {
+            .run_system_once(|mut edit: EditGround| {
+                edit.mountains(None, |mountains| {
                     mountains.added = true;
                     mountains.settings.seed = 77;
                     mountains.settings.mountains = 0.3;
@@ -440,17 +438,32 @@ mod tests {
             })
             .unwrap();
         app.world_mut()
-            .run_system_once(|mut edit: EditRivers| {
-                edit.apply(None, |rivers| {
+            .run_system_once(|mut edit: EditGround| {
+                edit.rivers(None, |rivers| {
                     rivers.added = true;
                     rivers.settings.seed = 99;
                     rivers.settings.lakes = 20;
+                    rivers.by_hand.push(ByHand {
+                        x: 60,
+                        y: 40,
+                        what: What::Lake { width: 12 },
+                    });
                 });
             })
             .unwrap();
         settle(app);
         paint(app, 4800..4830, Surface::Land);
         paint(app, 4830..4850, Surface::Water);
+        let map = app.world().resource::<WorldMap>();
+        let land: Vec<usize> = (0..9600).filter(|&index| map.is_land(index)).collect();
+        for (part, form) in land.chunks(land.len() / 9).zip([
+            Form::Mountains,
+            Form::Lowland,
+            Form::Hills,
+            Form::Pass,
+        ]) {
+            paint_form(app, part.iter().copied(), form);
+        }
         *app.world_mut().resource_mut::<Water>() = WATER;
         let mut map = app.world_mut().resource_mut::<WorldMap>();
         for (pixels, depth) in [(100..160, Depth::Shallow), (4830..4840, Depth::Deep)] {
@@ -494,11 +507,11 @@ mod tests {
         assert_eq!(elevations(&second), elevations(&first));
         let mountains = |app: &App| app.world().resource::<Mountains>().clone();
         assert_eq!(mountains(&second), mountains(&first));
-        assert!(second.world().resource::<MountainWork>().raised().is_some());
+        let ground = second.world().resource::<GroundWork>().ground();
+        assert!(ground.raised.is_some() && ground.molded.is_some() && ground.laid.is_some());
         assert!(terrain(&second).contains(&Terrain::FreshWater));
         let rivers = |app: &App| app.world().resource::<Rivers>().clone();
         assert_eq!(rivers(&second), rivers(&first));
-        assert!(second.world().resource::<RiverWork>().laid().is_some());
         let shores = |app: &App| {
             let map = app.world().resource::<WorldMap>();
             let pixels = 0..map.elevations().len();
@@ -515,7 +528,7 @@ mod tests {
             for index in 0..map.index(0, map.height()) {
                 map.set_paint(index, Paint::default());
             }
-            app.update();
+            settle(app);
         }
         assert_eq!(terrain(&second), terrain(&first));
 

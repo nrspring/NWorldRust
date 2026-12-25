@@ -182,6 +182,10 @@ fn inside_fresh(position: vec2<f32>) -> f32 {
     return (value * 255.0 - SHORE) / FRESH_PER_PIXEL;
 }
 
+// The same as `BARE` in `picture.rs`.
+const BARE_FROM: f32 = 1.2;
+const BARE_TO: f32 = 2.0;
+
 fn light_on(up: vec3<f32>) -> f32 {
     return (look.shade + max(dot(up, look.sun), 0.0)) / (look.shade + look.sun.y);
 }
@@ -216,12 +220,14 @@ fn close_up(position: vec2<f32>, height: f32, footprint: f32) -> vec4<f32> {
     color = mix(color, look.hills * vec3(1.45, 1.4, 1.35), 0.7 * max(beach, bank));
     let rock = look.mountains * (1.0 + 0.35 * rough.x + 0.12 * patches + 0.3 * fine.x);
     color = mix(color, rock, mountains);
-    let snow = smoothstep(0.9, 1.1, height / look.snow_line + 0.12 * rough.x);
-    color = mix(color, look.snow, snow * mountains);
 
     let bumps = rough.yz * mix(mix(0.03, 0.09, hills), 0.25, mountains)
         + fine.yz * mix(mix(0.008, 0.012, hills), 0.03, mountains);
     let slope = slope_at(position) + bumps;
+    // There is no hold for snow where it is too steep.
+    let bare = smoothstep(BARE_FROM, BARE_TO, length(slope));
+    let snow = smoothstep(0.9, 1.1, height / look.snow_line + 0.12 * rough.x) * (1.0 - bare);
+    color = mix(color, look.snow, snow * mountains);
     color *= light_on(normalize(vec3(-slope.x, 1.0, -slope.y)));
 
     // Shallow water gets deeper toward the open sea.

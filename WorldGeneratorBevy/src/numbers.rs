@@ -46,6 +46,22 @@ pub fn unpack(text: &str, width: usize, count: usize) -> Option<Vec<i16>> {
     (numbers.len() == count).then_some(numbers)
 }
 
+/// Writes down by how much some numbers have changed.
+pub fn pack_changes(before: &[i16], after: &[i16], width: usize) -> String {
+    let changes = before.iter().zip(after);
+    let changes: Vec<i16> = changes.map(|(before, after)| after - before).collect();
+    pack(&changes, width)
+}
+
+/// Changes the numbers from before into those from after. Fails if they are other ones.
+pub fn apply_changes(text: &str, numbers: &mut [i16], width: usize) -> Option<()> {
+    let changes = unpack(text, width, numbers.len())?;
+    for (number, change) in numbers.iter_mut().zip(changes) {
+        *number = number.checked_add(change)?;
+    }
+    Some(())
+}
+
 /// What a number probably is, going by the ones before it.
 fn guess(numbers: &[i16], index: usize, width: usize) -> i32 {
     let at = |index: usize| i32::from(numbers[index]);

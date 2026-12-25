@@ -16,14 +16,14 @@ use crate::{
 };
 
 /// How steep the way up is at most.
-const GRADE: f32 = 0.16;
+pub const GRADE: f32 = 0.16;
 
 /// How steep the sides are.
-const SIDES: f32 = 0.8;
+pub const SIDES: f32 = 0.8;
 
 /// How far from the floor its sides can reach, in units. By then they are higher than anything
 /// around them.
-const SIDES_REACH: f32 = 60.0;
+pub const SIDES_REACH: f32 = 60.0;
 
 /// Passes start and end where it isn't mountainous. If there are fewer mountains than this in
 /// between, in units, then there is a way already.

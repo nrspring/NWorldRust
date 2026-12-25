@@ -28,11 +28,18 @@ impl Flow {
     /// a pond until it runs over the lowest place in its shore.
     ///
     /// Water only leaves the land where there is some sea on the grid, so there has to be some
-    /// around all land.
-    pub fn new(grid: &Grid, land: &[bool], heights: &[f32], seed: u32) -> Self {
+    /// around all land. Each cell needs a number of its own, which must not change when the grid
+    /// becomes another part of the same map.
+    pub fn new(
+        grid: &Grid,
+        land: &[bool],
+        heights: &[f32],
+        number_of: impl Fn(usize) -> u32,
+        seed: u32,
+    ) -> Self {
         // Without this, rivers would all run in the eight directions of the grid.
         let shift = |index: usize| {
-            let mut bits = (index as u32 ^ seed.rotate_left(16)).wrapping_mul(0x9E37_79B1);
+            let mut bits = (number_of(index) ^ seed.rotate_left(16)).wrapping_mul(0x9E37_79B1);
             bits = (bits ^ (bits >> 15)).wrapping_mul(0x2C1B_3C6D);
             bits ^= bits >> 13;
             let share = |bits: u32| (bits & 0xFFFF) as f32 / 65536.0 - 0.5;
@@ -119,7 +126,7 @@ mod tests {
             let (x, y) = place(index);
             if is_hollow(x, y) { 1.0 } else { x as f32 }
         });
-        let flow = Flow::new(&grid, &land, &heights, 5);
+        let flow = Flow::new(&grid, &land, &heights, |index| index as u32, 5);
 
         assert_eq!(
             flow.streams.len(),

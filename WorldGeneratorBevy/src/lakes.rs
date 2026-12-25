@@ -26,6 +26,21 @@ const MOST_WATER: f32 = 6.0;
 /// If there is no room for a lake, it gets smaller in these steps before it is given up.
 const SHRUNK: [f32; 6] = [1.0, 0.8, 0.64, 0.5, 0.4, 0.3];
 
+/// How far from the middle of a lake that the user makes the stream can be that flows through it,
+/// and how far from there it leaves the lake, compared to half its width.
+const THROUGH: f32 = 0.6;
+const OUTLET: f32 = 0.85;
+
+/// How deep the ground is dug out for such a lake, compared to half its width. There is a least
+/// and a most, in units.
+const CUT_BY_HAND: f32 = 0.12;
+const CUTS_BY_HAND: (f32, f32) = (1.2, 4.0);
+
+/// How much higher such a lake can be than the ground where it ends, in units. It gets as high as
+/// it takes to have room, but only if that makes it larger by at least this factor.
+const RISES: [f32; 7] = [0.1, 0.2, 0.4, 0.7, 1.1, 1.6, 2.2];
+const WORTH_IT: f32 = 1.05;
+
 /// The least open land between two lakes, and between a lake and the sea, in units.
 const APART: f32 = 8.0;
 
@@ -35,6 +50,10 @@ const FEWEST_PIXELS: usize = 12;
 /// Streams with less water than this can end in a lake even if they went elsewhere before. The
 /// number is the area that the water comes from, in square units.
 const LARGEST_TAKEN: f32 = 250.0;
+const LARGEST_TAKEN_BY_HAND: f32 = 1500.0;
+
+/// That is only so where the ground isn't lower than the lake by more than this, in units.
+const LOWER: f32 = 0.5;
 
 /// How far around a lake the ground can be changed to fit, in units.
 const SHORES: f32 = 6.0;
@@ -44,6 +63,8 @@ const SHORES: f32 = 6.0;
 pub struct Plan {
     /// The stream that leaves it.
     pub outlet: u32,
+    /// The middle, if the lake is round. Otherwise it follows the valley.
+    center: Option<Vec2>,
     /// How far it reaches up the valley.
     pub length: f32,
     half_width: f32,
@@ -82,6 +103,7 @@ pub fn choose_lakes(site: &Site, random: &mut Rng) -> Vec<Plan> {
             };
             let plan = Plan {
                 outlet: NOWHERE,
+                center: None,
                 length,
                 half_width: half_width.max(2.5 * site.pixels.cell),
                 cut,
@@ -98,6 +120,52 @@ pub fn choose_lakes(site: &Site, random: &mut Rng) -> Vec<Plan> {
 }
 
 impl Plan {
+    /// A lake around a place that the user chose. There can't be any right at the coast.
+    pub fn around(site: &Site, center: Vec2, width: f32, seed: u32) -> Option<Self> {
+        let half_width = (width / 2.0).max(2.5 * site.pixels.cell);
+        let is_within = |stream: u32, reach: f32| {
+            let reach = reach.max(2.0 * site.grid.cell);
+            site.place(stream).distance(center) < reach && site.coast[site.cell(stream)] >= SHORES
+        };
+        // The bottom of a valley is where most of the water is.
+        let area = |stream: u32| site.flow.streams[stream as usize].area;
+        let bottom = (0..site.flow.streams.len() as u32)
+            .filter(|&stream| is_within(stream, THROUGH * half_width))
+            .max_by(|&a, &b| area(a).total_cmp(&area(b)))?;
+        let down_the_valley = site.downstream(bottom);
+        let inside = down_the_valley.take_while(|&stream| is_within(stream, OUTLET * half_width));
+        let (least, most) = CUTS_BY_HAND;
+        Some(Self {
+            outlet: inside.last().unwrap_or(bottom),
+            center: Some(center),
+            length: 2.0 * OUTLET * half_width,
+            half_width,
+            cut: (CUT_BY_HAND * half_width).clamp(least, most),
+            seed,
+        })
+    }
+
+    /// Whether another lake would be about where this one is.
+    pub fn is_near(&self, site: &Site, other: &Self) -> bool {
+        let ((middle, reach), (other, its_reach)) =
+            (self.surroundings(site), other.surroundings(site));
+        middle.distance(other) < reach + its_reach
+    }
+
+    /// How far a place is from the middle of the lake, compared to how far the lake reaches.
+    pub fn farness(&self, site: &Site, place: Vec2) -> f32 {
+        if let Some(center) = self.center {
+            return center.distance(place) / self.half_width;
+        }
+        let mut gone = 0.0;
+        let up_the_valley = site.upstream(self.outlet).take_while(|&stream| {
+            gone += site.flow.streams[stream as usize].length;
+            gone <= self.length + site.grid.cell
+        });
+        let middle: Vec<Vec2> = up_the_valley.map(|stream| site.place(stream)).collect();
+        distance_to(&middle, place) / self.half_width
+    }
+
     /// Looks for a good place that isn't taken.
     fn settle(
         self,
@@ -155,6 +223,9 @@ impl Plan {
 
     /// The middle of the lake, and how far it reaches from there.
     fn surroundings(&self, site: &Site) -> (Vec2, f32) {
+        if let Some(center) = self.center {
+            return (center, self.half_width);
+        }
         let outlet = site.place(self.outlet);
         let end = self.end(site).map_or(outlet, |end| site.place(end));
         let reach = outlet.distance(end) / 2.0 + self.half_width;
@@ -167,7 +238,7 @@ pub struct Lake {
     /// How high the water is.
     pub level: f32,
     plan: Plan,
-    /// The middle of the lake, from where the water leaves it up the valley.
+    /// The middle of the lake, which is a line if it follows a valley.
     middle: Vec<Vec2>,
     /// The part of the coarse grid around the lake, as a grid of its own.
     around: Grid,
@@ -179,8 +250,26 @@ pub struct Lake {
 }
 
 impl Lake {
-    /// `middle` is where the stream runs that the lake is on, from the outlet upwards.
-    pub fn new(site: &Site, plan: Plan, middle: Vec<Vec2>, level: f32) -> Self {
+    /// A lake whose water can leave it at some level. If the user made it, it can be higher than
+    /// that, because the wide lake that the user asked for may not fit into the valley otherwise.
+    pub fn settled(site: &Site, plan: Plan, valley: Vec<Vec2>, level: f32) -> Self {
+        let mut lake = Self::new(site, plan, valley, level);
+        if let Some(center) = plan.center {
+            let mut size = lake.size(site, center);
+            for rise in RISES {
+                let higher = Self::new(site, plan, Vec::new(), level + rise);
+                let its_size = higher.size(site, center);
+                if its_size > WORTH_IT * size {
+                    (lake, size) = (higher, its_size);
+                }
+            }
+        }
+        lake
+    }
+
+    /// `valley` is where the stream runs that the lake is on, from the outlet upwards.
+    pub fn new(site: &Site, plan: Plan, valley: Vec<Vec2>, level: f32) -> Self {
+        let middle = plan.center.map_or(valley, |center| vec![center]);
         let cells = &site.grid;
         let reach = 1.8 * plan.half_width + SHORES;
         let low = middle.iter().copied().reduce(Vec2::min).unwrap_or_default();
@@ -205,11 +294,18 @@ impl Lake {
             .filter(|(stream, _)| *stream != NOWHERE)
             .collect();
         streams.sort_unstable();
-        let small = LARGEST_TAKEN.min(site.spring());
+        let small = match plan.center {
+            Some(_) => LARGEST_TAKEN_BY_HAND,
+            None => LARGEST_TAKEN.min(site.spring()),
+        };
         let mut own = vec![0.0; around.len()];
         for (stream, index) in streams {
             let Stream { into, area, .. } = site.flow.streams[stream as usize];
-            let is_free = || area < small && site.coast[site.cell(stream)] > APART;
+            let is_free = || {
+                area < small
+                    && site.coast[site.cell(stream)] > APART
+                    && site.height(site.place(stream)) > level - LOWER
+            };
             let flows_in = || {
                 let cell = site.cell(into);
                 let x = (cell % cells.width).checked_sub(left)?;
@@ -229,6 +325,24 @@ impl Lake {
             around,
             bays: Noise::new(plan.seed),
         }
+    }
+
+    /// Roughly how large the lake is. It counts more if it reaches the place where it should be.
+    fn size(&self, site: &Site, center: Vec2) -> f32 {
+        let depths = self.around.fill(|index| {
+            let place = self.corner + self.around.center(index);
+            self.depth(place, site.height(place))
+        });
+        let waters = self.around.areas(|index| depths[index] > 0.0, true);
+        let largest = waters.sizes.iter().max().map_or(0, |size| *size);
+        let there = waters.size_at(self.around.index_at(center - self.corner));
+        largest as f32 + 2.0 * there as f32
+    }
+
+    /// Whether another lake whose water would leave it at a place comes so close that there is
+    /// no land in between.
+    pub fn touches(&self, outlet: Vec2, other: &Plan) -> bool {
+        distance_to(&self.middle, outlet) < self.plan.half_width + other.half_width
     }
 
     /// Whether the lake is at a place.
@@ -298,7 +412,10 @@ impl Lake {
 
 /// How far a place is from a line.
 fn distance_to(line: &[Vec2], place: Vec2) -> f32 {
-    let mut nearest = line[0].distance_squared(place);
+    let Some(start) = line.first() else {
+        return f32::INFINITY;
+    };
+    let mut nearest = start.distance_squared(place);
     for pair in line.windows(2) {
         let way = pair[1] - pair[0];
         let offset = place - pair[0];

@@ -1,4 +1,5 @@
 mod brush;
+mod by_hand;
 mod camera;
 mod closing;
 mod continents;
@@ -11,6 +12,7 @@ mod flow;
 mod fps;
 mod generation;
 mod grid;
+mod ground;
 mod history;
 mod lakes;
 mod landforms;
@@ -18,6 +20,7 @@ mod landscape;
 mod map;
 mod menu;
 mod minimap;
+mod molding;
 mod mountains;
 mod noise;
 mod numbers;
@@ -26,10 +29,12 @@ mod paint;
 mod passes;
 mod picture;
 mod ranges;
+mod river_tools;
 mod rivers;
 mod runs;
 mod saved_map;
 mod shallows;
+mod shared;
 mod shortcuts;
 mod sight;
 mod sky;
@@ -47,14 +52,14 @@ use controls::ControlsPlugin;
 use files::FilesPlugin;
 use fps::FpsPlugin;
 use generation::GenerationPlugin;
+use ground::GroundPlugin;
 use history::HistoryPlugin;
 use map::MapPlugin;
 use menu::MenuPlugin;
 use minimap::MinimapPlugin;
-use mountains::MountainsPlugin;
 use paint::PaintPlugin;
 use picture::PicturePlugin;
-use rivers::RiversPlugin;
+use river_tools::RiverToolsPlugin;
 use sky::SkyPlugin;
 use surface::SurfacePlugin;
 use water::WaterPlugin;
@@ -84,9 +89,9 @@ fn main() {
             CameraPlugin,
             ControlsPlugin,
             MinimapPlugin,
-            (GenerationPlugin, MountainsPlugin, RiversPlugin),
+            (GenerationPlugin, GroundPlugin),
             WaterPlugin,
-            PaintPlugin,
+            (PaintPlugin, RiverToolsPlugin),
             HistoryPlugin,
             FilesPlugin,
             ClosingPlugin,

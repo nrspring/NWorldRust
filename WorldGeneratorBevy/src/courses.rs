@@ -8,9 +8,10 @@ use std::f32::consts::TAU;
 use bevy::math::Vec2;
 
 use crate::{
+    by_hand::Wishes,
     flow::Stream,
     grid::{NOWHERE, smooth_step},
-    lakes::{Lake, Plan},
+    lakes::Lake,
     noise::{Noise, Rng},
     waterways::Site,
 };
@@ -64,8 +65,9 @@ struct Route {
 }
 
 /// Returns the rivers, and the lakes on them.
-pub fn lay_courses(site: &Site, plans: &[Plan], random: &Rng) -> (Vec<Course>, Vec<Lake>) {
-    let routes = find_routes(site, plans);
+pub fn lay_courses(site: &Site, wishes: &Wishes, random: &Rng) -> (Vec<Course>, Vec<Lake>) {
+    let plans = &wishes.lakes;
+    let routes = find_routes(site, wishes);
     // Which river there is in each cell, for keeping them apart.
     let mut river_at = vec![NOWHERE; site.grid.len()];
     for (number, route) in (0..).zip(&routes) {
@@ -76,8 +78,9 @@ pub fn lay_courses(site: &Site, plans: &[Plan], random: &Rng) -> (Vec<Course>, V
 
     let mut courses: Vec<Course> = Vec::new();
     let mut lakes: Vec<Lake> = Vec::new();
-    for (number, route) in routes.iter().enumerate() {
-        let mut random = random.fork(number);
+    for route in &routes {
+        // A river stays the same when there are others that weren't there before.
+        let mut random = random.fork(site.cell(route.streams[0]));
         // Every course has an additional point at the start, where the river ends.
         let (mouth, level) = match route.into {
             Some((river, stream)) => {
@@ -115,7 +118,13 @@ pub fn lay_courses(site: &Site, plans: &[Plan], random: &Rng) -> (Vec<Course>, V
             let middle = std::iter::once(points[index].place)
                 .chain(up_the_valley.map(|pair| pair[1].place))
                 .collect();
-            let lake = Lake::new(site, *plan, middle, points[index].level);
+            // Two lakes that touch each other become one.
+            let place = points[index].place;
+            let lower = lakes.iter().find(|lake| lake.touches(place, plan));
+            let lake = match lower {
+                Some(lower) => Lake::new(site, *plan, middle, lower.level),
+                None => Lake::settled(site, *plan, middle, points[index].level),
+            };
             settle_in_lakes(site, &mut points, std::slice::from_ref(&lake));
             lakes.push(lake);
         }
@@ -159,8 +168,8 @@ fn level_out(points: &mut [Point]) {
     }
 }
 
-/// Finds the rivers. Every one comes after the one that it flows into.
-fn find_routes(site: &Site, plans: &[Plan]) -> Vec<Route> {
+/// Finds out which streams are rivers.
+pub fn mark_rivers(site: &Site, wishes: &Wishes) -> Vec<bool> {
     let streams = &site.flow.streams;
     let spring = site.spring();
     let is_steep = |stream: &Stream| site.steepness[stream.cell as usize] > TOO_STEEP;
@@ -168,7 +177,7 @@ fn find_routes(site: &Site, plans: &[Plan]) -> Vec<Route> {
     if site.settings.rivers > 0.0 {
         for (number, stream) in streams.iter().enumerate().rev() {
             // What flows into this one has already been here.
-            if stream.area >= spring && (is_river[number] || !is_steep(stream)) {
+            if site.water[number] >= spring && (is_river[number] || !is_steep(stream)) {
                 is_river[number] = true;
                 if stream.into != NOWHERE {
                     is_river[stream.into as usize] = true;
@@ -176,8 +185,13 @@ fn find_routes(site: &Site, plans: &[Plan]) -> Vec<Route> {
             }
         }
     }
+    for &spring in &wishes.springs {
+        for stream in site.downstream(spring) {
+            is_river[stream as usize] = true;
+        }
+    }
     // Every lake has a river that flows into it, and one that leaves it.
-    for plan in plans {
+    for plan in &wishes.lakes {
         let mut gone = 0.0;
         let feeders = site.upstream(plan.outlet).take_while(|&stream| {
             let stream = &streams[stream as usize];
@@ -188,8 +202,24 @@ fn find_routes(site: &Site, plans: &[Plan]) -> Vec<Route> {
             is_river[stream as usize] = true;
         }
     }
+    is_river
+}
 
-    // Streams are in order from the coast upwards. A river goes on with the largest stream that
+/// Finds the rivers. Every one comes after the one that it flows into.
+fn find_routes(site: &Site, wishes: &Wishes) -> Vec<Route> {
+    let streams = &site.flow.streams;
+    let is_river = mark_rivers(site, wishes);
+    let mut feeders = vec![NOWHERE; streams.len()];
+    for (number, stream) in streams.iter().enumerate() {
+        if is_river[number] && stream.into != NOWHERE {
+            let feeder = &mut feeders[stream.into as usize];
+            if *feeder == NOWHERE || site.water[*feeder as usize] < site.water[number] {
+                *feeder = number as u32;
+            }
+        }
+    }
+
+    // Streams are in order from the coast upwards. A river goes on with the largest one that
     // flows into it, and the others are rivers of their own.
     let mut routes: Vec<Route> = Vec::new();
     let mut part_of = vec![None; streams.len()];
@@ -197,10 +227,9 @@ fn find_routes(site: &Site, plans: &[Plan]) -> Vec<Route> {
         if !is_river[number] || part_of[number].is_some() {
             continue;
         }
-        let route: Vec<u32> = site
-            .upstream(number as u32)
-            .take_while(|&stream| is_river[stream as usize])
-            .collect();
+        let further_up =
+            |&stream: &u32| Some(feeders[stream as usize]).filter(|&feeder| feeder != NOWHERE);
+        let route: Vec<u32> = std::iter::successors(Some(number as u32), further_up).collect();
         for (index, &stream) in route.iter().enumerate() {
             part_of[stream as usize] = Some((routes.len(), index));
         }
@@ -218,10 +247,10 @@ fn find_routes(site: &Site, plans: &[Plan]) -> Vec<Route> {
     let mut stays = vec![false; routes.len()];
     for (number, route) in routes.iter().enumerate().rev() {
         let length = |&stream: &u32| streams[stream as usize].length;
-        let has_lake = plans
-            .iter()
-            .any(|plan| route.streams.contains(&plan.outlet));
-        stays[number] |= has_lake || route.streams.iter().map(length).sum::<f32>() >= SHORTEST;
+        let is_here = |stream: &u32| route.streams.contains(stream);
+        let is_wanted = wishes.springs.iter().any(is_here)
+            || wishes.lakes.iter().any(|plan| is_here(&plan.outlet));
+        stays[number] |= is_wanted || route.streams.iter().map(length).sum::<f32>() >= SHORTEST;
         if let Some((into, _)) = route.into {
             stays[into] |= stays[number];
         }
@@ -259,16 +288,14 @@ impl Site<'_> {
         let (narrow, wide) = WIDTHS;
         let widest = narrow + (wide - narrow) * self.settings.width;
         let uneven = Noise::new(random.seed());
-        let streams = || {
-            let streams = route.streams.iter();
-            streams.map(|&stream| &self.flow.streams[stream as usize])
-        };
-        let length: f32 = streams().map(|stream| stream.length).sum();
+        let streams = route.streams.iter().map(|&stream| stream as usize);
+        let length_of = |stream: usize| self.flow.streams[stream].length;
+        let length: f32 = streams.clone().map(length_of).sum();
         let mut gone = 0.0;
-        let mut widths: Vec<f32> = streams()
+        let mut widths: Vec<f32> = streams
             .map(|stream| {
-                gone += stream.length;
-                let usual = widest * (stream.area / WIDE_FROM).powf(0.42);
+                gone += length_of(stream);
+                let usual = widest * (self.water[stream] / WIDE_FROM).powf(0.42);
                 let varied = 1.0 + 0.3 * uneven.layered(Vec2::new(gone / 14.0, 0.5), 2, 0.5);
                 // Narrow at the spring, and wide where it meets the sea.
                 let grown = 0.1 + 0.9 * smooth_step(-2.0, 22.0, length - gone);
@@ -327,6 +354,15 @@ impl Site<'_> {
         }
         smooth(&mut places, 3);
         places
+    }
+
+    /// The farthest that the water of a river can be from one of its streams.
+    pub fn farthest_off(&self, stream: u32) -> f32 {
+        let (narrow, wide) = WIDTHS;
+        let widest = narrow + (wide - narrow) * self.settings.width;
+        let width = 1.3 * widest * (self.water[stream as usize] / WIDE_FROM).powf(0.42);
+        let sideways = 1.6 * self.settings.winding * (2.0 + 2.2 * width);
+        width / 2.0 + sideways.min(ROOM * self.coast[self.cell(stream)])
     }
 
     /// How far it is from a cell with a river to another river or to the sea, if that is less

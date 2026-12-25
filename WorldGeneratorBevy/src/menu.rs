@@ -1,7 +1,7 @@
 //! The menus at the top of the window. The first creates, opens and saves maps, and the others
 //! are for the land on the map, the mountains and the rivers on it, the depth of the sea, and the
-//! way to look at all of that. Land and water have a page for what the program generates, and one
-//! for painting by hand.
+//! way to look at all of that. Most of them have a page for what the program generates, and one
+//! for painting or placing things by hand.
 //!
 //! A menu opens below its button, and only one is open at a time. The buttons to undo and redo
 //! are next to them.
@@ -9,7 +9,7 @@
 use std::hash::{BuildHasher, RandomState};
 
 use bevy::{
-    ecs::system::SystemParam,
+    ecs::{component::Mutable, system::SystemParam},
     input::{ButtonState, keyboard::KeyboardInput},
     input_focus::{
         AutoFocus, FocusedInput, InputFocus,
@@ -27,13 +27,15 @@ use crate::{
     continents::ContinentSettings,
     files::{FileAction, MapFile},
     generation::{Continents, EditContinents, Work},
+    ground::{EditGround, GroundWork},
     history::{self, Direction, History},
     landscape::MountainSettings,
-    map::{CreateMap, Depth, Layer, MAP_SIDE, MapOpened, Surface, Terrain, WorldMap},
-    mountains::{EditMountains, MountainWork, Mountains},
+    map::{CreateMap, Depth, Form, Layer, MAP_SIDE, MapOpened, Surface, Terrain, WorldMap},
+    mountains::Mountains,
     paint::ClearPaint,
     picture::color,
-    rivers::{EditRivers, RiverWork, Rivers},
+    river_tools::{RiverTools, Tool},
+    rivers::Rivers,
     water::{EditWater, Water},
     waterways::RiverSettings,
     widgets::{
@@ -61,11 +63,14 @@ impl Plugin for MenuPlugin {
             .add_systems(
                 Update,
                 (
-                    (show_parts, start_or_stop_painting).run_if(resource_changed::<Menus>),
+                    (show_parts, choose_what_clicks_do).run_if(resource_changed::<Menus>),
                     light_choices,
                     check_size,
                     check_directions,
-                    check_clear.run_if(resource_exists::<WorldMap>),
+                    (
+                        check_clear.run_if(resource_exists::<WorldMap>),
+                        check_clear_by_hand,
+                    ),
                     check_file_actions,
                     show_file_status,
                     show_file_problem.run_if(resource_changed::<MapFile>),
@@ -73,7 +78,10 @@ impl Plugin for MenuPlugin {
                     show_settings::<Mountains>.run_if(resource_changed::<Mountains>),
                     show_settings::<Rivers>.run_if(resource_changed::<Rivers>),
                     show_settings::<Water>.run_if(resource_changed::<Water>),
-                    show_settings::<Brush>.run_if(resource_changed::<Brush>),
+                    (
+                        show_settings::<Brush>.run_if(resource_changed::<Brush>),
+                        show_settings::<RiverTools>.run_if(resource_changed::<RiverTools>),
+                    ),
                     show_add_captions,
                     show_seed,
                     (show_status, show_mountain_status, show_river_status),
@@ -86,7 +94,8 @@ impl Plugin for MenuPlugin {
             .add_observer(on_mountains_slider_moved)
             .add_observer(on_rivers_slider_moved)
             .add_observer(on_water_slider_moved)
-            .add_observer(on_brush_slider_moved);
+            .add_observer(on_tool_slider_moved::<Brush>)
+            .add_observer(on_tool_slider_moved::<RiverTools>);
     }
 }
 
@@ -100,12 +109,13 @@ enum Menu {
     View,
 }
 
-/// The pages of the land menu and the water menu. Both show the same one, so the user can go on
-/// painting in the other.
+/// The pages of a menu. All menus that have them show the same one, so the user can go on
+/// painting in another.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Generate,
-    Paint,
+    /// Painting, or placing things.
+    ByHand,
 }
 
 #[derive(Resource)]
@@ -122,18 +132,28 @@ enum Choice {
     Page(Page),
     Surface(Surface),
     Depth(Depth),
+    Form(Form),
     Shape(Shape),
+    Tool(Tool),
     /// Whether the view tilts when it gets closer.
     Tilts(bool),
 }
 
 impl Choice {
-    fn is_made(self, menus: &Menus, brush: &Brush, outlook: &Outlook) -> bool {
+    fn is_made(
+        self,
+        menus: &Menus,
+        brush: &Brush,
+        river_tools: &RiverTools,
+        outlook: &Outlook,
+    ) -> bool {
         match self {
             Self::Menu(menu) => menus.open == Some(menu),
             Self::Page(page) => menus.page == page,
             Self::Surface(surface) => brush.surface == surface,
             Self::Depth(depth) => brush.depth == depth,
+            Self::Form(form) => brush.form == form,
+            Self::Tool(tool) => river_tools.tool == tool,
             Self::Shape(shape) => brush.shape == shape,
             Self::Tilts(tilts) => outlook.tilts == tilts,
         }
@@ -147,6 +167,10 @@ struct ShownFor(Choice);
 /// A button that removes all paint in a layer.
 #[derive(Component)]
 struct ClearButton(Layer);
+
+/// The button that removes everything that the user did to lakes and rivers by hand.
+#[derive(Component)]
+struct ClearByHand;
 
 /// A button that is disabled while there is nothing to save.
 #[derive(Component)]
@@ -287,12 +311,19 @@ static CONTINENT_SETTINGS: [(&str, &[Setting<Continents>]); 3] = [
 
 /// Everything about the mountains except for the seed, in groups. What decides how much room
 /// there is to move comes first.
-static MOUNTAIN_SETTINGS: [(&str, &[Setting<Mountains>]); 3] = [
+static MOUNTAIN_SETTINGS: [(&str, &[Setting<Mountains>]); 4] = [
     (
         "SHARE OF THE LAND",
         &[
             setting!("Mountains", settings.mountains, Share, 0.0 to 0.5),
             setting!("Hills", settings.hills, Share, 0.0 to 0.5),
+        ],
+    ),
+    (
+        "LOOKS",
+        &[
+            setting!("Height", settings.height, Share, 0.3 to 2.0),
+            setting!("Ruggedness", settings.ruggedness, Share, 0.0 to 1.0),
         ],
     ),
     (
@@ -341,6 +372,8 @@ static WATER_SETTINGS: [Setting<Water>; 2] = [
     setting!("Distance", shallow_reach, Pixels, 0.0 to 200.0),
     setting!("Variability", shallow_variability, Share, 0.0 to 1.0),
 ];
+
+static LAKE_WIDTH: Setting<RiverTools> = setting!("Lake width", lake_width, Pixels, 10.0 to 300.0);
 
 static BRUSH_SETTINGS: [Setting<Brush>; 2] = [
     setting!("Width", width, Pixels, 1.0 to 300.0),
@@ -550,32 +583,43 @@ fn fill_map_panel(panel: &mut ChildSpawnerCommands) {
 }
 
 fn fill_land_panel(panel: &mut ChildSpawnerCommands, seed: u32) {
-    spawn_page_options(panel);
+    spawn_page_options(panel, "Paint");
     panel
         .spawn(page(Page::Generate))
         .with_children(|page| fill_continents_page(page, seed));
     panel
-        .spawn(page(Page::Paint))
+        .spawn(page(Page::ByHand))
         .with_children(|page| fill_paint_page(page, Layer::Surface));
 }
 
 fn fill_water_panel(panel: &mut ChildSpawnerCommands) {
-    spawn_page_options(panel);
+    spawn_page_options(panel, "Paint");
     panel
         .spawn(page(Page::Generate))
         .with_children(fill_shallows_page);
     panel
-        .spawn(page(Page::Paint))
+        .spawn(page(Page::ByHand))
         .with_children(|page| fill_paint_page(page, Layer::Depth));
 }
 
 fn fill_mountains_panel(panel: &mut ChildSpawnerCommands) {
-    spawn_settings(panel, &MOUNTAIN_SETTINGS);
-    panel.spawn(below(10.0)).with_children(|row| {
+    spawn_page_options(panel, "Paint");
+    panel
+        .spawn(page(Page::Generate))
+        .with_children(fill_ranges_page);
+    panel
+        .spawn(page(Page::ByHand))
+        .with_children(|page| fill_paint_page(page, Layer::Form));
+    panel.spawn((MountainStatus, text("", 12.0, PAPER), below(6.0)));
+}
+
+fn fill_ranges_page(page: &mut ChildSpawnerCommands) {
+    spawn_settings(page, &MOUNTAIN_SETTINGS);
+    page.spawn(below(10.0)).with_children(|row| {
         row.spawn(button(Look::Primary))
             .with_child((AddMountainsCaption, bold("Add mountains", 14.0, INK)))
-            .observe(|_: On<Activate>, mut edit: EditMountains| {
-                edit.apply(None, |mountains| {
+            .observe(|_: On<Activate>, mut edit: EditGround| {
+                edit.mountains(None, |mountains| {
                     if mountains.added {
                         mountains.settings.seed = random_seed();
                     }
@@ -584,8 +628,8 @@ fn fill_mountains_panel(panel: &mut ChildSpawnerCommands) {
             });
         row.spawn(button(Look::Quiet))
             .with_child(text("Reset sliders", 14.0, PAPER))
-            .observe(|_: On<Activate>, mut edit: EditMountains| {
-                edit.apply(None, |mountains| {
+            .observe(|_: On<Activate>, mut edit: EditGround| {
+                edit.mountains(None, |mountains| {
                     mountains.settings = MountainSettings {
                         seed: mountains.settings.seed,
                         ..default()
@@ -593,19 +637,29 @@ fn fill_mountains_panel(panel: &mut ChildSpawnerCommands) {
                 });
             });
     });
-    panel.spawn((MountainStatus, text("", 12.0, PAPER), below(6.0)));
     let hint = "Nothing can cross mountains except through passes, and every large area can be \
-        reached. Land that you paint is flat until you change something here.";
-    panel.spawn((text(hint, 12.0, MUTED), below(4.0)));
+        reached. New land is flat until you change something here.";
+    page.spawn((text(hint, 12.0, MUTED), below(6.0)));
 }
 
 fn fill_rivers_panel(panel: &mut ChildSpawnerCommands) {
-    spawn_settings(panel, &RIVER_SETTINGS);
-    panel.spawn(below(10.0)).with_children(|row| {
+    spawn_page_options(panel, "By hand");
+    panel
+        .spawn(page(Page::Generate))
+        .with_children(fill_waterways_page);
+    panel
+        .spawn(page(Page::ByHand))
+        .with_children(fill_river_tools_page);
+    panel.spawn((RiverStatus, text("", 12.0, PAPER), below(6.0)));
+}
+
+fn fill_waterways_page(page: &mut ChildSpawnerCommands) {
+    spawn_settings(page, &RIVER_SETTINGS);
+    page.spawn(below(10.0)).with_children(|row| {
         row.spawn(button(Look::Primary))
             .with_child((AddRiversCaption, bold("Add rivers", 14.0, INK)))
-            .observe(|_: On<Activate>, mut edit: EditRivers| {
-                edit.apply(None, |rivers| {
+            .observe(|_: On<Activate>, mut edit: EditGround| {
+                edit.rivers(None, |rivers| {
                     if rivers.added {
                         rivers.settings.seed = random_seed();
                     }
@@ -614,8 +668,8 @@ fn fill_rivers_panel(panel: &mut ChildSpawnerCommands) {
             });
         row.spawn(button(Look::Quiet))
             .with_child(text("Reset sliders", 14.0, PAPER))
-            .observe(|_: On<Activate>, mut edit: EditRivers| {
-                edit.apply(None, |rivers| {
+            .observe(|_: On<Activate>, mut edit: EditGround| {
+                edit.rivers(None, |rivers| {
                     rivers.settings = RiverSettings {
                         seed: rivers.settings.seed,
                         ..default()
@@ -623,10 +677,32 @@ fn fill_rivers_panel(panel: &mut ChildSpawnerCommands) {
                 });
             });
     });
-    panel.spawn((RiverStatus, text("", 12.0, PAPER), below(6.0)));
     let hint = "Rivers follow the valleys down to the sea, so add mountains first. New rivers \
         also make new lakes. Land that you paint over a river covers it.";
-    panel.spawn((text(hint, 12.0, MUTED), below(4.0)));
+    page.spawn((text(hint, 12.0, MUTED), below(6.0)));
+}
+
+fn fill_river_tools_page(page: &mut ChildSpawnerCommands) {
+    page.spawn((bold("CLICK ON LAND FOR", 10.5, MUTED), below(2.0)));
+    page.spawn(options()).with_children(|row| {
+        let water = dot(Terrain::FreshWater);
+        spawn_option(row, "River", water, Choice::Tool(Tool::Spring));
+        spawn_option(row, "Lake", water, Choice::Tool(Tool::Lake));
+        spawn_option(row, "Remove", None, Choice::Tool(Tool::Remove));
+    });
+    page.spawn(row(27.0))
+        .with_children(|row| spawn_setting(row, &LAKE_WIDTH));
+    page.spawn(below(8.0)).with_children(|row| {
+        row.spawn((button(Look::Quiet), ClearByHand))
+            .with_child(text("Undo all by hand", 14.0, PAPER))
+            .observe(|_: On<Activate>, mut edit: EditGround| {
+                edit.rivers(None, |rivers| rivers.by_hand.clear());
+            });
+    });
+    let hint = "A river starts where you click and finds its own way to the sea. A lake fills \
+        the valley that it is in. Removing a river also removes everything that flows into it. \
+        Drag to move the map.";
+    page.spawn((text(hint, 12.0, MUTED), below(6.0)));
 }
 
 /// What the keys and the mouse do to the view.
@@ -677,10 +753,10 @@ fn spawn_settings<R: Resource>(
     }
 }
 
-fn spawn_page_options(panel: &mut ChildSpawnerCommands) {
+fn spawn_page_options(panel: &mut ChildSpawnerCommands, by_hand: &str) {
     panel.spawn(options()).with_children(|row| {
         spawn_option(row, "Generate", None, Choice::Page(Page::Generate));
-        spawn_option(row, "Paint", None, Choice::Page(Page::Paint));
+        spawn_option(row, by_hand, None, Choice::Page(Page::ByHand));
     });
 }
 
@@ -740,41 +816,64 @@ fn fill_shallows_page(page: &mut ChildSpawnerCommands) {
     page.spawn((text(hint, 12.0, MUTED), below(6.0)));
 }
 
+/// The color of something on the map, for a `swatch`.
+fn dot(terrain: Terrain) -> Option<Color> {
+    let [red, green, blue, _] = color(terrain);
+    Some(Color::srgb_u8(red, green, blue))
+}
+
 fn fill_paint_page(page: &mut ChildSpawnerCommands, layer: Layer) {
-    let dot = |terrain| {
-        let [red, green, blue, _] = color(terrain);
-        Some(Color::srgb_u8(red, green, blue))
-    };
     page.spawn((bold("PAINT", 10.5, MUTED), below(2.0)));
-    page.spawn(options()).with_children(|row| {
-        let choices = match layer {
-            Layer::Surface => [
+    let rows: &[&[(&str, Option<Terrain>, Choice)]] = match layer {
+        Layer::Surface => &[&[
+            (
+                "Land",
+                Some(Terrain::Lowland),
+                Choice::Surface(Surface::Land),
+            ),
+            (
+                "Water",
+                Some(Terrain::DeepWater),
+                Choice::Surface(Surface::Water),
+            ),
+            ("Restore", None, Choice::Surface(Surface::Generated)),
+        ]],
+        Layer::Depth => &[&[
+            (
+                "Shallow",
+                Some(Terrain::ShallowWater),
+                Choice::Depth(Depth::Shallow),
+            ),
+            ("Deep", Some(Terrain::DeepWater), Choice::Depth(Depth::Deep)),
+            ("Restore", None, Choice::Depth(Depth::ByDistance)),
+        ]],
+        Layer::Form => &[
+            &[
                 (
-                    "Land",
-                    dot(Terrain::Lowland),
-                    Choice::Surface(Surface::Land),
+                    "Lowland",
+                    Some(Terrain::Lowland),
+                    Choice::Form(Form::Lowland),
                 ),
+                ("Hills", Some(Terrain::Hills), Choice::Form(Form::Hills)),
                 (
-                    "Water",
-                    dot(Terrain::DeepWater),
-                    Choice::Surface(Surface::Water),
+                    "Mountains",
+                    Some(Terrain::Mountains),
+                    Choice::Form(Form::Mountains),
                 ),
-                ("Restore", None, Choice::Surface(Surface::Generated)),
             ],
-            Layer::Depth => [
-                (
-                    "Shallow",
-                    dot(Terrain::ShallowWater),
-                    Choice::Depth(Depth::Shallow),
-                ),
-                ("Deep", dot(Terrain::DeepWater), Choice::Depth(Depth::Deep)),
-                ("Restore", None, Choice::Depth(Depth::ByDistance)),
+            &[
+                ("Pass", None, Choice::Form(Form::Pass)),
+                ("Restore", None, Choice::Form(Form::Generated)),
             ],
-        };
-        for (caption, dot, choice) in choices {
-            spawn_option(row, caption, dot, choice);
-        }
-    });
+        ],
+    };
+    for choices in rows {
+        page.spawn(options()).with_children(|row| {
+            for &(caption, terrain, choice) in *choices {
+                spawn_option(row, caption, terrain.and_then(dot), choice);
+            }
+        });
+    }
     page.spawn((bold("BRUSH", 10.5, MUTED), below(7.0)));
     page.spawn(options()).with_children(|row| {
         spawn_option(row, "Round", None, Choice::Shape(Shape::Round));
@@ -799,6 +898,10 @@ fn fill_paint_page(page: &mut ChildSpawnerCommands, layer: Layer) {
         Layer::Depth => {
             "Drag to paint, right-drag to move the map. Land stays as it is. \
             Restore brings back the depth that comes from the distance."
+        }
+        Layer::Form => {
+            "Drag to paint on land, right-drag to move the map. The ground takes shape when you \
+            let go. Passes only cut through mountains. Restore brings back what was generated."
         }
     };
     page.spawn((text(hint, 12.0, MUTED), below(6.0)));
@@ -836,6 +939,7 @@ fn on_choice(
     buttons: Query<&Choice>,
     mut menus: ResMut<Menus>,
     mut brush: ResMut<Brush>,
+    mut river_tools: ResMut<RiverTools>,
     mut outlook: ResMut<Outlook>,
 ) {
     let Ok(choice) = buttons.get(activate.event_target()) else {
@@ -846,6 +950,8 @@ fn on_choice(
         Choice::Page(page) => menus.page = page,
         Choice::Surface(surface) => brush.surface = surface,
         Choice::Depth(depth) => brush.depth = depth,
+        Choice::Form(form) => brush.form = form,
+        Choice::Tool(tool) => river_tools.tool = tool,
         Choice::Shape(shape) => brush.shape = shape,
         Choice::Tilts(tilts) => outlook.tilts = tilts,
     }
@@ -854,12 +960,14 @@ fn on_choice(
 fn light_choices(
     menus: Res<Menus>,
     brush: Res<Brush>,
+    river_tools: Res<RiverTools>,
     outlook: Res<Outlook>,
     buttons: Query<(Entity, &Choice, Has<Lit>)>,
     mut commands: Commands,
 ) {
     for (button, choice, lit) in &buttons {
-        match (choice.is_made(&menus, &brush, &outlook), lit) {
+        let is_made = choice.is_made(&menus, &brush, &river_tools, &outlook);
+        match (is_made, lit) {
             (true, false) => _ = commands.entity(button).insert(Lit),
             (false, true) => _ = commands.entity(button).remove::<Lit>(),
             _ => {}
@@ -871,13 +979,14 @@ fn light_choices(
 fn show_parts(
     menus: Res<Menus>,
     brush: Res<Brush>,
+    river_tools: Res<RiverTools>,
     outlook: Res<Outlook>,
     mut parts: Query<(Entity, &ShownFor, &mut Node, &mut Visibility)>,
     parents: Query<&ChildOf>,
     mut focus: ResMut<InputFocus>,
 ) {
     for (part, ShownFor(choice), mut node, mut visibility) in &mut parts {
-        if choice.is_made(&menus, &brush, &outlook) {
+        if choice.is_made(&menus, &brush, &river_tools, &outlook) {
             node.display = Display::Flex;
             *visibility = Visibility::Inherited;
         } else {
@@ -893,17 +1002,25 @@ fn show_parts(
     }
 }
 
-/// The mouse paints for as long as the options for painting are on the screen.
-fn start_or_stop_painting(menus: Res<Menus>, mut brush: ResMut<Brush>) {
+/// The mouse paints for as long as the options for painting are on the screen, and the same goes
+/// for the tools for rivers.
+fn choose_what_clicks_do(
+    menus: Res<Menus>,
+    mut brush: ResMut<Brush>,
+    mut river_tools: ResMut<RiverTools>,
+) {
+    let is_by_hand = menus.page == Page::ByHand;
     let layer = match menus.open {
         Some(Menu::Land) => Some(Layer::Surface),
+        Some(Menu::Mountains) => Some(Layer::Form),
         Some(Menu::Water) => Some(Layer::Depth),
-        Some(Menu::Map | Menu::Mountains | Menu::Rivers | Menu::View) | None => None,
+        Some(Menu::Map | Menu::Rivers | Menu::View) | None => None,
     };
-    brush.active = layer.is_some() && menus.page == Page::Paint;
+    brush.active = layer.is_some() && is_by_hand;
     if let Some(layer) = layer {
         brush.layer = layer;
     }
+    river_tools.active = menus.open == Some(Menu::Rivers) && is_by_hand;
 }
 
 /// The fields for the size of a new map.
@@ -967,6 +1084,14 @@ fn check_clear(
     for (button, ClearButton(layer), disabled) in &buttons {
         enable(&mut commands, (button, disabled), map.is_painted(*layer));
     }
+}
+
+fn check_clear_by_hand(
+    rivers: Res<Rivers>,
+    button: Single<(Entity, Has<InteractionDisabled>), With<ClearByHand>>,
+    mut commands: Commands,
+) {
+    enable(&mut commands, *button, !rivers.by_hand.is_empty());
 }
 
 fn check_file_actions(
@@ -1102,10 +1227,10 @@ fn on_continents_slider_moved(
 fn on_mountains_slider_moved(
     change: On<ValueChange<f32>>,
     sliders: Query<&For<Mountains>>,
-    mut edit: EditMountains,
+    mut edit: EditGround,
 ) {
     if let Ok(For(setting)) = sliders.get(change.source) {
-        edit.apply(Some(change.source), |mountains| {
+        edit.mountains(Some(change.source), |mountains| {
             (setting.set)(mountains, change.value);
         });
     }
@@ -1114,10 +1239,10 @@ fn on_mountains_slider_moved(
 fn on_rivers_slider_moved(
     change: On<ValueChange<f32>>,
     sliders: Query<&For<Rivers>>,
-    mut edit: EditRivers,
+    mut edit: EditGround,
 ) {
     if let Ok(For(setting)) = sliders.get(change.source) {
-        edit.apply(Some(change.source), |rivers| {
+        edit.rivers(Some(change.source), |rivers| {
             (setting.set)(rivers, change.value);
         });
     }
@@ -1133,15 +1258,16 @@ fn on_water_slider_moved(
     }
 }
 
-fn on_brush_slider_moved(
+/// What a tool is like isn't part of the map, so there is nothing to undo.
+fn on_tool_slider_moved<R: Resource<Mutability = Mutable>>(
     change: On<ValueChange<f32>>,
-    sliders: Query<&For<Brush>>,
-    mut brush: ResMut<Brush>,
+    sliders: Query<&For<R>>,
+    mut tool: ResMut<R>,
 ) {
     if let Ok(For(setting)) = sliders.get(change.source)
-        && change.value != (setting.get)(&brush)
+        && change.value != (setting.get)(&tool)
     {
-        (setting.set)(&mut brush, change.value);
+        (setting.set)(&mut tool, change.value);
     }
 }
 
@@ -1199,12 +1325,12 @@ fn show_add_captions(
 
 fn show_status(
     work: Res<Work>,
-    mountain_work: Res<MountainWork>,
+    ground: Res<GroundWork>,
     mut status: Single<&mut Text, With<Status>>,
 ) {
     let message = if work.is_slow() {
         "Working...".into()
-    } else if let Some(progress) = mountain_work.progress() {
+    } else if let Some(progress) = ground.raising() {
         raising(progress)
     } else if let Some(facts) = work.facts() {
         let islands = count(facts.islands, "island", "islands");
@@ -1233,10 +1359,11 @@ fn raising(progress: f32) -> String {
 
 fn show_mountain_status(
     mountains: Res<Mountains>,
-    work: Res<MountainWork>,
+    work: Res<GroundWork>,
     mut status: Single<&mut Text, With<MountainStatus>>,
 ) {
-    let message = match (work.progress(), work.facts()) {
+    let raised = work.ground().raised.as_ref();
+    let message = match (work.raising(), work.land_facts()) {
         (Some(progress), _) => raising(progress),
         (None, None) if mountains.added => raising(0.0),
         (None, None) => "All land is flat so far.".into(),
@@ -1246,14 +1373,20 @@ fn show_mountain_status(
             if open + percent(facts.mountains) == 0.0 {
                 "There is no land yet.".into()
             } else {
-                let passes = count(facts.passes, "pass", "passes");
                 let mut message = format!(
-                    "Open land: {open}% ({}% lowland, {hills}% hills)\nMountains: {}%, with {passes}",
+                    "Open land: {open}% ({}% lowland, {hills}% hills)\nMountains: {}%",
                     open - hills,
                     percent(facts.mountains),
                 );
-                if mountains.settings.mountains - facts.mountains > MISSING_MOUNTAINS {
-                    message += "\nThere is no room for more with these settings.";
+                if let Some(raised) = raised {
+                    // Nobody has counted them again after the user painted.
+                    if work.ground().molded.is_none() {
+                        message += &format!(", with {}", count(facts.passes, "pass", "passes"));
+                    }
+                    let wanted = raised.settings.mountains;
+                    if wanted - raised.facts.mountains > MISSING_MOUNTAINS {
+                        message += "\nThere is no room for more with these settings.";
+                    }
                 }
                 message
             }
@@ -1264,13 +1397,13 @@ fn show_mountain_status(
 
 fn show_river_status(
     rivers: Res<Rivers>,
-    work: Res<RiverWork>,
+    work: Res<GroundWork>,
     mut status: Single<&mut Text, With<RiverStatus>>,
 ) {
     let laying = |progress: f32| format!("Laying rivers... {:.0}%", 100.0 * progress);
-    let message = match (work.progress(), work.facts()) {
+    let message = match (work.laying(), work.river_facts()) {
         (Some(progress), _) => laying(progress),
-        (None, None) if rivers.added => laying(0.0),
+        (None, None) if rivers.are_wanted() => laying(0.0),
         (None, None) => "The map has no lakes or rivers yet.".into(),
         (None, Some(facts)) => {
             let mut message = format!(
@@ -1279,7 +1412,7 @@ fn show_river_status(
                 count(facts.tributaries, "tributary", "tributaries"),
                 count(facts.lakes, "lake", "lakes"),
             );
-            if facts.lakes < rivers.settings.lakes as usize {
+            if facts.missing_lakes > 0 {
                 message += "\nThere is no room for more lakes.";
             }
             message

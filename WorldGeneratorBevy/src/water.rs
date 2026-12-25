@@ -83,7 +83,7 @@ impl EditWater<'_> {
         let past = std::mem::replace(&mut *self.water, wanted);
         let held = self.buttons.pressed(MouseButton::Left);
         self.history
-            .record_adjustment(control, held, || Change::Water(past));
+            .record_with(Some(control), held, || Change::Water(past));
     }
 }
 

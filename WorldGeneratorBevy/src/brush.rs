@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use crate::{
-    map::{Depth, Layer, Paint, Surface},
+    map::{Depth, Form, Landform, Layer, Paint, Surface, WorldMap},
     noise::Noise,
 };
 
@@ -26,12 +26,12 @@ pub enum Shape {
 pub struct Brush {
     /// Whether the left mouse button paints on the map. Otherwise it moves the map.
     pub active: bool,
-    /// What the brush paints: either land and water, or how deep the water is.
+    /// What the brush paints: land and water, how deep the water is, or what the land is like.
     pub layer: Layer,
-    /// What it paints in the first case.
+    /// What it paints in each of these cases.
     pub surface: Surface,
-    /// What it paints in the second case.
     pub depth: Depth,
+    pub form: Form,
     pub shape: Shape,
     /// In map pixels.
     pub width: u32,
@@ -46,6 +46,7 @@ impl Default for Brush {
             layer: Layer::Surface,
             surface: Surface::Land,
             depth: Depth::Shallow,
+            form: Form::Mountains,
             shape: Shape::Round,
             width: 40,
             raggedness: 0.5,
@@ -65,6 +66,24 @@ impl Brush {
                 depth: self.depth,
                 ..paint
             },
+            Layer::Form => Paint {
+                form: self.form,
+                ..paint
+            },
+        }
+    }
+
+    /// Whether there is anything on a pixel for the brush to change. Nobody would see it
+    /// otherwise, and wonder about it later.
+    pub fn works_on(&self, map: &WorldMap, index: usize) -> bool {
+        match self.layer {
+            Layer::Surface => true,
+            Layer::Depth => !map.is_land(index),
+            // A pass has to go through something.
+            Layer::Form if self.form == Form::Pass => {
+                map.is_land(index) && map.landform(index) == Landform::Mountains
+            }
+            Layer::Form => map.is_land(index),
         }
     }
 

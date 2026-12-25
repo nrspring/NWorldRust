@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     generation::{Continents, Grown},
-    map::{Depth, MAP_SIDE, Paint, Relief, Surface, WorldMap},
-    mountains::{Mountains, Raised},
-    rivers::{Laid, Rivers, relief_of},
+    ground::{Ground, PastGround},
+    map::{Depth, Form, MAP_SIDE, Paint, Relief, Surface, WorldMap},
+    mountains::{Molded, Mountains, Raised},
+    rivers::{Laid, Rivers},
     runs,
     water::Water,
 };
@@ -21,9 +22,9 @@ use crate::{
 pub const EXTENSION: &str = "worldmap";
 
 /// Goes up when older versions of this program would misunderstand the file. Since 2, water can
-/// be shallow, since 3, that can vary from place to place, since 4, there are mountains, and
-/// since 5, there are lakes and rivers.
-const FORMAT: u32 = 5;
+/// be shallow, since 3, that can vary from place to place, since 4, there are mountains, since 5,
+/// there are lakes and rivers, and since 6, all of these can also be made by hand.
+const FORMAT: u32 = 6;
 
 /// A map as it is in a file. It takes up little space, so maps are also kept this way when
 /// they aren't on the screen.
@@ -52,6 +53,19 @@ pub struct PackedMap {
     rivers: Rivers,
     #[serde(default)]
     laid: Option<Laid>,
+    #[serde(default)]
+    painted_lowlands: Vec<u32>,
+    #[serde(default)]
+    painted_hills: Vec<u32>,
+    #[serde(default)]
+    painted_mountains: Vec<u32>,
+    #[serde(default)]
+    painted_passes: Vec<u32>,
+    #[serde(default)]
+    molded: Option<Molded>,
+    /// Whether the ground doesn't have everything yet that is painted.
+    #[serde(default)]
+    is_unfinished: bool,
 }
 
 /// The one part of the file that every version has.
@@ -70,10 +84,9 @@ pub struct SavedMap {
     pub grown: Option<Grown>,
     pub water: Water,
     pub mountains: Mountains,
-    pub raised: Option<Raised>,
     pub rivers: Rivers,
-    pub laid: Option<Laid>,
-    /// What the ground is like because of the mountains, lakes and rivers.
+    pub ground: PastGround,
+    /// The same in full.
     pub relief: Relief,
 }
 
@@ -84,11 +97,12 @@ impl PackedMap {
         grown: Option<&Grown>,
         water: &Water,
         mountains: &Mountains,
-        raised: Option<&Raised>,
         rivers: &Rivers,
-        laid: Option<&Laid>,
+        ground: PastGround,
     ) -> Self {
         let paint = || map.paint().iter();
+        let painted_as = |form| runs::pack(paint().map(|paint| paint.form == form));
+        let PastGround { ground, is_molded } = ground;
         Self {
             format: FORMAT,
             width: map.width(),
@@ -102,9 +116,15 @@ impl PackedMap {
             painted_shallow: runs::pack(paint().map(|paint| paint.depth == Depth::Shallow)),
             painted_deep: runs::pack(paint().map(|paint| paint.depth == Depth::Deep)),
             mountains: mountains.clone(),
-            raised: raised.cloned(),
+            raised: ground.raised,
             rivers: rivers.clone(),
-            laid: laid.cloned(),
+            laid: ground.laid,
+            painted_lowlands: painted_as(Form::Lowland),
+            painted_hills: painted_as(Form::Hills),
+            painted_mountains: painted_as(Form::Mountains),
+            painted_passes: painted_as(Form::Pass),
+            molded: ground.molded,
+            is_unfinished: !is_molded,
         }
     }
 
@@ -121,21 +141,41 @@ impl PackedMap {
             (_, true) => Surface::Water,
             _ => Surface::Generated,
         });
-        let depth = |lengths: &[u32]| match lengths {
+        let layer = |lengths: &[u32]| match lengths {
             // Comes from an older file.
             [] => Some(vec![false; pixels]),
             _ => runs::unpack(lengths, pixels),
         };
-        let shallow = depth(&self.painted_shallow)?;
-        let deep = depth(&self.painted_deep)?;
+        let shallow = layer(&self.painted_shallow)?;
+        let deep = layer(&self.painted_deep)?;
         let depths = shallow.iter().zip(&deep).map(|pixel| match pixel {
             (true, _) => Depth::Shallow,
             (_, true) => Depth::Deep,
             _ => Depth::ByDistance,
         });
-        let paint = surfaces
-            .zip(depths)
-            .map(|(surface, depth)| Paint { surface, depth });
+        let mut forms = vec![Form::Generated; pixels];
+        for (lengths, form) in [
+            (&self.painted_lowlands, Form::Lowland),
+            (&self.painted_hills, Form::Hills),
+            (&self.painted_mountains, Form::Mountains),
+            (&self.painted_passes, Form::Pass),
+        ] {
+            let targets = forms.iter_mut().zip(layer(lengths)?);
+            for (target, _) in targets.filter(|(_, is_painted)| *is_painted) {
+                *target = form;
+            }
+        }
+        let paint = surfaces.zip(depths).zip(forms);
+        let paint = paint.map(|((surface, depth), form)| Paint {
+            surface,
+            depth,
+            form,
+        });
+        let ground = Ground {
+            raised: self.raised,
+            molded: self.molded,
+            laid: self.laid,
+        };
         let size = UVec2::new(self.width, self.height);
         Some(SavedMap {
             size,
@@ -145,10 +185,12 @@ impl PackedMap {
             grown: self.grown,
             water: self.water,
             mountains: self.mountains,
-            relief: relief_of(self.raised.as_ref(), self.laid.as_ref(), size)?,
-            raised: self.raised,
+            relief: ground.relief(size)?,
             rivers: self.rivers,
-            laid: self.laid,
+            ground: PastGround {
+                ground,
+                is_molded: !self.is_unfinished,
+            },
         })
     }
 }
@@ -242,7 +284,7 @@ mod tests {
     #[test]
     fn older_maps_are_flat() {
         let map = parse(&json(|file| file["format"] = 3.into())).ok().unwrap();
-        assert!(!map.mountains.added && map.raised.is_none());
+        assert!(!map.mountains.added && map.ground.ground.raised.is_none());
         assert_eq!(map.relief.elevations, [0; 6400]);
     }
 
@@ -272,6 +314,29 @@ mod tests {
     }
 
     #[test]
+    fn older_rivers_were_all_generated() {
+        let relief = Relief::flat(6400);
+        let older = json(|file| {
+            file["format"] = 5.into();
+            file["rivers"] = serde_json::json!({ "settings": { "seed": 5 }, "added": true });
+            file["laid"] = serde_json::json!({
+                "settings": { "seed": 5 },
+                "raised": null,
+                "facts": { "rivers": 3, "tributaries": 1, "lakes": 0 },
+                "changes": {
+                    "elevations": numbers::pack(&relief.elevations, 64),
+                    "fresh": numbers::pack(&relief.elevations, 64),
+                    "on_paint": [6400],
+                },
+            });
+        });
+        let map = parse(&older).ok().unwrap();
+        // There is nothing that has to be made again.
+        assert!(map.ground.is_molded && map.ground.ground.laid.unwrap().fits(&map.rivers));
+        assert!(map.paint.iter().all(|paint| paint.form == Form::Generated));
+    }
+
+    #[test]
     fn files_that_make_no_sense_are_rejected() {
         assert!(problem(b"").contains("not a saved map"));
         assert!(problem(b"{\"name\": \"something else\"}").contains("not a saved map"));
@@ -279,12 +344,13 @@ mod tests {
         let cut_off = json(|_| {});
         assert!(problem(&cut_off[..cut_off.len() - 20]).contains("damaged"));
 
-        let damaged: [fn(&mut serde_json::Value); 5] = [
+        let damaged: [fn(&mut serde_json::Value); 6] = [
             |file| file["width"] = 0.into(),
             |file| file["height"] = 4_000_000_000_u32.into(),
             |file| file["generated_land"] = vec![6399].into(),
             |file| file["painted_land"] = vec![4_000_000_000_u32; 9].into(),
             |file| file["painted_deep"] = vec![12].into(),
+            |file| file["painted_passes"] = vec![6401].into(),
         ];
         for damage in damaged {
             assert_eq!(problem(&json(damage)), DAMAGED);

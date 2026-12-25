@@ -10,7 +10,7 @@
 
 use std::{cmp::Reverse, sync::Mutex};
 
-use bevy::math::{UVec2, Vec2};
+use bevy::math::{URect, UVec2, Vec2};
 
 use crate::{
     flow::{Flow, Stream},
@@ -62,8 +62,14 @@ const FIRST_STAGE: Stage = Stage {
 /// Rivers look for a new way after this many steps.
 const STEPS_PER_FLOW: usize = 4;
 
-/// How steep a slope usually is before it slides.
+/// How steep a slope usually is before it slides, and how much more or less that can be with all
+/// or none of the ruggedness.
 const STEEPEST: f32 = 0.95;
+const STEEPER: f32 = 1.6;
+
+/// The part of a map that is worked on starts at a multiple of this many pixels. That way, grids
+/// of all sizes have their cells in the same places as if it were the whole map.
+pub const BLOCK: u32 = 32;
 
 struct Stage {
     /// Grids with at least this large cells have this stage.
@@ -73,21 +79,34 @@ struct Stage {
     time: f32,
 }
 
-/// The height of every map pixel in units, or 0 for water. `uplift` says how fast the ground
-/// rises, on a grid of its own. Returns nothing if the work is canceled.
-pub fn erode(
-    map: UVec2,
-    land: &[bool],
-    (uplift_grid, uplift): (&Grid, &[f32]),
-    seed: u32,
-    progress: &Progress,
-) -> Option<Vec<f32>> {
-    let pixels = Grid::over(map, 1);
+/// What is shaped, and how.
+pub struct Site<'a> {
+    pub map: UVec2,
+    /// The part of the map that is worked on.
+    pub area: URect,
+    /// Which pixels in there are land. Water leaves it wherever it ends.
+    pub land: &'a [bool],
+    /// How fast the ground rises at a place on the map.
+    pub uplift: &'a (dyn Fn(Vec2) -> f32 + Sync),
+    pub seed: u32,
+    /// From 0 for soft slopes to 1 for wild cliffs.
+    pub ruggedness: f32,
+}
+
+/// The height of every pixel in units, or 0 where there is no land. Returns nothing if the work
+/// is canceled.
+pub fn erode(site: &Site, progress: &Progress) -> Option<Vec<f32>> {
+    let &Site {
+        map, area, land, ..
+    } = site;
+    assert_eq!(area.min % BLOCK, UVec2::ZERO);
+    let pixels = Grid::part(map, area.size(), 1);
+    let corner = area.min.as_vec2() * pixels.cell;
     let mut width = 1_u32;
-    while (2 * width) as f32 * pixel_size(map) <= COARSEST {
+    while (2 * width) as f32 * pixel_size(map) <= COARSEST && width < BLOCK {
         width *= 2;
     }
-    let bumps = Noise::new(seed ^ 0x77);
+    let bumps = Noise::new(site.seed ^ 0x77);
 
     // The finest grid takes about four times as long as the one before, and so on.
     let all: f32 = std::iter::successors(Some(1.0), |work| Some(work / 4.0))
@@ -95,7 +114,7 @@ pub fn erode(
         .sum();
     let mut last: Option<(Grid, Vec<f32>)> = None;
     loop {
-        let grid = Grid::over(map, width);
+        let grid = Grid::part(map, area.size(), width);
         let is_land = if width == 1 {
             land.to_vec()
         } else {
@@ -103,7 +122,7 @@ pub fn erode(
         };
         let rises = grid.fill(|index| {
             if is_land[index] {
-                uplift_grid.sample(uplift, grid.center(index))
+                (site.uplift)(corner + grid.center(index))
             } else {
                 0.0
             }
@@ -114,7 +133,7 @@ pub fn erode(
             }
             // Water needs something to start from.
             let place = grid.center(index);
-            let bump = 0.5 + 0.5 * bumps.layered(place / 14.0, 4, 0.6);
+            let bump = 0.5 + 0.5 * bumps.layered((corner + place) / 14.0, 4, 0.6);
             match &last {
                 None => 0.3 + bump,
                 Some((grid, heights)) => {
@@ -131,9 +150,13 @@ pub fn erode(
         };
         let ground = Ground {
             grid,
+            corner,
+            first: area.min / width,
+            columns: map.x.div_ceil(width),
             land: &is_land,
             rises: &rises,
-            seed: seed.wrapping_add(width),
+            seed: site.seed.wrapping_add(width),
+            ruggedness: site.ruggedness,
         };
         let share = 0.75 / (width * width) as f32 / all;
         ground.shape(stage, &mut heights, share, progress)?;
@@ -147,9 +170,16 @@ pub fn erode(
 
 struct Ground<'a> {
     grid: Grid,
+    /// Where on the map the grid starts.
+    corner: Vec2,
+    /// The same as a number of cells, and how many cells there are from one side of the map to
+    /// the other.
+    first: UVec2,
+    columns: u32,
     land: &'a [bool],
     rises: &'a [f32],
     seed: u32,
+    ruggedness: f32,
 }
 
 /// A piece of land that water can't cross to another, cut out of the grid.
@@ -252,26 +282,38 @@ impl Ground<'_> {
         );
         let start = Vec2::new(piece.start.0 as f32, piece.start.1 as f32) - 1.0;
         let place = |index: usize| piece.grid.center(index) + start * self.grid.cell;
+        // Both are 1 for the usual mountains.
+        let uneven = 2.0 * self.ruggedness;
+        let steeper = STEEPER.powf(uneven - 1.0);
+        let steepest = 1.0 + 0.6 * uneven.max(1.0);
         // These stay the same, so there is one of each for every cell.
         let mut nature = vec![Nature::default(); piece.grid.len()];
         for (index, nature) in nature.iter_mut().enumerate() {
             if piece.land[index] {
                 let place = place(index);
-                let softness = 1.0 + 0.45 * rock.layered(place / 22.0, 4, 0.6);
-                let steepness = 1.0 + 0.6 * cliffs.layered(place / 11.0, 3, 0.6);
+                let on_map = self.corner + place;
+                let softness = 1.0 + 0.45 * uneven * rock.layered(on_map / 22.0, 4, 0.6);
+                let steepness = 1.0 + 0.6 * uneven * cliffs.layered(on_map / 11.0, 3, 0.6);
                 *nature = Nature {
                     rise: stage.time * self.rises[self.grid.index_at(place)],
                     softness: stage.time * softness.max(0.3),
-                    steepest: STEEPEST * steepness.clamp(0.5, 1.6),
+                    steepest: STEEPEST * steeper * steepness.clamp(0.5, steepest),
                 };
             }
         }
 
+        // The border can be outside of the map, but no land is.
+        let number_of = |index: usize| {
+            let (x, y) = (index % piece.grid.width, index / piece.grid.width);
+            let x = (x + piece.start.0) as u32 + self.first.x;
+            let y = (y + piece.start.1) as u32 + self.first.y;
+            y.wrapping_mul(self.columns).wrapping_add(x)
+        };
         let mut left = stage.steps;
         while left > 0 && !progress.is_canceled() {
             let steps = left.min(STEPS_PER_FLOW);
             left -= steps;
-            let flow = Flow::new(&piece.grid, &piece.land, heights, self.seed);
+            let flow = Flow::new(&piece.grid, &piece.land, heights, number_of, self.seed);
             flow.run(steps, &nature, heights);
             progress.add(share * steps as f32 / stage.steps as f32);
         }
@@ -341,9 +383,30 @@ mod tests {
         let middle = Vec2::new(80.0, 60.0) * pixels.cell;
         let distance = |index: usize| pixels.center(index).distance(middle) / pixels.cell;
         let land = pixels.fill(|index| distance(index) < 50.0);
-        let uplift = pixels.fill(|index| if distance(index) < 20.0 { 6.0 } else { 0.1 });
-        let heights = erode(MAP, &land, (&pixels, &uplift), seed, &Progress::default());
+        let uplift = |place: Vec2| {
+            let is_near = place.distance(middle) < 20.0 * pixels.cell;
+            if is_near { 6.0 } else { 0.1 }
+        };
+        let site = Site {
+            seed,
+            land: &land,
+            uplift: &uplift,
+            ..site()
+        };
+        let heights = erode(&site, &Progress::default());
         (land, heights.unwrap())
+    }
+
+    /// Without any land yet.
+    fn site() -> Site<'static> {
+        Site {
+            map: MAP,
+            area: URect::from_corners(UVec2::ZERO, MAP),
+            land: &[],
+            uplift: &|_| 1.0,
+            seed: 1,
+            ruggedness: 0.5,
+        }
     }
 
     #[test]
@@ -380,11 +443,13 @@ mod tests {
 
     #[test]
     fn work_that_is_canceled_ends_without_a_result() {
-        let pixels = Grid::over(MAP, 1);
         let progress = Progress::default();
         progress.cancel();
-        let everything = vec![true; pixels.len()];
-        let uplift = vec![1.0; pixels.len()];
-        assert!(erode(MAP, &everything, (&pixels, &uplift), 1, &progress).is_none());
+        let everything = vec![true; MAP.element_product() as usize];
+        let site = Site {
+            land: &everything,
+            ..site()
+        };
+        assert!(erode(&site, &progress).is_none());
     }
 }

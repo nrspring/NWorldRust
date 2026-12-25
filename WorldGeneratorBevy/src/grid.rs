@@ -37,9 +37,14 @@ pub struct Grid {
 impl Grid {
     /// A grid with square cells that are a number of map pixels wide.
     pub fn over(map: UVec2, pixels: u32) -> Self {
+        Self::part(map, map, pixels)
+    }
+
+    /// The same for a part of a map, which has a size of its own.
+    pub fn part(map: UVec2, size: UVec2, pixels: u32) -> Self {
         Self {
-            width: map.x.div_ceil(pixels) as usize,
-            height: map.y.div_ceil(pixels) as usize,
+            width: size.x.div_ceil(pixels) as usize,
+            height: size.y.div_ceil(pixels) as usize,
             cell: pixels as f32 * pixel_size(map),
         }
     }

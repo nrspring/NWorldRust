@@ -6,11 +6,14 @@ use bevy::{
 };
 
 use crate::{
-    brush::Brush,
+    brush::{Brush, Shape},
+    by_hand,
     camera::Viewpoint,
     controls::{Pointer, control_viewpoint},
+    ground::{GroundWork, PastGround},
     history::{Change, History},
-    map::{Layer, MapChanged, MapOpened, Paint, WorldMap},
+    map::{Depth, Form, Layer, MapChanged, MapOpened, Paint, Surface, Terrain, WorldMap},
+    river_tools::{RiverTools, Tool},
     water::update_depths,
 };
 
@@ -20,10 +23,10 @@ impl Plugin for PaintPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Brush>()
             .init_resource::<Painting>()
-            .init_resource::<BrushMark>()
+            .init_resource::<Mark>()
             .add_systems(
                 Update,
-                (paint_strokes, mark_brush)
+                (paint_strokes, mark_place)
                     .chain()
                     .after(control_viewpoint)
                     .before(update_depths)
@@ -44,6 +47,8 @@ pub struct Stroke {
     /// Contains all pixels that have changed.
     area: URect,
     runs: Vec<Run>,
+    /// The ground from before the stroke, if the stroke is about that.
+    ground: Option<PastGround>,
 }
 
 /// Pixels next to each other that all had the same paint before a stroke.
@@ -58,6 +63,16 @@ impl Stroke {
         Self {
             area,
             runs: Vec::new(),
+            ground: None,
+        }
+    }
+
+    /// Starts a stroke in a layer. If that is the one that shapes the ground, it gets another
+    /// shape after the stroke.
+    pub fn start(area: URect, layer: Layer, work: &GroundWork, map: &WorldMap) -> Self {
+        Self {
+            ground: (layer == Layer::Form).then(|| PastGround::now(work, map)),
+            ..Self::new(area)
         }
     }
 
@@ -84,7 +99,13 @@ impl Stroke {
     /// Puts everything back as it was. Reverting what this returns paints the stroke again.
     pub fn revert(self, world: &mut World) -> Self {
         let area = self.area;
-        let mut reverse = Self::new(area);
+        let mut reverse = Self {
+            ground: self.ground.is_some().then(|| {
+                let (work, map) = (world.resource(), world.resource());
+                PastGround::now(work, map)
+            }),
+            ..Self::new(area)
+        };
         let mut map = world.resource_mut::<WorldMap>();
         for run in self.runs.iter().rev() {
             for index in run.start..run.start + run.length as usize {
@@ -92,6 +113,9 @@ impl Stroke {
             }
         }
         world.write_message(MapChanged { area });
+        if let Some(ground) = self.ground {
+            ground.bring_back(world);
+        }
         reverse
     }
 }
@@ -114,11 +138,12 @@ impl Painting {
     }
 }
 
-fn paint_strokes(
+pub fn paint_strokes(
     brush: Res<Brush>,
     viewpoint: Res<Viewpoint>,
     pointer: Pointer,
     buttons: Res<ButtonInput<MouseButton>>,
+    work: Res<GroundWork>,
     mut map: ResMut<WorldMap>,
     mut painting: ResMut<Painting>,
     mut history: ResMut<History>,
@@ -126,7 +151,7 @@ fn paint_strokes(
 ) {
     if brush.active && buttons.just_pressed(MouseButton::Left) && pointer.is_on_map() {
         painting.0 = Some(Ongoing {
-            stroke: Stroke::new(URect::EMPTY),
+            stroke: Stroke::start(URect::EMPTY, brush.layer, &work, &map),
             last: None,
         });
     }
@@ -149,11 +174,7 @@ fn paint_strokes(
                 let before = map.paint_at(index);
                 let paint = brush.over(before);
                 // Most pixels have been painted in an earlier frame, which is quick to check.
-                // On land, nobody would see that a depth has been painted.
-                if paint != before
-                    && !(brush.layer == Layer::Depth && map.is_land(index))
-                    && sweep.touches(x, y)
-                {
+                if paint != before && brush.works_on(&map, index) && sweep.touches(x, y) {
                     changed |= ongoing.stroke.paint(&mut map, index, paint);
                 }
             }
@@ -176,6 +197,7 @@ fn paint_strokes(
 fn clear_paint(
     clear: On<ClearPaint>,
     painting: Res<Painting>,
+    work: Res<GroundWork>,
     mut map: ResMut<WorldMap>,
     mut history: ResMut<History>,
     mut changes: MessageWriter<MapChanged>,
@@ -185,7 +207,7 @@ fn clear_paint(
         return;
     }
     let area = map.area();
-    let mut stroke = Stroke::new(area);
+    let mut stroke = Stroke::start(area, layer, &work, &map);
     for index in 0..map.index(0, area.max.y) {
         let paint = map.paint_at(index).without(layer);
         stroke.paint(&mut map, index, paint);
@@ -194,30 +216,90 @@ fn clear_paint(
     changes.write(MapChanged { area });
 }
 
-/// The map position that the brush is centered on, while it could paint there.
+/// Shows on the map what the left mouse button would change.
 #[derive(Resource, Default, Clone, Copy, PartialEq)]
-pub struct BrushMark(pub Option<Vec2>);
+pub struct Mark(pub Option<Marked>);
 
-pub fn mark_brush(
+#[derive(Clone, Copy, PartialEq)]
+pub struct Marked {
+    /// A map position.
+    pub center: Vec2,
+    /// How far it reaches from there, in map pixels.
+    pub reach: f32,
+    pub shape: Shape,
+    /// What it becomes, unless that is different everywhere.
+    pub terrain: Option<Terrain>,
+}
+
+impl Marked {
+    fn brush(brush: &Brush, place: Vec2) -> Self {
+        let terrain = match brush.layer {
+            Layer::Surface => match brush.surface {
+                Surface::Land => Some(Terrain::Lowland),
+                Surface::Water => Some(Terrain::DeepWater),
+                Surface::Generated => None,
+            },
+            Layer::Depth => match brush.depth {
+                Depth::Shallow => Some(Terrain::ShallowWater),
+                Depth::Deep => Some(Terrain::DeepWater),
+                Depth::ByDistance => None,
+            },
+            Layer::Form => match brush.form {
+                Form::Lowland => Some(Terrain::Lowland),
+                Form::Hills | Form::Pass => Some(Terrain::Hills),
+                Form::Mountains => Some(Terrain::Mountains),
+                Form::Generated => None,
+            },
+        };
+        Self {
+            center: brush.snap(place),
+            reach: brush.width as f32 / 2.0,
+            shape: brush.shape,
+            terrain,
+        }
+    }
+
+    fn river_tool(tools: &RiverTools, place: Vec2, map: &WorldMap) -> Self {
+        // Large enough to be seen on a map of any size.
+        let small = 0.006 * map.size().element_product().sqrt();
+        let (reach, terrain) = match tools.tool {
+            Tool::Spring => (small, Some(Terrain::FreshWater)),
+            Tool::Lake => (tools.lake_width as f32 / 2.0, Some(Terrain::FreshWater)),
+            Tool::Remove => (by_hand::reach(map.area().size()), None),
+        };
+        Self {
+            center: place,
+            reach,
+            shape: Shape::Round,
+            terrain,
+        }
+    }
+}
+
+pub fn mark_place(
     brush: Res<Brush>,
+    tools: Res<RiverTools>,
     viewpoint: Res<Viewpoint>,
     painting: Res<Painting>,
     pointer: Pointer,
     map: Res<WorldMap>,
-    mut mark: ResMut<BrushMark>,
+    mut mark: ResMut<Mark>,
     window: Single<(Entity, Option<&CursorIcon>), With<PrimaryWindow>>,
     mut commands: Commands,
 ) {
     let (window, icon) = *window;
-    let can_paint = brush.active && (pointer.is_on_map() || painting.is_busy());
-    let place = if can_paint {
-        pointer.place(&viewpoint, &map)
+    let is_used = (brush.active || tools.active) && pointer.is_on_map() || painting.is_busy();
+    let place = if is_used {
+        pointer.place(&viewpoint, &map).map(Vec3::xz)
     } else {
         None
     };
-    mark.set_if_neq(BrushMark(place.map(|place| brush.snap(place.xz()))));
+    mark.set_if_neq(Mark(place.map(|place| match tools.active {
+        true => Marked::river_tool(&tools, place, &map),
+        false => Marked::brush(&brush, place),
+    })));
 
-    let wanted = if can_paint {
+    let wanted = if is_used {
         SystemCursorIcon::Crosshair
     } else {
         SystemCursorIcon::Default
@@ -239,8 +321,8 @@ mod tests {
     use super::*;
     use crate::{
         history::{Direction, go},
-        map::{Depth, Relief, Surface, Terrain},
-        testing::{self, create_map},
+        map::{LOWEST_LAND, Relief},
+        testing::{self, create_map, settle},
         water::Water,
         widgets::CoversMap,
     };
@@ -452,6 +534,57 @@ mod tests {
         assert_eq!((land(&app), shallow(&app)), (10, 0));
         go(app.world_mut(), Direction::Undo);
         assert_eq!((land(&app), shallow(&app)), (10, 15));
+    }
+
+    #[test]
+    fn the_brush_for_the_ground_works_on_land_and_passes_need_mountains() {
+        let mut app = app();
+        stroke(&mut app, &row(20.0, &[50.5, 59.5]));
+        app.world_mut().resource_mut::<Brush>().layer = Layer::Form;
+        stroke(&mut app, &row(20.0, &[40.5, 54.5]));
+        settle(&mut app);
+        assert_eq!((count(&app, Terrain::Mountains), land(&app)), (5, 5));
+
+        app.world_mut().resource_mut::<Brush>().form = Form::Pass;
+        stroke(&mut app, &row(20.0, &[53.5, 69.5]));
+        settle(&mut app);
+        assert_eq!((count(&app, Terrain::Mountains), land(&app)), (3, 7));
+        // Neither the sea nor the lowlands remember any of it.
+        let map = app.world().resource::<WorldMap>();
+        let has_form = |paint: &&Paint| paint.has(Layer::Form);
+        assert_eq!(map.paint().iter().filter(has_form).count(), 5);
+
+        app.world_mut().trigger(ClearPaint(Layer::Form));
+        settle(&mut app);
+        assert_eq!(land(&app), 10);
+        go(app.world_mut(), Direction::Undo);
+        assert_eq!(count(&app, Terrain::Mountains), 3);
+    }
+
+    #[test]
+    fn the_ground_waits_for_the_end_of_a_stroke() {
+        let mut app = app();
+        app.world_mut().resource_mut::<Brush>().width = 40;
+        stroke(&mut app, &row(50.0, &[60.5, 140.5]));
+        let highest = |app: &App| {
+            let map = app.world().resource::<WorldMap>();
+            *map.elevations().iter().max().unwrap()
+        };
+        app.world_mut().resource_mut::<Brush>().layer = Layer::Form;
+        mouse(&mut app).press(MouseButton::Left);
+        for x in 80..120 {
+            frame(&mut app, Some(Vec2::new(x as f32, 50.0)));
+        }
+        settle(&mut app);
+        // It already looks like mountains.
+        assert!(count(&app, Terrain::Mountains) > 1000);
+        assert_eq!(highest(&app), LOWEST_LAND);
+        mouse(&mut app).release(MouseButton::Left);
+        settle(&mut app);
+        assert!(highest(&app) > 100);
+        go(app.world_mut(), Direction::Undo);
+        assert_eq!(highest(&app), LOWEST_LAND);
+        assert_eq!(count(&app, Terrain::Mountains), 0);
     }
 
     #[test]

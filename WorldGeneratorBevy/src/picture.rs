@@ -51,6 +51,9 @@ pub const SHADE: f32 = 0.45;
 /// the same mountains that have snow on them on small and on large maps.
 const SNOW_LINE: f32 = 0.0155;
 
+/// How steep the ground is where snow begins to slide off, and where there isn't any left.
+const BARE: (f32, f32) = (1.2, 2.0);
+
 /// The color of lakes and wide rivers this many map pixels away from the shore.
 pub const DEEP_FRESH_WATER: Vec3 = Vec3::new(35.0, 88.0, 136.0);
 pub const DEEP_FROM: f32 = 7.0;
@@ -547,14 +550,16 @@ impl<'a> Ground<'a> {
 
         let [red, green, blue, alpha] = plain;
         let mut color = Vec3::new(red.into(), green.into(), blue.into());
-        if is_snowy {
-            let height = f32::from(self.row[x]) / self.snow_line;
-            color = color.lerp(SNOW, smooth_step(0.9, 1.1, height));
-        }
         let rise = |low: Elevation, high: Elevation| {
             (f32::from(high) - f32::from(low)) / (2.0 * ELEVATIONS_PER_PIXEL)
         };
-        let up = Vec3::new(-rise(west, east), 1.0, -rise(north, south)).normalize();
+        let slope = Vec2::new(rise(west, east), rise(north, south));
+        if is_snowy {
+            let height = f32::from(self.row[x]) / self.snow_line;
+            let bare = smooth_step(BARE.0, BARE.1, slope.length());
+            color = color.lerp(SNOW, smooth_step(0.9, 1.1, height) * (1.0 - bare));
+        }
+        let up = Vec3::new(-slope.x, 1.0, -slope.y).normalize();
         let light = (SHADE + up.dot(SUN).max(0.0)) / (SHADE + SUN.y);
         // These colors aren't proportional to the light that they stand for.
         let [red, green, blue] = (color * light.powf(1.0 / 2.2))

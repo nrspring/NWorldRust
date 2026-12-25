@@ -12,6 +12,7 @@ use bevy::math::{UVec2, Vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    by_hand::ByHand,
     courses::{Course, Point, lay_courses},
     flow::Flow,
     grid::{Grid, NOWHERE, share_out, smooth_step},
@@ -66,6 +67,9 @@ pub struct Facts {
     /// The rivers that flow into another one.
     pub tributaries: usize,
     pub lakes: usize,
+    /// How many lakes there was no room for.
+    #[serde(default)]
+    pub missing_lakes: usize,
 }
 
 pub struct Waterways {
@@ -89,6 +93,9 @@ pub struct Site<'a> {
     /// How far they are from the sea.
     pub coast: Vec<f32>,
     pub flow: Flow,
+    /// How much water is in each stream, as the area that it comes from. That is the area of
+    /// the stream, unless the user has changed something.
+    pub water: Vec<f32>,
     /// The number of the stream that leaves each cell, or `NOWHERE`.
     pub numbers: Vec<u32>,
     /// The largest stream that flows into each stream, or `NOWHERE`.
@@ -111,12 +118,13 @@ const ROWS_PER_TASK: usize = 32;
 /// Returns nothing if the work is canceled. The relief must not have any fresh water yet.
 pub fn generate(
     settings: &RiverSettings,
+    by_hand: &[ByHand],
     map: UVec2,
     land: &[bool],
     relief: Relief,
     progress: &Progress,
 ) -> Option<Waterways> {
-    let site = Site::new(settings, map, land, &relief);
+    let mut site = Site::new(settings, map, land, &relief);
     progress.add(0.6);
     if progress.is_canceled() {
         return None;
@@ -124,7 +132,9 @@ pub fn generate(
 
     let random = Rng::new(settings.seed.into());
     let plans = choose_lakes(&site, &mut random.fork(1));
-    let (courses, lakes) = lay_courses(&site, &plans, &random.fork(2));
+    let missing_lakes = settings.lakes as usize - plans.len();
+    let wishes = site.follow(by_hand, plans);
+    let (courses, lakes) = lay_courses(&site, &wishes, &random.fork(2));
     progress.add(0.1);
     if progress.is_canceled() {
         return None;
@@ -145,6 +155,7 @@ pub fn generate(
             rivers,
             tributaries: courses.len() - rivers,
             lakes,
+            missing_lakes,
         },
     })
 }
@@ -179,7 +190,7 @@ impl<'a> Site<'a> {
             let uneven = 1.0 + 0.9 * ways.layered(grid.center(index) / 45.0, 4, 0.55);
             height + flat * LIFT * coast[index] * uneven.max(0.1)
         });
-        let flow = Flow::new(&grid, &land, &lifted, settings.seed);
+        let flow = Flow::new(&grid, &land, &lifted, |index| index as u32, settings.seed);
 
         let streams = &flow.streams;
         let mut numbers = vec![NOWHERE; grid.len()];
@@ -202,6 +213,7 @@ impl<'a> Site<'a> {
             grid,
             land,
             coast,
+            water: flow.streams.iter().map(|stream| stream.area).collect(),
             flow,
             numbers,
             feeders,
@@ -419,7 +431,7 @@ mod tests {
     }
 
     fn lay(settings: &RiverSettings, map: UVec2, land: &[bool], relief: Relief) -> Waterways {
-        generate(settings, map, land, relief, &Progress::default()).unwrap()
+        generate(settings, &[], map, land, relief, &Progress::default()).unwrap()
     }
 
     /// Whether each pixel is a lake or river.
@@ -480,12 +492,16 @@ mod tests {
             // No river is that wide with these settings.
             let is_lake = land[index] && made.relief.fresh[index] > SHORE + 48;
             in_lakes += usize::from(is_lake);
-            for (other, _) in pixels.around(index) {
-                assert!(!is_lake || heights[other] == heights[index]);
-                // Land is hardly ever lower than the water next to it, and only by a little.
-                if water[index] && land[other] && !water[other] {
-                    assert!(heights[other] > heights[index] - 100);
-                }
+            let around = || pixels.around(index).map(|(other, _)| other);
+            assert!(!is_lake || around().all(|other| heights[other] == heights[index]));
+            // Water can fall steeply, but the land next to it is hardly ever lower than all of it
+            // there, and only by a little.
+            let water_there = around().filter(|&other| water[other]);
+            if land[index]
+                && !water[index]
+                && let Some(level) = water_there.map(|other| heights[other]).min()
+            {
+                assert!(heights[index] > level - 50);
             }
         }
         assert!(in_lakes > 100, "{in_lakes}");
@@ -617,6 +633,7 @@ mod tests {
         progress.cancel();
         let land = continents(MAP, 9);
         let relief = Relief::flat(land.len());
-        assert!(generate(&RiverSettings::default(), MAP, &land, relief, &progress).is_none());
+        let settings = RiverSettings::default();
+        assert!(generate(&settings, &[], MAP, &land, relief, &progress).is_none());
     }
 }

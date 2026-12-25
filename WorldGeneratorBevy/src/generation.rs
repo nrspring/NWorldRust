@@ -14,10 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     continents::{ContinentSettings, Land, generate},
+    ground::{GroundWork, PastGround, SAME_MAP},
     history::{Change, History},
     map::{MapChanged, Relief, WorldMap},
-    mountains::{MountainWork, Raised},
-    rivers::{Laid, RiverWork, relief_of},
     runs,
     water::update_depths,
 };
@@ -67,10 +66,6 @@ pub struct Grown {
 impl Grown {
     pub fn seed(&self) -> u32 {
         self.settings.seed
-    }
-
-    pub fn settings(&self) -> &ContinentSettings {
-        &self.settings
     }
 }
 
@@ -128,8 +123,7 @@ impl Work {
 pub struct EditContinents<'w> {
     continents: ResMut<'w, Continents>,
     work: Res<'w, Work>,
-    mountains: Res<'w, MountainWork>,
-    rivers: Res<'w, RiverWork>,
+    ground: Res<'w, GroundWork>,
     map: Option<Res<'w, WorldMap>>,
     history: ResMut<'w, History>,
     buttons: Res<'w, ButtonInput<MouseButton>>,
@@ -148,22 +142,15 @@ impl EditContinents<'_> {
         if let Some(map) = &self.map
             && (self.continents.added || wanted.added)
         {
-            let past = || {
+            let held = self.buttons.pressed(MouseButton::Left);
+            self.history.record_with(control, held, || {
                 Change::Continents(PastContinents::new(
                     map,
                     &self.continents,
                     &self.work,
-                    &self.mountains,
-                    &self.rivers,
+                    &self.ground,
                 ))
-            };
-            match control {
-                Some(control) => {
-                    let held = self.buttons.pressed(MouseButton::Left);
-                    self.history.record_adjustment(control, held, past);
-                }
-                None => self.history.record(past()),
-            }
+            });
         }
         *self.continents = wanted;
     }
@@ -175,24 +162,16 @@ pub struct PastContinents {
     continents: Continents,
     grown: Option<Grown>,
     land: Vec<u32>,
-    raised: Option<Raised>,
-    laid: Option<Laid>,
+    ground: PastGround,
 }
 
 impl PastContinents {
-    fn new(
-        map: &WorldMap,
-        continents: &Continents,
-        work: &Work,
-        mountains: &MountainWork,
-        rivers: &RiverWork,
-    ) -> Self {
+    fn new(map: &WorldMap, continents: &Continents, work: &Work, ground: &GroundWork) -> Self {
         Self {
             continents: continents.clone(),
             grown: work.finished.clone(),
             land: runs::pack(map.generated().iter().copied()),
-            raised: mountains.raised().cloned(),
-            laid: rivers.laid().cloned(),
+            ground: PastGround::now(ground, map),
         }
     }
 
@@ -203,13 +182,11 @@ impl PastContinents {
             map,
             world.resource::<Continents>(),
             world.resource::<Work>(),
-            world.resource::<MountainWork>(),
-            world.resource::<RiverWork>(),
+            world.resource::<GroundWork>(),
         );
-        let same_map = "changes are undone on the map that they were made on";
-        let land = runs::unpack(&self.land, map.generated().len()).expect(same_map);
-        let size = map.area().size();
-        let relief = relief_of(self.raised.as_ref(), self.laid.as_ref(), size).expect(same_map);
+        let land = runs::unpack(&self.land, map.generated().len()).expect(SAME_MAP);
+        let relief = self.ground.ground.relief(map.area().size());
+        let relief = relief.expect(SAME_MAP);
 
         let mut map = world.resource_mut::<WorldMap>();
         map.set_land(land, relief);
@@ -217,8 +194,7 @@ impl PastContinents {
         world.write_message(MapChanged { area });
         world.insert_resource(self.continents);
         world.resource_mut::<Work>().resume(self.grown);
-        world.resource_mut::<MountainWork>().resume(self.raised);
-        world.resource_mut::<RiverWork>().resume(self.laid);
+        self.ground.resume(world);
         latest
     }
 }
@@ -227,8 +203,7 @@ impl PastContinents {
 pub fn grow_continents(
     continents: Res<Continents>,
     mut work: ResMut<Work>,
-    mut mountains: ResMut<MountainWork>,
-    mut rivers: ResMut<RiverWork>,
+    mut ground: ResMut<GroundWork>,
     mut map: ResMut<WorldMap>,
     mut changes: MessageWriter<MapChanged>,
 ) {
@@ -236,8 +211,7 @@ pub fn grow_continents(
         match check_ready(&mut job.task) {
             Some(land) => {
                 // The old mountains and rivers don't fit on the new land.
-                mountains.resume(None);
-                rivers.resume(None);
+                ground.clear();
                 let relief = Relief::flat(land.pixels.len());
                 map.set_land(land.pixels, relief);
                 changes.write(MapChanged { area: map.area() });

@@ -20,10 +20,10 @@ use bevy::{
 };
 
 use crate::{
-    brush::{Brush, Shape},
+    brush::Shape,
     camera::{Viewpoint, aim_camera, to_world},
-    map::{Depth, Layer, Surface, Terrain, WorldMap},
-    paint::{BrushMark, mark_brush},
+    map::{Terrain, WorldMap},
+    paint::{Mark, mark_place},
     picture::{
         DEEP_FRESH_WATER, DEEP_FROM, MapPictures, SHADE, SNOW, SUN, draw_map, snow_line,
         step_height,
@@ -61,7 +61,7 @@ impl Plugin for SurfacePlugin {
                     .chain()
                     .after(draw_map)
                     .after(aim_camera)
-                    .after(mark_brush)
+                    .after(mark_place)
                     .run_if(resource_exists::<Viewpoint>)
                     .run_if(resource_exists::<WorldMap>),
             );
@@ -93,15 +93,11 @@ struct Look {
 }
 
 impl Look {
-    fn new(viewpoint: &Viewpoint, brush: &Brush, mark: BrushMark) -> Self {
+    fn new(viewpoint: &Viewpoint, mark: Mark) -> Self {
         let map = viewpoint.map();
         let from_picture = |color: Vec3| {
             let [red, green, blue] = color.to_array().map(|part| part as u8);
             linear(Color::srgb_u8(red, green, blue))
-        };
-        let (brush_center, brush_reach) = match mark.0 {
-            Some(center) => (center, brush.width as f32 / 2.0),
-            None => (Vec2::ZERO, 0.0),
         };
         Self {
             air: Air::new(map, viewpoint.tilt(), viewpoint.distance()),
@@ -110,13 +106,13 @@ impl Look {
             size: map,
             step_height: step_height(),
             snow_line: snow_line(map),
-            brush_center,
-            brush_reach,
-            brush_square: match brush.shape {
-                Shape::Round => 0.0,
-                Shape::Square => 1.0,
+            brush_center: mark.0.map_or(Vec2::ZERO, |mark| mark.center),
+            brush_reach: mark.0.map_or(0.0, |mark| mark.reach),
+            brush_square: match mark.0.map(|mark| mark.shape) {
+                Some(Shape::Square) => 1.0,
+                Some(Shape::Round) | None => 0.0,
             },
-            brush_color: match painted(brush) {
+            brush_color: match mark.0.and_then(|mark| mark.terrain) {
                 Some(terrain) => linear_color(terrain).extend(TINT),
                 None => Vec4::ZERO,
             },
@@ -130,17 +126,6 @@ impl Look {
             fresh: linear_color(Terrain::FreshWater),
             deep_fresh: from_picture(DEEP_FRESH_WATER),
         }
-    }
-}
-
-/// What the brush turns the map into, unless that is different everywhere.
-fn painted(brush: &Brush) -> Option<Terrain> {
-    match (brush.layer, brush.surface, brush.depth) {
-        (Layer::Surface, Surface::Land, _) => Some(Terrain::Lowland),
-        (Layer::Surface, Surface::Water, _) => Some(Terrain::DeepWater),
-        (Layer::Depth, _, Depth::Shallow) => Some(Terrain::ShallowWater),
-        (Layer::Depth, _, Depth::Deep) => Some(Terrain::DeepWater),
-        (Layer::Surface, Surface::Generated, _) | (Layer::Depth, _, Depth::ByDistance) => None,
     }
 }
 
@@ -230,12 +215,11 @@ fn tile_mesh() -> Mesh {
 fn show_look(
     pictures: Res<MapPictures>,
     viewpoint: Res<Viewpoint>,
-    brush: Res<Brush>,
-    mark: Res<BrushMark>,
+    mark: Res<Mark>,
     mut ground: ResMut<Ground>,
     mut materials: ResMut<Assets<SurfaceMaterial>>,
 ) {
-    let look = Look::new(&viewpoint, &brush, *mark);
+    let look = Look::new(&viewpoint, *mark);
     let is_up_to_date = materials.get(&ground.material).is_some_and(|material| {
         material.look == look
             && material.colors == pictures.colors
