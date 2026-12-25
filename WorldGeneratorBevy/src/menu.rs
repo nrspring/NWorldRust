@@ -1,7 +1,7 @@
 //! The menus at the top of the window. The first creates, opens and saves maps, and the others
-//! are for the land on the map, the mountains on it, the depth of the water, and the way to look
-//! at all of that. Land and water have a page for what the program generates, and one for
-//! painting by hand.
+//! are for the land on the map, the mountains and the rivers on it, the depth of the sea, and the
+//! way to look at all of that. Land and water have a page for what the program generates, and one
+//! for painting by hand.
 //!
 //! A menu opens below its button, and only one is open at a time. The buttons to undo and redo
 //! are next to them.
@@ -33,7 +33,9 @@ use crate::{
     mountains::{EditMountains, MountainWork, Mountains},
     paint::ClearPaint,
     picture::color,
+    rivers::{EditRivers, RiverWork, Rivers},
     water::{EditWater, Water},
+    waterways::RiverSettings,
     widgets::{
         CoversMap, Fill, GAP, INK, LINE, Lit, Look, MUTED, PAPER, WARNING, bold, button, chevron,
         number_field, number_in, options, shadow, slider, swatch, text,
@@ -69,12 +71,12 @@ impl Plugin for MenuPlugin {
                     show_file_problem.run_if(resource_changed::<MapFile>),
                     show_settings::<Continents>.run_if(resource_changed::<Continents>),
                     show_settings::<Mountains>.run_if(resource_changed::<Mountains>),
+                    show_settings::<Rivers>.run_if(resource_changed::<Rivers>),
                     show_settings::<Water>.run_if(resource_changed::<Water>),
                     show_settings::<Brush>.run_if(resource_changed::<Brush>),
                     show_add_captions,
                     show_seed,
-                    show_status,
-                    show_mountain_status,
+                    (show_status, show_mountain_status, show_river_status),
                 ),
             )
             .add_observer(on_choice)
@@ -82,6 +84,7 @@ impl Plugin for MenuPlugin {
             .add_observer(on_seed_typed)
             .add_observer(on_continents_slider_moved)
             .add_observer(on_mountains_slider_moved)
+            .add_observer(on_rivers_slider_moved)
             .add_observer(on_water_slider_moved)
             .add_observer(on_brush_slider_moved);
     }
@@ -92,6 +95,7 @@ enum Menu {
     Map,
     Land,
     Mountains,
+    Rivers,
     Water,
     View,
 }
@@ -180,6 +184,10 @@ struct AddCaption;
 #[derive(Component)]
 struct AddMountainsCaption;
 
+/// The text on the button that adds rivers.
+#[derive(Component)]
+struct AddRiversCaption;
+
 /// The line that says what came of the settings for the continents.
 #[derive(Component)]
 struct Status;
@@ -187,6 +195,10 @@ struct Status;
 /// The lines that say what came of the settings for the mountains.
 #[derive(Component)]
 struct MountainStatus;
+
+/// The lines that say what came of the settings for the lakes and rivers.
+#[derive(Component)]
+struct RiverStatus;
 
 /// The text that shows the value of a setting.
 #[derive(Component)]
@@ -305,6 +317,26 @@ static MOUNTAIN_SETTINGS: [(&str, &[Setting<Mountains>]); 3] = [
 /// to know why. Passes always take up some.
 const MISSING_MOUNTAINS: f32 = 0.04;
 
+/// Everything about the lakes and rivers except for the seed, in groups.
+static RIVER_SETTINGS: [(&str, &[Setting<Rivers>]); 2] = [
+    (
+        "RIVERS",
+        &[
+            setting!("Amount", settings.rivers, Share, 0.0 to 1.0),
+            setting!("Width", settings.width, Share, 0.0 to 1.0),
+            setting!("Winding", settings.winding, Share, 0.0 to 1.0),
+        ],
+    ),
+    (
+        "LAKES",
+        &[
+            setting!("Number", settings.lakes, Count, 0.0 to 60.0),
+            setting!("Size", settings.lake_size, Share, 0.0 to 1.0),
+            setting!("In highlands", settings.highland_lakes, Share, 0.0 to 1.0),
+        ],
+    ),
+];
+
 static WATER_SETTINGS: [Setting<Water>; 2] = [
     setting!("Distance", shallow_reach, Pixels, 0.0 to 200.0),
     setting!("Variability", shallow_variability, Share, 0.0 to 1.0),
@@ -319,7 +351,9 @@ fn spawn_menus(
     mut commands: Commands,
     mut continents: ResMut<Continents>,
     mut mountains: ResMut<Mountains>,
+    mut rivers: ResMut<Rivers>,
 ) {
+    rivers.settings.seed = random_seed();
     mountains.settings.seed = random_seed();
     continents.settings.seed = random_seed();
     let seed = continents.settings.seed;
@@ -349,6 +383,7 @@ fn spawn_menus(
                     spawn_menu_button(bar, "Land", Menu::Land).insert(InteractionDisabled);
                     spawn_menu_button(bar, "Mountains", Menu::Mountains)
                         .insert(InteractionDisabled);
+                    spawn_menu_button(bar, "Rivers", Menu::Rivers).insert(InteractionDisabled);
                     spawn_menu_button(bar, "Water", Menu::Water).insert(InteractionDisabled);
                     spawn_menu_button(bar, "View", Menu::View).insert(InteractionDisabled);
                     let group = Node {
@@ -370,6 +405,9 @@ fn spawn_menus(
             column
                 .spawn(panel(Menu::Mountains, 330.0))
                 .with_children(fill_mountains_panel);
+            column
+                .spawn(panel(Menu::Rivers, 330.0))
+                .with_children(fill_rivers_panel);
             column
                 .spawn(panel(Menu::Water, 330.0))
                 .with_children(fill_water_panel);
@@ -558,6 +596,36 @@ fn fill_mountains_panel(panel: &mut ChildSpawnerCommands) {
     panel.spawn((MountainStatus, text("", 12.0, PAPER), below(6.0)));
     let hint = "Nothing can cross mountains except through passes, and every large area can be \
         reached. Land that you paint is flat until you change something here.";
+    panel.spawn((text(hint, 12.0, MUTED), below(4.0)));
+}
+
+fn fill_rivers_panel(panel: &mut ChildSpawnerCommands) {
+    spawn_settings(panel, &RIVER_SETTINGS);
+    panel.spawn(below(10.0)).with_children(|row| {
+        row.spawn(button(Look::Primary))
+            .with_child((AddRiversCaption, bold("Add rivers", 14.0, INK)))
+            .observe(|_: On<Activate>, mut edit: EditRivers| {
+                edit.apply(None, |rivers| {
+                    if rivers.added {
+                        rivers.settings.seed = random_seed();
+                    }
+                    rivers.added = true;
+                });
+            });
+        row.spawn(button(Look::Quiet))
+            .with_child(text("Reset sliders", 14.0, PAPER))
+            .observe(|_: On<Activate>, mut edit: EditRivers| {
+                edit.apply(None, |rivers| {
+                    rivers.settings = RiverSettings {
+                        seed: rivers.settings.seed,
+                        ..default()
+                    };
+                });
+            });
+    });
+    panel.spawn((RiverStatus, text("", 12.0, PAPER), below(6.0)));
+    let hint = "Rivers follow the valleys down to the sea, so add mountains first. New rivers \
+        also make new lakes. Land that you paint over a river covers it.";
     panel.spawn((text(hint, 12.0, MUTED), below(4.0)));
 }
 
@@ -830,7 +898,7 @@ fn start_or_stop_painting(menus: Res<Menus>, mut brush: ResMut<Brush>) {
     let layer = match menus.open {
         Some(Menu::Land) => Some(Layer::Surface),
         Some(Menu::Water) => Some(Layer::Depth),
-        Some(Menu::Map | Menu::Mountains | Menu::View) | None => None,
+        Some(Menu::Map | Menu::Mountains | Menu::Rivers | Menu::View) | None => None,
     };
     brush.active = layer.is_some() && menus.page == Page::Paint;
     if let Some(layer) = layer {
@@ -1043,6 +1111,18 @@ fn on_mountains_slider_moved(
     }
 }
 
+fn on_rivers_slider_moved(
+    change: On<ValueChange<f32>>,
+    sliders: Query<&For<Rivers>>,
+    mut edit: EditRivers,
+) {
+    if let Ok(For(setting)) = sliders.get(change.source) {
+        edit.apply(Some(change.source), |rivers| {
+            (setting.set)(rivers, change.value);
+        });
+    }
+}
+
 fn on_water_slider_moved(
     change: On<ValueChange<f32>>,
     sliders: Query<&For<Water>>,
@@ -1100,12 +1180,21 @@ fn show_settings<R: Resource>(
 fn show_add_captions(
     continents: Res<Continents>,
     mountains: Res<Mountains>,
-    mut for_continents: Single<&mut Text, (With<AddCaption>, Without<AddMountainsCaption>)>,
-    mut for_mountains: Single<&mut Text, With<AddMountainsCaption>>,
+    rivers: Res<Rivers>,
+    mut captions: ParamSet<(
+        Single<&mut Text, With<AddCaption>>,
+        Single<&mut Text, With<AddMountainsCaption>>,
+        Single<&mut Text, With<AddRiversCaption>>,
+    )>,
 ) {
     let verb = |added| if added { "New" } else { "Add" };
-    for_continents.set_if_neq(Text(format!("{} continents", verb(continents.added))));
-    for_mountains.set_if_neq(Text(format!("{} mountains", verb(mountains.added))));
+    let caption = |added, what| Text(format!("{} {what}", verb(added)));
+    let for_continents = caption(continents.added, "continents");
+    captions.p0().set_if_neq(for_continents);
+    let for_mountains = caption(mountains.added, "mountains");
+    captions.p1().set_if_neq(for_mountains);
+    let for_rivers = caption(rivers.added, "rivers");
+    captions.p2().set_if_neq(for_rivers);
 }
 
 fn show_status(
@@ -1118,11 +1207,7 @@ fn show_status(
     } else if let Some(progress) = mountain_work.progress() {
         raising(progress)
     } else if let Some(facts) = work.facts() {
-        let islands = match facts.islands {
-            0 => "no islands".into(),
-            1 => "1 island".into(),
-            count => format!("{count} islands"),
-        };
+        let islands = count(facts.islands, "island", "islands");
         format!(
             "The continents cover {:.0}% of the map, with {islands}",
             100.0 * facts.land
@@ -1131,6 +1216,15 @@ fn show_status(
         "The map has no continents yet".into()
     };
     status.set_if_neq(Text(message));
+}
+
+/// A number of things in words.
+fn count(number: usize, one: &str, several: &str) -> String {
+    match number {
+        0 => format!("no {several}"),
+        1 => format!("1 {one}"),
+        _ => format!("{number} {several}"),
+    }
 }
 
 fn raising(progress: f32) -> String {
@@ -1152,10 +1246,7 @@ fn show_mountain_status(
             if open + percent(facts.mountains) == 0.0 {
                 "There is no land yet.".into()
             } else {
-                let passes = match facts.passes {
-                    1 => "1 pass".into(),
-                    count => format!("{count} passes"),
-                };
+                let passes = count(facts.passes, "pass", "passes");
                 let mut message = format!(
                     "Open land: {open}% ({}% lowland, {hills}% hills)\nMountains: {}%, with {passes}",
                     open - hills,
@@ -1166,6 +1257,32 @@ fn show_mountain_status(
                 }
                 message
             }
+        }
+    };
+    status.set_if_neq(Text(message));
+}
+
+fn show_river_status(
+    rivers: Res<Rivers>,
+    work: Res<RiverWork>,
+    mut status: Single<&mut Text, With<RiverStatus>>,
+) {
+    let laying = |progress: f32| format!("Laying rivers... {:.0}%", 100.0 * progress);
+    let message = match (work.progress(), work.facts()) {
+        (Some(progress), _) => laying(progress),
+        (None, None) if rivers.added => laying(0.0),
+        (None, None) => "The map has no lakes or rivers yet.".into(),
+        (None, Some(facts)) => {
+            let mut message = format!(
+                "To the sea: {}, with {}\nOn their way: {}",
+                count(facts.rivers, "river", "rivers"),
+                count(facts.tributaries, "tributary", "tributaries"),
+                count(facts.lakes, "lake", "lakes"),
+            );
+            if facts.lakes < rivers.settings.lakes as usize {
+                message += "\nThere is no room for more lakes.";
+            }
+            message
         }
     };
     status.set_if_neq(Text(message));

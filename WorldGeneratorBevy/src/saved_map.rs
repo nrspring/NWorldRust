@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     generation::{Continents, Grown},
     map::{Depth, MAP_SIDE, Paint, Relief, Surface, WorldMap},
-    mountains::{Mountains, Raised, relief_of},
+    mountains::{Mountains, Raised},
+    rivers::{Laid, Rivers, relief_of},
     runs,
     water::Water,
 };
@@ -20,8 +21,9 @@ use crate::{
 pub const EXTENSION: &str = "worldmap";
 
 /// Goes up when older versions of this program would misunderstand the file. Since 2, water can
-/// be shallow, since 3, that can vary from place to place, and since 4, there are mountains.
-const FORMAT: u32 = 4;
+/// be shallow, since 3, that can vary from place to place, since 4, there are mountains, and
+/// since 5, there are lakes and rivers.
+const FORMAT: u32 = 5;
 
 /// A map as it is in a file. It takes up little space, so maps are also kept this way when
 /// they aren't on the screen.
@@ -46,6 +48,10 @@ pub struct PackedMap {
     mountains: Mountains,
     #[serde(default)]
     raised: Option<Raised>,
+    #[serde(default)]
+    rivers: Rivers,
+    #[serde(default)]
+    laid: Option<Laid>,
 }
 
 /// The one part of the file that every version has.
@@ -65,7 +71,9 @@ pub struct SavedMap {
     pub water: Water,
     pub mountains: Mountains,
     pub raised: Option<Raised>,
-    /// What the ground is like because of the mountains.
+    pub rivers: Rivers,
+    pub laid: Option<Laid>,
+    /// What the ground is like because of the mountains, lakes and rivers.
     pub relief: Relief,
 }
 
@@ -77,6 +85,8 @@ impl PackedMap {
         water: &Water,
         mountains: &Mountains,
         raised: Option<&Raised>,
+        rivers: &Rivers,
+        laid: Option<&Laid>,
     ) -> Self {
         let paint = || map.paint().iter();
         Self {
@@ -93,6 +103,8 @@ impl PackedMap {
             painted_deep: runs::pack(paint().map(|paint| paint.depth == Depth::Deep)),
             mountains: mountains.clone(),
             raised: raised.cloned(),
+            rivers: rivers.clone(),
+            laid: laid.cloned(),
         }
     }
 
@@ -133,8 +145,10 @@ impl PackedMap {
             grown: self.grown,
             water: self.water,
             mountains: self.mountains,
-            relief: relief_of(self.raised.as_ref(), size)?,
+            relief: relief_of(self.raised.as_ref(), self.laid.as_ref(), size)?,
             raised: self.raised,
+            rivers: self.rivers,
+            laid: self.laid,
         })
     }
 }

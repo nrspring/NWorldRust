@@ -33,12 +33,17 @@ struct Look {
     hills: vec3<f32>,
     mountains: vec3<f32>,
     snow: vec3<f32>,
+    /// How far from the shore lakes and rivers are deep, and what they look like.
+    deep_from: f32,
+    fresh: vec3<f32>,
+    deep_fresh: vec3<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> look: Look;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var colors: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var colors_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var ground: texture_2d<u32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var shores: texture_2d<f32>;
 
 /// How many squares a tile has from one side to the other. `surface.rs` has the same number.
 const SQUARES: f32 = 32.0;
@@ -54,6 +59,11 @@ const WALL: f32 = 0.2;
 
 /// How many bits of a ground code are for the height. `picture.rs` has the same number.
 const HEIGHT_BITS: u32 = 14u;
+
+/// The number in the picture of the shores that stands for the shore itself, and how much higher
+/// it is for every map pixel further into the water. `map.rs` has the same numbers.
+const SHORE: f32 = 128.0;
+const FRESH_PER_PIXEL: f32 = 16.0;
 
 fn code_at(pixel: vec2<i32>) -> u32 {
     return textureLoad(ground, clamp(pixel, vec2(0), vec2<i32>(look.size) - 1), 0).r;
@@ -166,6 +176,12 @@ fn cover_at(position: vec2<f32>) -> Cover {
     return cover;
 }
 
+/// How far a map position is inside of a lake or river, in map pixels. On land, that is below 0.
+fn inside_fresh(position: vec2<f32>) -> f32 {
+    let value = textureSampleLevel(shores, colors_sampler, position / look.size, 0.0).r;
+    return (value * 255.0 - SHORE) / FRESH_PER_PIXEL;
+}
+
 fn light_on(up: vec3<f32>) -> f32 {
     return (look.shade + max(dot(up, look.sun), 0.0)) / (look.shade + look.sun.y);
 }
@@ -177,6 +193,7 @@ fn close_up(position: vec2<f32>, height: f32, footprint: f32) -> vec4<f32> {
     let bend = detail(position, 0.9, footprint).x * 0.3 * vec2(1.0, -1.0)
         + detail(position.yx + 91.7, 0.7, footprint).x * 0.3;
     let cover = cover_at(position + bend);
+    let inside = inside_fresh(position + 0.7 * bend);
     let land = max(cover.land, 1e-3);
     let edge = clamp(footprint * 0.6, 0.01, 0.5);
 
@@ -186,15 +203,17 @@ fn close_up(position: vec2<f32>, height: f32, footprint: f32) -> vec4<f32> {
     let hills = smoothstep(0.3, 0.7, (cover.hills + cover.mountains) / land + patches * 0.25);
     let mountains = smoothstep(0.35, 0.65, cover.mountains / land + rough.x * 0.3);
 
-    // Lush and dry grass, in patches of all sizes.
-    let dry = 0.9 * patches + 0.5 * rough.x + 0.35 * fine.x;
+    // Lush and dry grass, in patches of all sizes. Close to a river, it is lush.
+    let damp = smoothstep(-6.0, -0.5, inside);
+    let dry = 0.9 * patches + 0.5 * rough.x + 0.35 * fine.x - 0.35 * damp;
     let grass = look.lowland * (1.0 + vec3(0.42, 0.2, 0.08) * dry);
     var color = grass;
     let scrub = look.hills * (1.0 + 0.2 * patches + 0.25 * rough.x + 0.25 * fine.x);
     color = mix(color, scrub, hills);
     // Strips of sand along the water, as far as there is flat land.
     let beach = (1.0 - smoothstep(0.55, 0.85, cover.land)) * (1.0 - hills);
-    color = mix(color, look.hills * vec3(1.45, 1.4, 1.35), 0.7 * beach);
+    let bank = 0.6 * smoothstep(-0.5, -0.05, inside) * (1.0 - hills);
+    color = mix(color, look.hills * vec3(1.45, 1.4, 1.35), 0.7 * max(beach, bank));
     let rock = look.mountains * (1.0 + 0.35 * rough.x + 0.12 * patches + 0.3 * fine.x);
     color = mix(color, rock, mountains);
     let snow = smoothstep(0.9, 1.1, height / look.snow_line + 0.12 * rough.x);
@@ -212,8 +231,13 @@ fn close_up(position: vec2<f32>, height: f32, footprint: f32) -> vec4<f32> {
     let foam = smoothstep(0.32, 0.5, cover.land + 0.1 * swell.x) * visible(1.0, footprint);
     water = mix(water, vec3(0.75, 0.85, 0.88), 0.35 * foam);
 
-    let dry_share = smoothstep(0.5 - edge, 0.5 + edge, cover.land);
-    return vec4(mix(water, color, dry_share), 1.0 - dry_share);
+    var fresh = mix(look.fresh, look.deep_fresh, clamp(inside / look.deep_from, 0.0, 1.0));
+    fresh *= 1.0 + 0.1 * swell.x;
+    let shore = clamp(footprint * 0.6, 0.02, 0.5);
+    let fresh_share = smoothstep(-shore, shore, inside);
+    let land_share = smoothstep(0.5 - edge, 0.5 + edge, cover.land);
+    let dry_share = land_share * (1.0 - fresh_share);
+    return vec4(mix(water, mix(color, fresh, fresh_share), land_share), 1.0 - dry_share);
 }
 
 /// The brush, drawn onto the ground: a tint and a ring around it.
@@ -239,9 +263,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let footprint = max(length(dpdx(position)), length(dpdy(position)));
     let way = in.world - view.world_position;
 
-    let is_water = code_at(vec2<i32>(floor(position))) < (1u << HEIGHT_BITS);
+    let is_sea = code_at(vec2<i32>(floor(position))) < (1u << HEIGHT_BITS);
+    // From too far away, the shores would flicker.
+    let is_near = 1.0 - smoothstep(2.0, 6.0, footprint);
+    let lake = clamp(inside_fresh(position) / max(footprint, 1.0) + 0.5, 0.0, 1.0) * is_near;
     let from_afar = textureSample(colors, colors_sampler, position / look.size).rgb;
-    var ground_color = vec4(from_afar, select(0.0, 1.0, is_water));
+    var ground_color = vec4(from_afar, select(lake, 1.0, is_sea));
     let closeness = 1.0 - smoothstep(0.8, 1.6, footprint);
     if closeness > 0.0 {
         ground_color = mix(ground_color, close_up(position, in.world.y, footprint), closeness);

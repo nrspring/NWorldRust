@@ -111,7 +111,7 @@ impl Progress {
 
 /// Most of the work is done on a grid whose cells are about this large, in units, unless pixels
 /// are larger. Only the last details of the ground need every pixel.
-const CELL: f32 = 1.25;
+pub const CELL: f32 = 1.25;
 
 /// Returns nothing if the work is canceled.
 pub fn generate(
@@ -121,11 +121,7 @@ pub fn generate(
     progress: &Progress,
 ) -> Option<Landscape> {
     let pixels = Grid::over(map, 1);
-    let mut width = 1_u32;
-    while (2 * width) as f32 * pixel_size(map) <= CELL {
-        width *= 2;
-    }
-    let grid = Grid::over(map, width);
+    let grid = Grid::with_cells(map, CELL);
     let rough_land = grid.fill(|index| land[pixels.index_at(grid.center(index))]);
     let sea: Vec<bool> = rough_land.iter().map(|land| !land).collect();
     let sea_distances = grid.distances(&sea);
@@ -202,6 +198,7 @@ pub fn generate(
         relief: Relief {
             elevations,
             landforms,
+            ..Relief::flat(land.len())
         },
         facts,
     })

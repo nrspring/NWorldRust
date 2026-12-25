@@ -18,6 +18,7 @@ use crate::{
     map::{CreateMap, Layer, MapChanged, MapOpened, Paint, Relief, WorldMap},
     mountains::{MountainWork, Mountains},
     paint::Painting,
+    rivers::{RiverWork, Rivers},
     saved_map::{self, EXTENSION, PackedMap, SavedMap},
     shortcuts::Shortcuts,
     water::Water,
@@ -242,6 +243,8 @@ struct Mapped<'w> {
     water: Res<'w, Water>,
     mountains: Res<'w, Mountains>,
     mountain_work: Res<'w, MountainWork>,
+    rivers: Res<'w, Rivers>,
+    river_work: Res<'w, RiverWork>,
 }
 
 impl Mapped<'_> {
@@ -253,6 +256,8 @@ impl Mapped<'_> {
             &self.water,
             &self.mountains,
             self.mountain_work.raised(),
+            &self.rivers,
+            self.river_work.laid(),
         )
     }
 }
@@ -274,6 +279,7 @@ fn create_map(
     create: On<CreateMap>,
     continents: Res<Continents>,
     mountains: Res<Mountains>,
+    rivers: Res<Rivers>,
     water: Res<Water>,
     mut commands: Commands,
 ) {
@@ -294,6 +300,11 @@ fn create_map(
             ..mountains.clone()
         },
         raised: None,
+        rivers: Rivers {
+            added: false,
+            ..rivers.clone()
+        },
+        laid: None,
         relief: Relief::flat(pixels),
     };
     commands.queue(|world: &mut World| open_map(world, map, None));
@@ -353,8 +364,10 @@ fn replace_map(
     world.insert_resource(next.continents);
     world.insert_resource(next.water);
     world.insert_resource(next.mountains);
+    world.insert_resource(next.rivers);
     world.resource_mut::<Work>().resume(next.grown);
     world.resource_mut::<MountainWork>().resume(next.raised);
+    world.resource_mut::<RiverWork>().resume(next.laid);
 
     let mut file = world.resource_mut::<MapFile>();
     file.problem = None;
@@ -396,6 +409,7 @@ mod tests {
         history::{Direction, go},
         map::{Depth, Surface, Terrain},
         mountains::EditMountains,
+        rivers::EditRivers,
         testing::{self, Folder, app, paint, save, settle, terrain},
     };
 
@@ -422,6 +436,15 @@ mod tests {
                     mountains.added = true;
                     mountains.settings.seed = 77;
                     mountains.settings.mountains = 0.3;
+                });
+            })
+            .unwrap();
+        app.world_mut()
+            .run_system_once(|mut edit: EditRivers| {
+                edit.apply(None, |rivers| {
+                    rivers.added = true;
+                    rivers.settings.seed = 99;
+                    rivers.settings.lakes = 20;
                 });
             })
             .unwrap();
@@ -472,6 +495,16 @@ mod tests {
         let mountains = |app: &App| app.world().resource::<Mountains>().clone();
         assert_eq!(mountains(&second), mountains(&first));
         assert!(second.world().resource::<MountainWork>().raised().is_some());
+        assert!(terrain(&second).contains(&Terrain::FreshWater));
+        let rivers = |app: &App| app.world().resource::<Rivers>().clone();
+        assert_eq!(rivers(&second), rivers(&first));
+        assert!(second.world().resource::<RiverWork>().laid().is_some());
+        let shores = |app: &App| {
+            let map = app.world().resource::<WorldMap>();
+            let pixels = 0..map.elevations().len();
+            pixels.map(|index| map.fresh_at(index)).collect::<Vec<_>>()
+        };
+        assert_eq!(shores(&second), shores(&first));
         assert_eq!(*second.world().resource::<Water>(), WATER);
         assert_eq!(settings(&second), settings(&first));
         assert!(second.world().resource::<Work>().grown().is_some());

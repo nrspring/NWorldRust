@@ -18,6 +18,15 @@ pub const SEA_LEVEL: Elevation = 0;
 /// The elevation of the lowest land.
 pub const LOWEST_LAND: Elevation = 1;
 
+/// What `Relief::fresh` says about a pixel that is far from any lake or river.
+pub const DRY: u8 = 0;
+
+/// What it says about a pixel whose middle is exactly on the shore. From here on, it is water.
+pub const SHORE: u8 = 128;
+
+/// How much higher that number is for every pixel further into the water.
+pub const FRESH_PER_PIXEL: f32 = 16.0;
+
 /// The lengths that a side of the map can have, in pixels.
 pub const MAP_SIDE: std::ops::RangeInclusive<u32> = 64..=4096;
 
@@ -30,12 +39,15 @@ pub enum Terrain {
     Hills,
     /// Too steep to cross.
     Mountains,
+    /// A lake or a river. Unlike the sea, it can be at any height.
+    FreshWater,
 }
 
+#[cfg(test)]
 impl Terrain {
     pub fn is_land(self) -> bool {
         match self {
-            Self::DeepWater | Self::ShallowWater => false,
+            Self::DeepWater | Self::ShallowWater | Self::FreshWater => false,
             Self::Lowland | Self::Hills | Self::Mountains => true,
         }
     }
@@ -53,9 +65,18 @@ pub enum Landform {
 /// The shape of the ground, pixel by pixel.
 #[derive(Default)]
 pub struct Relief {
-    /// How high land is. Where this is 0, land is as low as it can be.
+    /// How high land is. Where this is 0, land is as low as it can be. On lakes and rivers, it
+    /// is the height of the water.
     pub elevations: Vec<Elevation>,
+    /// What land is like, or would be like if a lake or river there dried up.
     pub landforms: Vec<Landform>,
+    /// How far a pixel is from the shore of the nearest lake or river. It is above `SHORE` in
+    /// the water and below it on land, and only matters where there isn't sea. That is a lot
+    /// more exact than whole pixels, which matters for narrow rivers.
+    pub fresh: Vec<u8>,
+    /// Where the user had already painted land when the lakes and rivers were made. Land that is
+    /// painted after that covers them.
+    pub on_paint: Vec<bool>,
 }
 
 impl Relief {
@@ -63,6 +84,8 @@ impl Relief {
         Self {
             elevations: vec![0; pixels],
             landforms: vec![Landform::Lowland; pixels],
+            fresh: vec![DRY; pixels],
+            on_paint: vec![false; pixels],
         }
     }
 }
@@ -235,15 +258,19 @@ impl WorldMap {
             let row = self.index(area.min.x, y)..self.index(area.max.x, y);
             let elevations = &self.elevations[row.clone()];
             let landforms = &self.relief.landforms[row.clone()];
+            let fresh = row.clone().map(|index| self.fresh_at(index));
             let paint = &self.paint[row.clone()];
             let near = self.distances[row.clone()]
                 .iter()
                 .zip(&self.widths[row])
                 .map(|(&distance, &width)| distance <= self.reaches[usize::from(width)]);
-            let land = elevations.iter().zip(landforms);
+            let land = elevations.iter().zip(landforms.iter().zip(fresh));
             let pixels = land.zip(paint.iter().zip(near));
-            pixels.map(|((&elevation, landform), (paint, is_near))| {
+            pixels.map(|((&elevation, (landform, fresh)), (paint, is_near))| {
                 if is_land(elevation) {
+                    if fresh >= SHORE {
+                        return Terrain::FreshWater;
+                    }
                     return match landform {
                         Landform::Lowland => Terrain::Lowland,
                         Landform::Hills => Terrain::Hills,
@@ -264,7 +291,18 @@ impl WorldMap {
         &self.elevations
     }
 
-    /// Whether there is land on a pixel, generated or painted.
+    /// How far a pixel is from the shore of a lake or river, as in `Relief::fresh`, unless there
+    /// is painted land on top.
+    pub fn fresh_at(&self, index: usize) -> u8 {
+        let is_covered = self.paint[index].surface == Surface::Land && !self.relief.on_paint[index];
+        if is_covered {
+            DRY
+        } else {
+            self.relief.fresh[index]
+        }
+    }
+
+    /// Whether there is land on a pixel, generated or painted. Lakes and rivers are on land.
     pub fn is_land(&self, index: usize) -> bool {
         is_land(self.elevations[index])
     }
@@ -330,6 +368,8 @@ impl WorldMap {
     pub fn set_relief(&mut self, relief: Relief) {
         assert_eq!(relief.elevations.len(), self.elevations.len());
         assert_eq!(relief.landforms.len(), self.elevations.len());
+        assert_eq!(relief.fresh.len(), self.elevations.len());
+        assert_eq!(relief.on_paint.len(), self.elevations.len());
         self.relief = relief;
         self.combine_layers();
     }
@@ -444,6 +484,7 @@ mod tests {
             Terrain::Lowland => 'L',
             Terrain::Hills => 'H',
             Terrain::Mountains => 'M',
+            Terrain::FreshWater => 'f',
         });
         letters.collect()
     }
@@ -486,6 +527,7 @@ mod tests {
                 Landform::Mountains,
                 Landform::Mountains,
             ],
+            ..Relief::flat(5)
         });
         assert_eq!(map.elevations, [1, 30, 200, 900, 0]);
         assert_eq!(picture(&map), "LLHMd");
@@ -503,6 +545,32 @@ mod tests {
         set_land(&mut map, &[true; 5]);
         assert_eq!(map.elevations, [1; 5]);
         assert_eq!(picture(&map), "LLLLL");
+    }
+
+    #[test]
+    fn rivers_and_lakes_are_where_land_would_be() {
+        let mut map = WorldMap::new(6, 1);
+        set_land(&mut map, &[true, true, true, true, false, false]);
+        map.set_paint(1, LAND);
+        map.set_paint(4, LAND);
+        // The pixel at 1 was painted after the water was added, and the one at 4 before.
+        map.set_relief(Relief {
+            elevations: vec![20; 6],
+            fresh: vec![SHORE, 255, SHORE - 1, DRY, SHORE, SHORE],
+            on_paint: vec![false, false, false, false, true, false],
+            ..Relief::flat(6)
+        });
+        assert_eq!(picture(&map), "fLLLfd");
+        // It has the height of its surface, and is no land.
+        assert_eq!(map.elevations, [20, 20, 20, 20, 20, 0]);
+        assert!(!Terrain::FreshWater.is_land());
+
+        // Without the paint, the water is back.
+        map.set_paint(1, UNPAINTED);
+        map.set_paint(4, UNPAINTED);
+        assert_eq!(picture(&map), "ffLLdd");
+        map.set_paint(0, WATER);
+        assert_eq!(picture(&map), "dfLLdd");
     }
 
     #[test]

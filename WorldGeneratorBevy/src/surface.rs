@@ -24,7 +24,10 @@ use crate::{
     camera::{Viewpoint, aim_camera, to_world},
     map::{Depth, Layer, Surface, Terrain, WorldMap},
     paint::{BrushMark, mark_brush},
-    picture::{MapPictures, SHADE, SNOW, SUN, draw_map, snow_line, step_height},
+    picture::{
+        DEEP_FRESH_WATER, DEEP_FROM, MapPictures, SHADE, SNOW, SUN, draw_map, snow_line,
+        step_height,
+    },
     sky::{Air, linear, linear_color, shader_path},
 };
 
@@ -84,12 +87,18 @@ struct Look {
     hills: Vec3,
     mountains: Vec3,
     snow: Vec3,
+    deep_from: f32,
+    fresh: Vec3,
+    deep_fresh: Vec3,
 }
 
 impl Look {
     fn new(viewpoint: &Viewpoint, brush: &Brush, mark: BrushMark) -> Self {
         let map = viewpoint.map();
-        let [red, green, blue] = SNOW.to_array().map(|part| part as u8);
+        let from_picture = |color: Vec3| {
+            let [red, green, blue] = color.to_array().map(|part| part as u8);
+            linear(Color::srgb_u8(red, green, blue))
+        };
         let (brush_center, brush_reach) = match mark.0 {
             Some(center) => (center, brush.width as f32 / 2.0),
             None => (Vec2::ZERO, 0.0),
@@ -116,7 +125,10 @@ impl Look {
             lowland: linear_color(Terrain::Lowland),
             hills: linear_color(Terrain::Hills),
             mountains: linear_color(Terrain::Mountains),
-            snow: linear(Color::srgb_u8(red, green, blue)),
+            snow: from_picture(SNOW),
+            deep_from: DEEP_FROM,
+            fresh: linear_color(Terrain::FreshWater),
+            deep_fresh: from_picture(DEEP_FRESH_WATER),
         }
     }
 }
@@ -141,6 +153,8 @@ struct SurfaceMaterial {
     colors: Handle<Image>,
     #[texture(3, sample_type = "u_int")]
     ground: Handle<Image>,
+    #[texture(4)]
+    fresh: Handle<Image>,
 }
 
 impl Material for SurfaceMaterial {
@@ -226,6 +240,7 @@ fn show_look(
         material.look == look
             && material.colors == pictures.colors
             && material.ground == pictures.ground
+            && material.fresh == pictures.fresh
     });
     if is_up_to_date {
         return;
@@ -234,6 +249,7 @@ fn show_look(
         look,
         colors: pictures.colors.clone(),
         ground: pictures.ground.clone(),
+        fresh: pictures.fresh.clone(),
     };
     if let Some(mut outdated) = materials.get_mut(&ground.material) {
         *outdated = material;

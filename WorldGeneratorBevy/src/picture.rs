@@ -1,7 +1,7 @@
 //! Turns the `WorldMap` into pictures for the graphics card, and keeps them up to date.
 //!
-//! One shows the colors of the map, and the other says how high the ground is and what it is
-//! made of. The second one has a pixel for each map pixel.
+//! One shows the colors of the map. The others have a pixel for each map pixel: one says how high
+//! the ground is and what it is made of, and one where the shores of lakes and rivers are.
 
 use std::borrow::Cow;
 
@@ -25,7 +25,9 @@ use bevy::{
 use crate::{
     distance::inflate,
     grid::smooth_step,
-    map::{ELEVATIONS_PER_PIXEL, Elevation, MapChanged, Terrain, WorldMap},
+    map::{
+        DRY, ELEVATIONS_PER_PIXEL, Elevation, FRESH_PER_PIXEL, MapChanged, SHORE, Terrain, WorldMap,
+    },
 };
 
 /// Red, green, blue and alpha, as sRGB.
@@ -48,6 +50,10 @@ pub const SHADE: f32 = 0.45;
 /// How high the lowest snow is, as a share of the square root of the map's area. That makes it
 /// the same mountains that have snow on them on small and on large maps.
 const SNOW_LINE: f32 = 0.0155;
+
+/// The color of lakes and wide rivers this many map pixels away from the shore.
+pub const DEEP_FRESH_WATER: Vec3 = Vec3::new(35.0, 88.0, 136.0);
+pub const DEEP_FROM: f32 = 7.0;
 
 /// The color of snow.
 pub const SNOW: Vec3 = Vec3::new(236.0, 240.0, 245.0);
@@ -91,6 +97,10 @@ pub struct MapPictures {
     pub colors: Handle<Image>,
     /// What `ground_code` returns for every pixel.
     pub ground: Handle<Image>,
+    /// What `WorldMap::fresh_at` returns for every pixel.
+    pub fresh: Handle<Image>,
+    /// Whether there is anything on that one.
+    has_fresh: bool,
     /// Nothing on the map is higher than this, in map pixels.
     pub highest: f32,
     /// Smaller and smaller versions of the colors, each half as wide as the one before. They
@@ -129,18 +139,20 @@ pub fn color(terrain: Terrain) -> Color {
         Terrain::Lowland => [104, 142, 84, 255],
         Terrain::Hills => [158, 147, 98, 255],
         Terrain::Mountains => [135, 126, 120, 255],
+        Terrain::FreshWater => [58, 119, 163, 255],
     }
 }
 
 /// What the ground is like on a pixel, in a single number: its height, and its terrain in the
-/// bits above that. All water has the same terrain and is told apart by the height, which it
-/// doesn't need. `surface.wesl` reads this.
+/// bits above that. The sea always has the same terrain, and says how deep it is instead of the
+/// height, which it doesn't need. Lakes and rivers have a height, and count as lowland because
+/// another picture says where they are. `surface.wesl` reads this.
 fn ground_code(terrain: Terrain, elevation: Elevation) -> u16 {
     let height = (elevation / ELEVATIONS_PER_STEP) as u16;
     let terrain = match terrain {
         Terrain::DeepWater => return 0,
         Terrain::ShallowWater => return 1,
-        Terrain::Lowland => 1,
+        Terrain::Lowland | Terrain::FreshWater => 1,
         Terrain::Hills => 2,
         Terrain::Mountains => 3,
     };
@@ -195,6 +207,7 @@ pub fn draw_map(
             area,
             bytes: codes,
         });
+        patches.0.extend(pictures.update_fresh(&map, area));
         let patches_for_colors = pictures.update_colors(&map, area);
         patches.0.extend(patches_for_colors);
     }
@@ -244,10 +257,38 @@ impl MapPictures {
         Self {
             colors: images.add(colors),
             ground: images.add(picture(size, TextureFormat::R16Uint)),
+            fresh: images.add(picture(size, TextureFormat::R8Unorm)),
+            has_fresh: false,
             highest: 0.0,
             smaller,
             left_out,
         }
+    }
+
+    /// Returns the patch for the shores in an area, unless there are none and never were.
+    fn update_fresh(&mut self, map: &WorldMap, area: URect) -> Option<Patch> {
+        let mut bytes = vec![DRY; area.size().element_product() as usize];
+        let has_any = fill(&mut bytes, area, |part, bytes| {
+            let rows = bytes.chunks_mut(part.width() as usize);
+            let mut has_any = false;
+            for (y, row) in (part.min.y..).zip(rows) {
+                for (index, fresh) in (map.index(part.min.x, y)..).zip(row) {
+                    *fresh = map.fresh_at(index);
+                    has_any |= *fresh != DRY;
+                }
+            }
+            has_any
+        });
+        let has_any = has_any.contains(&true);
+        let is_needed = has_any || self.has_fresh;
+        // All of it is known only if this is the whole map.
+        self.has_fresh = has_any || (self.has_fresh && area != map.area());
+        is_needed.then(|| Patch {
+            image: self.fresh.clone(),
+            level: 0,
+            area,
+            bytes,
+        })
     }
 
     /// Brings the smaller versions up to date after an area of the map has changed. Returns the
@@ -415,13 +456,34 @@ fn color_rows(map: &WorldMap, area: URect, colors: &mut [Color]) {
     for (y, row) in (area.min.y..).zip(colors.chunks_mut(area.width() as usize)) {
         let ground = Ground::new(map, y);
         for ((x, pixel), terrain) in (area.min.x..).zip(row).zip(&mut terrain) {
-            *pixel = if terrain.is_land() {
-                ground.color(x as usize, terrain)
-            } else {
-                color(terrain)
+            *pixel = match terrain {
+                Terrain::DeepWater | Terrain::ShallowWater => color(terrain),
+                Terrain::FreshWater | Terrain::Lowland | Terrain::Hills | Terrain::Mountains => {
+                    let fresh = map.fresh_at(map.index(x, y));
+                    with_fresh_water(ground.color(x as usize, terrain), fresh)
+                }
             };
         }
     }
+}
+
+/// Adds the water of a lake or river to the color of the ground, for as much of the pixel as it
+/// covers.
+fn with_fresh_water(ground: Color, fresh: u8) -> Color {
+    let inside = (f32::from(fresh) - f32::from(SHORE)) / FRESH_PER_PIXEL;
+    if inside <= -0.5 {
+        return ground;
+    }
+    let [red, green, blue, alpha] = ground;
+    let ground = Vec3::new(red.into(), green.into(), blue.into());
+    let [red, green, blue, _] = color(Terrain::FreshWater);
+    let shallow = Vec3::new(red.into(), green.into(), blue.into());
+    let water = shallow.lerp(DEEP_FRESH_WATER, (inside / DEEP_FROM).clamp(0.0, 1.0));
+    let [red, green, blue] = ground
+        .lerp(water, (inside + 0.5).min(1.0))
+        .to_array()
+        .map(|it| it as u8);
+    [red, green, blue, alpha]
 }
 
 /// Fills in the pixels of an area, with several rows at the same time. Returns what comes out
@@ -469,7 +531,11 @@ impl<'a> Ground<'a> {
     }
 
     fn color(&self, x: usize, terrain: Terrain) -> Color {
-        let plain = color(terrain);
+        // Where water only covers a part of the pixel, the rest is most likely lowland.
+        let plain = color(match terrain {
+            Terrain::FreshWater => Terrain::Lowland,
+            _ => terrain,
+        });
         let east = self.row[(x + 1).min(self.row.len() - 1)];
         let west = self.row[x.saturating_sub(1)];
         let (north, south) = (self.north[x], self.south[x]);
@@ -546,7 +612,7 @@ fn apply_patches(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::map::{Landform, Paint, Relief, Surface};
+    use crate::map::{Paint, Relief, Surface};
 
     #[test]
     fn slopes_toward_the_sun_are_lighter() {
@@ -558,7 +624,7 @@ mod tests {
             land.repeat(3),
             Relief {
                 elevations: heights.repeat(3),
-                landforms: vec![Landform::Lowland; 24],
+                ..Relief::flat(24)
             },
         );
         let picture = colors(&map, map.area());
@@ -585,8 +651,47 @@ mod tests {
                 assert!((height - f32::from(elevation) / ELEVATIONS_PER_PIXEL).abs() < 0.011);
             }
         }
+        let river = ground_code(Terrain::FreshWater, 500);
+        assert_eq!(river, ground_code(Terrain::Lowland, 500));
         assert_eq!(ground_code(Terrain::DeepWater, 0), 0);
         assert_eq!(ground_code(Terrain::ShallowWater, 0), 1);
+    }
+
+    #[test]
+    fn shores_are_only_sent_when_there_are_any() {
+        let size = UVec2::new(8, 4);
+        let mut map = WorldMap::new(size.x, size.y);
+        let mut pictures = MapPictures::new(size, &mut Assets::default());
+        let part = URect::new(2, 1, 6, 3);
+        assert!(pictures.update_fresh(&map, map.area()).is_none());
+
+        let with_lake = || Relief {
+            fresh: (0..32).map(|index| 100 + 2 * index).collect(),
+            ..Relief::flat(32)
+        };
+        map.set_land(vec![true; 32], with_lake());
+        let patch = pictures.update_fresh(&map, part).unwrap();
+        assert_eq!((patch.area, patch.level), (part, 0));
+        assert_eq!(patch.bytes, [120, 122, 124, 126, 136, 138, 140, 142]);
+
+        // When the last ones go, that has to be sent as well.
+        map.set_land(vec![true; 32], Relief::flat(32));
+        assert_eq!(pictures.update_fresh(&map, part).unwrap().bytes, [0; 8]);
+        assert!(pictures.update_fresh(&map, map.area()).is_some());
+        assert!(pictures.update_fresh(&map, map.area()).is_none());
+    }
+
+    #[test]
+    fn fresh_water_covers_the_ground_and_gets_darker_where_it_is_deep() {
+        let ground = [90, 140, 60, 255];
+        assert_eq!(with_fresh_water(ground, DRY), ground);
+        assert_eq!(with_fresh_water(ground, SHORE - 16), ground);
+        let shallow = with_fresh_water(ground, SHORE + 16);
+        assert_eq!(shallow[3], 255);
+        let blue = |color: Color| i32::from(color[2]) - i32::from(color[0]);
+        assert!(blue(shallow) > 50);
+        let deep = with_fresh_water(ground, u8::MAX);
+        assert!(deep[1] < shallow[1] && blue(deep) > 50);
     }
 
     #[test]

@@ -3,13 +3,16 @@ mod camera;
 mod closing;
 mod continents;
 mod controls;
+mod courses;
 mod distance;
 mod erosion;
 mod files;
+mod flow;
 mod fps;
 mod generation;
 mod grid;
 mod history;
+mod lakes;
 mod landforms;
 mod landscape;
 mod map;
@@ -23,6 +26,7 @@ mod paint;
 mod passes;
 mod picture;
 mod ranges;
+mod rivers;
 mod runs;
 mod saved_map;
 mod shallows;
@@ -33,6 +37,7 @@ mod surface;
 #[cfg(test)]
 mod testing;
 mod water;
+mod waterways;
 mod widgets;
 
 use bevy::prelude::*;
@@ -49,6 +54,7 @@ use minimap::MinimapPlugin;
 use mountains::MountainsPlugin;
 use paint::PaintPlugin;
 use picture::PicturePlugin;
+use rivers::RiversPlugin;
 use sky::SkyPlugin;
 use surface::SurfacePlugin;
 use water::WaterPlugin;
@@ -78,8 +84,7 @@ fn main() {
             CameraPlugin,
             ControlsPlugin,
             MinimapPlugin,
-            GenerationPlugin,
-            MountainsPlugin,
+            (GenerationPlugin, MountainsPlugin, RiversPlugin),
             WaterPlugin,
             PaintPlugin,
             HistoryPlugin,

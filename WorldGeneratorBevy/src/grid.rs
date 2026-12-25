@@ -44,6 +44,16 @@ impl Grid {
         }
     }
 
+    /// The grid with the largest cells that aren't larger than this, in units. Its cells are
+    /// never smaller than a pixel.
+    pub fn with_cells(map: UVec2, largest: f32) -> Self {
+        let mut pixels = 1;
+        while (2 * pixels) as f32 * pixel_size(map) <= largest {
+            pixels *= 2;
+        }
+        Self::over(map, pixels)
+    }
+
     pub fn len(&self) -> usize {
         self.width * self.height
     }

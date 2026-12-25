@@ -13,6 +13,7 @@ use crate::{
     map::WorldMap,
     mountains::PastMountains,
     paint::{Painting, Stroke},
+    rivers::PastRivers,
     shortcuts::Shortcuts,
     water::Water,
 };
@@ -45,6 +46,7 @@ pub enum Change {
     Paint(Stroke),
     Continents(PastContinents),
     Mountains(PastMountains),
+    Rivers(PastRivers),
     /// The settings for the water, as they were before.
     Water(Water),
     /// Another map was created or opened.
@@ -58,6 +60,7 @@ impl Change {
             Self::Paint(stroke) => Self::Paint(stroke.revert(world)),
             Self::Continents(past) => Self::Continents(past.bring_back(world)),
             Self::Mountains(past) => Self::Mountains(past.bring_back(world)),
+            Self::Rivers(past) => Self::Rivers(past.bring_back(world)),
             Self::Water(past) => {
                 let mut water = world.resource_mut::<Water>();
                 Self::Water(std::mem::replace(&mut *water, past))

@@ -22,7 +22,9 @@ use crate::{
     history::{Change, History},
     landscape::{Facts, MountainSettings, Progress, generate},
     map::{Landform, MapChanged, Relief, WorldMap},
-    numbers, runs,
+    numbers,
+    rivers::{self, Laid, RiverWork},
+    runs,
     water::update_depths,
 };
 
@@ -82,6 +84,10 @@ fn read_shared<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<PackedR
 }
 
 impl Raised {
+    pub fn settings(&self) -> &MountainSettings {
+        &self.settings
+    }
+
     /// Fails if this belongs to a map of another size.
     pub fn relief(&self, size: UVec2) -> Option<Relief> {
         self.relief.unpack(size)
@@ -122,6 +128,7 @@ impl PackedRelief {
         Some(Relief {
             elevations: numbers::unpack(&self.elevations, size.x as usize, pixels)?,
             landforms: landforms.collect(),
+            ..Relief::flat(pixels)
         })
     }
 }
@@ -171,6 +178,14 @@ impl MountainWork {
         self.running.is_none()
     }
 
+    /// Whether the map doesn't have the mountains yet that the user wants on its continents.
+    pub fn is_behind(&self, mountains: &Mountains, grown: Option<&ContinentSettings>) -> bool {
+        let up_to_date = self.finished.as_ref().is_some_and(|raised| {
+            raised.settings == mountains.settings && raised.continents.as_ref() == grown
+        });
+        mountains.added && !up_to_date
+    }
+
     pub fn raised(&self) -> Option<&Raised> {
         self.finished.as_ref()
     }
@@ -192,6 +207,7 @@ impl MountainWork {
 pub struct EditMountains<'w> {
     mountains: ResMut<'w, Mountains>,
     work: Res<'w, MountainWork>,
+    rivers: Res<'w, RiverWork>,
     map: Option<Res<'w, WorldMap>>,
     history: ResMut<'w, History>,
     buttons: Res<'w, ButtonInput<MouseButton>>,
@@ -212,6 +228,7 @@ impl EditMountains<'_> {
                 Change::Mountains(PastMountains {
                     mountains: self.mountains.clone(),
                     raised: self.work.finished.clone(),
+                    laid: self.rivers.laid().cloned(),
                 })
             };
             match control {
@@ -226,10 +243,11 @@ impl EditMountains<'_> {
     }
 }
 
-/// The mountains as they were at some point.
+/// The mountains as they were at some point, with the lakes and rivers on them.
 pub struct PastMountains {
     mountains: Mountains,
     raised: Option<Raised>,
+    laid: Option<Laid>,
 }
 
 impl PastMountains {
@@ -238,23 +256,26 @@ impl PastMountains {
         let latest = Self {
             mountains: world.resource::<Mountains>().clone(),
             raised: world.resource::<MountainWork>().finished.clone(),
+            laid: world.resource::<RiverWork>().laid().cloned(),
         };
         let mut map = world.resource_mut::<WorldMap>();
         let area = map.area();
-        let relief = relief_of(self.raised.as_ref(), area.size())
+        let relief = rivers::relief_of(self.raised.as_ref(), self.laid.as_ref(), area.size())
             .expect("changes are undone on the map that they were made on");
         map.set_relief(relief);
         world.write_message(MapChanged { area });
         world.insert_resource(self.mountains);
         world.resource_mut::<MountainWork>().resume(self.raised);
+        world.resource_mut::<RiverWork>().resume(self.laid);
         latest
     }
 }
 
 /// Runs one job at a time, and only while the continents aren't about to change.
-fn raise_mountains(
+pub fn raise_mountains(
     mountains: Res<Mountains>,
     mut work: ResMut<MountainWork>,
+    mut rivers: ResMut<RiverWork>,
     continents: Res<Continents>,
     continent_work: Res<Work>,
     mut map: ResMut<WorldMap>,
@@ -271,6 +292,8 @@ fn raise_mountains(
         }
         match check_ready(&mut job.task) {
             Some(Some(product)) if !job.progress.is_canceled() => {
+                // The old rivers don't fit on the new ground.
+                rivers.resume(None);
                 map.set_relief(product.relief);
                 changes.write(MapChanged { area: map.area() });
                 work.finished = Some(Raised {
@@ -286,10 +309,7 @@ fn raise_mountains(
         }
     }
 
-    let up_to_date = work.finished.as_ref().is_some_and(|raised| {
-        raised.settings == mountains.settings && raised.continents.as_ref() == grown
-    });
-    if mountains.added && is_land_ready && !up_to_date && work.running.is_none() {
+    if is_land_ready && work.is_behind(&mountains, grown) && work.running.is_none() {
         let settings = mountains.settings.clone();
         let size = map.area().size();
         let land: Vec<bool> = (0..map.elevations().len())

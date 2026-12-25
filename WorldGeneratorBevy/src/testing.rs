@@ -29,6 +29,7 @@ use crate::{
     minimap::Minimap,
     mountains::{MountainWork, MountainsPlugin},
     paint::{PaintPlugin, Stroke},
+    rivers::{RiverWork, RiversPlugin},
     water::WaterPlugin,
     widgets::CoversMap,
 };
@@ -49,6 +50,7 @@ pub fn app() -> App {
             MapPlugin,
             GenerationPlugin,
             MountainsPlugin,
+            RiversPlugin,
             WaterPlugin,
             HistoryPlugin,
             FilesPlugin,
@@ -74,12 +76,15 @@ pub fn create_map(app: &mut App, size: UVec2) {
     settle(app);
 }
 
-/// Runs frames until the continents and the mountains are as they should be.
+/// Runs frames until the continents and everything on them are as they should be.
 pub fn settle(app: &mut App) {
     loop {
         app.update();
         let world = app.world();
-        if world.resource::<Work>().is_done() && world.resource::<MountainWork>().is_done() {
+        if world.resource::<Work>().is_done()
+            && world.resource::<MountainWork>().is_done()
+            && world.resource::<RiverWork>().is_done()
+        {
             break;
         }
         std::thread::sleep(Duration::from_millis(1));
