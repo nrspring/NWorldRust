@@ -455,11 +455,9 @@ fn room_for(continent: &Continent, others: &[(Vec2, f32)], scale: Scale) -> f32 
     room
 }
 
-/// Turns specks of land into ocean and ponds into land.
+/// Turns specks of land into ocean, and all water that has no way to the sea into land.
 fn tidy(owners: &[u8], world: &World) -> Land {
     let width = world.pixels.x as usize;
-    let typical_area = world.scale.typical.powi(2) * PI * owners.len() as f32;
-    let largest_pond = (0.03 * typical_area) as usize;
     let smallest_island = if world.settings.islands > 0.0 {
         6
     } else {
@@ -476,34 +474,51 @@ fn tidy(owners: &[u8], world: &World) -> Land {
             }
         }
     }
-    let mut islands = 0;
-    let mut is_land: Vec<bool> = Vec::with_capacity(patches.len());
-    for (index, patch) in patches.iter().enumerate() {
-        is_land.push(if patch.owner == OCEAN {
-            // A pond goes the way of the land it is on.
-            let is_pond = patch.size <= largest_pond && !patch.at_edge;
-            is_pond && patch.neighbor.is_some_and(|land| is_land[land])
-        } else if mainlands[patch.owner as usize] == Some(index) {
-            true
-        } else {
-            let keep = patch.size >= smallest_island;
-            islands += usize::from(keep);
-            keep
-        });
-    }
-    let land: usize = patches
+    let is_land: Vec<bool> = patches
         .iter()
-        .zip(&is_land)
-        .filter_map(|(patch, is_land)| is_land.then_some(patch.size))
-        .sum();
-    Land {
-        pixels: patch_of
-            .iter()
-            .map(|&patch| is_land[patch as usize])
-            .collect(),
-        share: land as f32 / owners.len() as f32,
-        islands,
+        .enumerate()
+        .map(|(index, patch)| {
+            patch.owner != OCEAN
+                && (mainlands[patch.owner as usize] == Some(index) || patch.size >= smallest_island)
+        })
+        .collect();
+    let mut pixels: Vec<bool> = patch_of
+        .iter()
+        .map(|&patch| is_land[patch as usize])
+        .collect();
+    fill_lakes(&mut pixels, width);
+
+    // A piece of land is an island if no continent is part of it.
+    let (piece_of, pieces) = find_patches(&as_owners(&pixels), width);
+    let mut is_island: Vec<bool> = pieces.iter().map(|piece| piece.owner != OCEAN).collect();
+    for (pixel, &patch) in patch_of.iter().enumerate() {
+        if mainlands.contains(&Some(patch as usize)) {
+            is_island[piece_of[pixel] as usize] = false;
+        }
     }
+    let land = pixels.iter().filter(|&&land| land).count();
+    Land {
+        share: land as f32 / pixels.len() as f32,
+        islands: is_island.into_iter().filter(|&is_island| is_island).count(),
+        pixels,
+    }
+}
+
+/// Turns water that is cut off from the edge of the map into land. Water only gets through
+/// where pixels share a side, not just a corner.
+fn fill_lakes(pixels: &mut [bool], width: usize) {
+    let (patch_of, patches) = find_patches(&as_owners(pixels), width);
+    for (pixel, patch) in pixels.iter_mut().zip(patch_of) {
+        *pixel |= !patches[patch as usize].at_edge;
+    }
+}
+
+/// All land with the same owner, for finding connected pieces of land and water.
+fn as_owners(pixels: &[bool]) -> Vec<u8> {
+    pixels
+        .iter()
+        .map(|&land| if land { 0 } else { OCEAN })
+        .collect()
 }
 
 /// Connected pixels with the same owner.
@@ -512,9 +527,6 @@ struct Patch {
     size: usize,
     /// Whether it touches the edge of the map.
     at_edge: bool,
-    /// One of the patches next to it, which always comes before it in the list. A patch in
-    /// the first column may have none.
-    neighbor: Option<usize>,
 }
 
 /// Finds all patches, and the number of the patch that each pixel belongs to.
@@ -532,8 +544,6 @@ fn find_patches(owners: &[u8], width: usize) -> (Vec<u32>, Vec<Patch>) {
             owner: owners[start],
             size: 0,
             at_edge: false,
-            // The pixel to the left has been visited, and isn't part of this patch.
-            neighbor: (start % width > 0).then(|| patch_of[start - 1] as usize),
         };
         patch_of[start] = number;
         open.push(start);
@@ -643,18 +653,38 @@ mod tests {
                 ..with_seed(count)
             };
             let land = generate(&settings, WIDTH, HEIGHT);
-            let owners: Vec<u8> = land
-                .pixels
-                .iter()
-                .map(|&land| if land { 0 } else { OCEAN })
-                .collect();
-            let (_, patches) = find_patches(&owners, WIDTH as usize);
+            let (_, patches) = find_patches(&as_owners(&land.pixels), WIDTH as usize);
 
             assert_eq!(land.islands, 0);
             assert_eq!(
                 patches.iter().filter(|patch| patch.owner == 0).count(),
                 count as usize
             );
+        }
+    }
+
+    #[test]
+    fn all_water_reaches_the_edge_of_the_map() {
+        let rough = |seed| ContinentSettings {
+            count: 9,
+            land: 0.5,
+            spacing: 0.0,
+            inlets: 12,
+            roughness: 1.0,
+            islands: 1.0,
+            ..with_seed(seed)
+        };
+        for seed in 0..8 {
+            for settings in [with_seed(seed), rough(seed)] {
+                let land = generate(&settings, 512, 384);
+                let (_, patches) = find_patches(&as_owners(&land.pixels), 512);
+                let lakes = patches
+                    .iter()
+                    .filter(|patch| patch.owner == OCEAN && !patch.at_edge)
+                    .count();
+
+                assert_eq!(lakes, 0, "with seed {seed} and {settings:?}");
+            }
         }
     }
 
