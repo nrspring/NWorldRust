@@ -3,8 +3,8 @@
 //! It gets colder toward one or two edges of the map, and with height. Rain comes from the sea
 //! with the wind. Some of it falls all along the way, and most of it where the ground rises, so
 //! it is dry far from the sea and behind mountains. Where it is too dry for grass there are
-//! deserts, except close to rivers and lakes, and where it is too cold there is always snow.
-//! Forests grow on what is left (see `woods.rs`).
+//! deserts, except close to rivers and lakes and in the mountains, and where it is too cold there
+//! is always snow. Forests grow on what is left (see `woods.rs`).
 //!
 //! Like for the mountains, the settings say how much of the land is what. The weather only
 //! decides where that is.
@@ -13,9 +13,9 @@ use bevy::math::{UVec2, Vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    grid::{Grid, pixel_size, quantile, smooth_step},
+    grid::{Grid, NOWHERE, pixel_size, quantile, smooth_step},
     landscape::Progress,
-    map::{ELEVATIONS_PER_PIXEL, EXTREME, FRESH_PER_PIXEL, Relief, SHORE},
+    map::{ELEVATIONS_PER_PIXEL, EXTREME, FRESH_PER_PIXEL, Landform, Relief, SHORE},
     noise::{Noise, Rng},
     woods,
 };
@@ -93,6 +93,18 @@ const FILLS_OVER: f32 = 90.0;
 /// Up to this distance from lakes and rivers, in units, it isn't as dry as elsewhere.
 const WATERED: f32 = 9.0;
 
+/// Deserts keep at least this distance from mountains and the hills around them, in units. Up to
+/// the second one, they are less likely.
+const FOOT: f32 = 4.0;
+const FOOTHILLS: f32 = 14.0;
+
+/// Deserts that are smaller than this, in square units, are left out.
+const SMALLEST_DESERT: f32 = 200.0;
+
+/// A place where there can't be a desert or snow, whatever the weather is like, has at most this
+/// much of `EXTREME`. More than that would already look like it.
+const MODERATE: u8 = 100;
+
 /// How wide the bands are in which grassland slowly turns into something else, as differences in
 /// dryness and coldness.
 const STEPPE: f32 = 0.3;
@@ -126,6 +138,8 @@ struct Site<'a> {
     heights: Vec<f32>,
     /// How far it is to the nearest lake or river, in units.
     fresh: Vec<f32>,
+    /// The same for the nearest mountain, or a hill that belongs to one.
+    mountains: Vec<f32>,
     random: Rng,
 }
 
@@ -183,12 +197,30 @@ impl<'a> Site<'a> {
             rows.flat_map(|y| columns.clone().map(move |x| y * pixels.width + x))
                 .any(|pixel| relief.fresh[pixel] >= least && land[pixel])
         });
-        let fresh = grid.distances(&has_water);
+        let landforms = grid.fill(|index| match land[pixel_of(index)] {
+            true => relief.landforms[pixel_of(index)],
+            false => Landform::Lowland,
+        });
+        // Hills that are on their own somewhere in the lowlands don't count.
+        let ranges = grid.areas(|index| landforms[index] != Landform::Lowland, true);
+        let mut has_mountains = vec![false; ranges.sizes.len()];
+        for index in (0..grid.len()).filter(|&index| landforms[index] == Landform::Mountains) {
+            has_mountains[ranges.of[index] as usize] = true;
+        }
+        let is_range = |index: usize| {
+            let range = ranges.of[index];
+            range != NOWHERE && has_mountains[range as usize]
+        };
+        let distances = |marked: &[bool]| -> Vec<f32> {
+            let distances = grid.distances(marked).into_iter();
+            distances.map(|it| f32::from(it) * grid.cell).collect()
+        };
         Self {
             settings,
             land: grid.fill(|index| land[pixel_of(index)]),
             heights: grid.blur(&heights, SMOOTH),
-            fresh: grid.fill(|index| f32::from(fresh[index]) * grid.cell),
+            fresh: distances(&has_water),
+            mountains: distances(&grid.fill(is_range)),
             grid,
             random: Rng::new(settings.seed.into()),
         }
@@ -274,7 +306,7 @@ impl<'a> Site<'a> {
             let place = self.grid.center(index);
             self.latitude(place) + 0.5 * self.heights[index] / COLD_HEIGHT + whims(place)
         });
-        self.in_bytes(&coldness, self.settings.snow, TUNDRA, |_| true)
+        self.in_bytes(&coldness, self.settings.snow, TUNDRA, |_| 0.0)
     }
 
     fn dryness(&self, rain: &[f32], coldness: &[u8]) -> Vec<u8> {
@@ -287,26 +319,42 @@ impl<'a> Site<'a> {
                 - 0.6 * smooth_step(0.0, 1.0, cold)
                 - 0.5 * watered
         });
-        let is_warm = |index: usize| coldness[index] < EXTREME;
-        self.in_bytes(&dryness, self.settings.deserts, STEPPE, is_warm)
+        let hurdle = |index: usize| {
+            let mountains = self.mountains[index];
+            match coldness[index] < EXTREME && mountains > FOOT {
+                true => 0.8 * (1.0 - smooth_step(0.0, FOOTHILLS, mountains)),
+                false => f32::INFINITY,
+            }
+        };
+        let mut dryness = self.in_bytes(&dryness, self.settings.deserts, STEPPE, hurdle);
+        let is_desert = |index: usize| self.land[index] && dryness[index] >= EXTREME;
+        let deserts = self.grid.areas(is_desert, true);
+        let smallest = SMALLEST_DESERT / self.grid.cell.powi(2);
+        for (dryness, &desert) in dryness.iter_mut().zip(&deserts.of) {
+            if desert != NOWHERE && (deserts.sizes[desert as usize] as f32) < smallest {
+                *dryness = (*dryness).min(MODERATE);
+            }
+        }
+        dryness
     }
 
-    /// Turns values into bytes, so that a share of the land gets `EXTREME` or more. All of that
-    /// is where it `can_be`. Just below it, the bytes fall to 0 within a difference of `band`.
+    /// Turns values into bytes, so that a share of the land gets `EXTREME` or more. Just below it,
+    /// the bytes fall to 0 within a difference of `band`. The `hurdle` is how much higher a value
+    /// has to be for `EXTREME` in some place. Where that can't be at all, it is infinite.
     fn in_bytes(
         &self,
         values: &[f32],
         share: f32,
         band: f32,
-        can_be: impl Fn(usize) -> bool + Sync,
+        hurdle: impl Fn(usize) -> f32 + Sync,
     ) -> Vec<u8> {
         let has_land = self.land.contains(&true);
         let counts = |&index: &usize| self.land[index] || !has_land;
         let all = (0..values.len()).filter(counts).count();
         let mut possible: Vec<f32> = (0..values.len())
             .filter(counts)
-            .filter(|&index| can_be(index))
-            .map(|index| values[index])
+            .map(|index| values[index] - hurdle(index))
+            .filter(|value| value.is_finite())
             .collect();
         if share <= 0.0 || possible.is_empty() {
             return vec![0; values.len()];
@@ -315,13 +363,12 @@ impl<'a> Site<'a> {
         let border = quantile(&mut possible, 1.0 - share_of_possible);
         let band = band * (share / FULL_BANDS).min(1.0);
         self.grid.fill(|index| {
-            let value = 1.0 + (values[index] - border) / band;
-            let byte = (value * f32::from(EXTREME)).clamp(0.0, 255.0) as u8;
-            // There can't be a desert below the snow.
-            match can_be(index) {
-                true => byte,
-                false => byte.min(EXTREME - 1),
-            }
+            let byte = |value: f32| {
+                let share = 1.0 + (value - border) / band;
+                (share * f32::from(EXTREME)).clamp(0.0, 255.0) as u8
+            };
+            let moderate = byte(values[index]).min(MODERATE);
+            byte(values[index] - hurdle(index)).max(moderate)
         })
     }
 }
@@ -411,7 +458,15 @@ mod tests {
                 };
                 let climate = make(&settings, MAP, &land, &relief);
                 let found = shares(MAP, &land, &climate).map(|(share, _)| share);
-                for (found, wanted) in found.into_iter().zip([snow, deserts, forests]) {
+                // There is only so much land without snow outside of the mountains.
+                let site = Site::new(&settings, MAP, &land, &relief);
+                let pixels = Grid::over(MAP, 1);
+                let (room, _) = self::found(MAP, &land, |index| {
+                    let cell = site.grid.index_at(pixels.center(index));
+                    site.mountains[cell] > FOOT && climate.weather.coldness[cell] < EXTREME
+                });
+                let wanted = [snow, deserts.min(room), forests];
+                for (found, wanted) in found.into_iter().zip(wanted) {
                     assert!((found - wanted).abs() < 0.03, "{found} for {settings:?}");
                 }
             }
@@ -473,6 +528,55 @@ mod tests {
             assert!(share > 0.08, "{share}");
             assert_eq!(middle.x / pixels.cell > 256.0, is_behind_east, "{middle}");
         }
+    }
+
+    #[test]
+    fn there_are_no_deserts_in_the_mountains() {
+        for seed in 0..3 {
+            let land = continents(MAP, seed);
+            let relief = ground(MAP, &land);
+            // Way more than there is dry land.
+            let settings = ClimateSettings {
+                seed,
+                deserts: 0.6,
+                snow: 0.0,
+                ..Default::default()
+            };
+            let climate = make(&settings, MAP, &land, &relief);
+            let (weather, pixels) = (&climate.weather, Grid::over(MAP, 1));
+            let mountains = Site::new(&settings, MAP, &land, &relief).mountains;
+            for index in (0..land.len()).filter(|&index| land[index]) {
+                let cell = weather.grid.index_at(pixels.center(index));
+                if relief.landforms[index] == Landform::Mountains || mountains[cell] == 0.0 {
+                    assert!(weather.dryness[cell] <= MODERATE);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hill_in_the_lowlands_can_be_in_a_desert() {
+        let pixels = Grid::over(MAP, 1);
+        let land = vec![true; pixels.len()];
+        let mut relief = Relief::flat(land.len());
+        let middle = Vec2::new(100.0, 100.0);
+        let is_hill = |index: usize| pixels.center(index).distance(middle) < 30.0;
+        relief.landforms = pixels.fill(|index| match is_hill(index) {
+            true => Landform::Hills,
+            false => Landform::Lowland,
+        });
+        let settings = ClimateSettings::default();
+        let distance = |relief: &Relief| {
+            let site = Site::new(&settings, MAP, &land, relief);
+            site.mountains[site.grid.index_at(middle)]
+        };
+        assert!(distance(&relief) > FOOTHILLS);
+        // But not if there is a mountain on it.
+        let top = (0..pixels.len()).find(|&index| is_hill(index)).unwrap();
+        for index in top..top + 4 {
+            relief.landforms[index + 8 * pixels.width] = Landform::Mountains;
+        }
+        assert_eq!(distance(&relief), 0.0);
     }
 
     #[test]

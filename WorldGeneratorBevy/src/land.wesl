@@ -60,6 +60,9 @@ const HEIGHT_BITS: u32 = 14u;
 const SHORE: f32 = 128.0;
 const FRESH_PER_PIXEL: f32 = 16.0;
 
+/// The number in the picture of the cover from which on there is a desert, as in `map.rs`.
+const EXTREME: f32 = 128.0;
+
 fn code_at(pixel: vec2<i32>) -> u32 {
     return textureLoad(ground, clamp(pixel, vec2(0), vec2<i32>(look.size) - 1), 0).r;
 }
@@ -135,10 +138,29 @@ fn weather_in(cover: vec4<f32>, whim: f32) -> Weather {
     // The same steps as in `with_weather` in `picture.rs`. Where the weather is mild, it has to
     // stay that way.
     let bytes = cover.rg * 255.0;
-    let changed = bytes + whim * smoothstep(vec2(0.0), vec2(70.0), bytes);
-    let first = smoothstep(vec2(0.0), vec2(115.0), changed);
-    let last = smoothstep(vec2(108.0), vec2(148.0), changed);
+    let change = whim * smoothstep(vec2(0.0), vec2(70.0), bytes);
+    let first = smoothstep(vec2(0.0), vec2(115.0), bytes + change);
+    // Deserts have a border line, and the sand must not get far from that.
+    let last = smoothstep(vec2(108.0), vec2(148.0), bytes + change * vec2(0.25, 1.0));
     return Weather(first.x, last.x, first.y, last.y);
+}
+
+/// How far a map position is inside of a desert, in map pixels, and in y and z the direction that
+/// leads further into it. Outside, the distance is below 0. It is only right close to the border.
+/// `footprint` is how many map pixels there are in a pixel of the window.
+fn inside_desert(position: vec2<f32>, footprint: f32) -> vec3<f32> {
+    let level = max(1.5, log2(max(footprint, 1.0)) + 1.0);
+    let step = exp2(level);
+    let dryness = array<f32, 5>(
+        cover_near(position, level).r,
+        cover_near(position - vec2(step, 0.0), level).r,
+        cover_near(position + vec2(step, 0.0), level).r,
+        cover_near(position - vec2(0.0, step), level).r,
+        cover_near(position + vec2(0.0, step), level).r,
+    );
+    let change = vec2(dryness[2] - dryness[1], dryness[4] - dryness[3]) / (2.0 * step);
+    let steepness = max(length(change), 1e-4);
+    return vec3(dryness[0] - EXTREME / 255.0, change) / steepness;
 }
 
 /// The color of a forest.

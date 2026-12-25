@@ -9,8 +9,8 @@ import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import package::air::{through_air, mirror};
 import package::land::{
-    look, colors, colors_sampler, HEIGHT_BITS, code_at, height_at, slope_at, inside_fresh, cover_near,
-    weather_in, forest_color, light_on,
+    look, colors, colors_sampler, HEIGHT_BITS, code_at, height_at, slope_at, inside_fresh,
+    inside_desert, cover_near, weather_in, forest_color, light_on,
 };
 import package::noise::{noise, detail, visible, waves};
 
@@ -196,6 +196,28 @@ fn close_up(position: vec2<f32>, height: f32, footprint: f32, distance: f32) -> 
     return vec4(mix(water, mix(color, fresh, fresh_share), land_share), 1.0 - dry_share);
 }
 
+// The line around deserts: half of how wide it is at least, in map pixels and in pixels of the
+// window, and how much of the ground it hides.
+const BORDER: f32 = 0.22;
+const BORDER_IN_WINDOW: f32 = 0.8;
+const BORDER_SHARE: f32 = 0.55;
+
+/// Makes it easier to see where deserts begin, with a thin dark line and some shade next to it.
+fn with_border(color: vec3<f32>, position: vec2<f32>, footprint: f32) -> vec3<f32> {
+    let desert = inside_desert(position, footprint);
+    let inside = desert.x;
+    // How much further inside the next pixels of the window are.
+    let pixel = length(vec2(dot(desert.yz, dpdx(position)), dot(desert.yz, dpdy(position))));
+    let width = max(BORDER, BORDER_IN_WINDOW * pixel);
+    // From close up, a sharp line would look like a road.
+    let softness = 1.0 - smoothstep(0.04, 0.3, footprint);
+    let sharp = 1.0 - smoothstep(0.6 * width, 1.4 * width + 0.5 * pixel, abs(inside));
+    let soft = 0.55 * (1.0 - smoothstep(0.0, 3.0 * width, abs(inside)));
+    let line = mix(sharp, soft, softness);
+    let shade = 0.2 * smoothstep(0.0, width, inside) * (1.0 - smoothstep(0.0, 9.0 * width, inside));
+    return mix(color, look.desert_rock * vec3(0.42, 0.34, 0.3), max(BORDER_SHARE * line, shade));
+}
+
 /// The brush, drawn onto the ground: a tint and a ring around it.
 fn under_brush(color: vec3<f32>, position: vec2<f32>) -> vec3<f32> {
     let offset = abs(position - look.brush_center);
@@ -230,7 +252,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let near = close_up(position, in.world.y, footprint, length(way));
         ground_color = mix(ground_color, near, closeness);
     }
-    var color = ground_color.rgb;
+    let bordered = with_border(ground_color.rgb, position, footprint);
+    var color = mix(bordered, ground_color.rgb, ground_color.a);
     if ground_color.a > 0.0 {
         let up = waves(in.world.xz, footprint, globals.time);
         color = mix(color, mirror(color, way, up, look.sun, look.air), ground_color.a);
