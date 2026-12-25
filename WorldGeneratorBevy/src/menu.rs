@@ -470,23 +470,39 @@ static COVER_SETTINGS: [(&str, &[Setting<Climate>]); 2] = [
 
 static WEATHER_VARIETY: Setting<Climate> = setting!("Variety", settings.variety, Share, 0.0 to 1.0);
 
-/// Everything about the deposits except for the seed, in groups.
-static DEPOSIT_SETTINGS: [(&str, &[Setting<Deposits>]); 2] = [
+/// Everything about the deposits except for the seed, for each mineral.
+static DEPOSIT_SETTINGS: [(Mineral, &[Setting<Deposits>]); 4] = [
     (
-        "NUMBER OF DEPOSITS",
+        Mineral::Stone,
         &[
-            setting!("Stone", settings.stone, Count, 0.0 to 150.0),
-            setting!("Iron", settings.iron, Count, 0.0 to 150.0),
-            setting!("Oil", settings.oil, Count, 0.0 to 150.0),
-            setting!("Sulphur", settings.sulphur, Count, 0.0 to 150.0),
+            setting!("Deposits", settings.stone, Count, 0.0 to 150.0),
+            setting!("Richness", settings.richness.stone, Share, 0.0 to 1.0),
+            setting!("Spread evenly", settings.spread.stone, Share, 0.0 to 1.0),
         ],
     ),
     (
-        "PLACEMENT",
+        Mineral::Iron,
         &[
-            setting!("Spread evenly", settings.spread, Share, 0.0 to 1.0),
-            setting!("Richness", settings.richness, Share, 0.0 to 1.0),
-            setting!("Oil at sea", settings.at_sea, Share, 0.0 to 1.0),
+            setting!("Deposits", settings.iron, Count, 0.0 to 150.0),
+            setting!("Richness", settings.richness.iron, Share, 0.0 to 1.0),
+            setting!("Spread evenly", settings.spread.iron, Share, 0.0 to 1.0),
+        ],
+    ),
+    (
+        Mineral::Oil,
+        &[
+            setting!("Deposits", settings.oil, Count, 0.0 to 150.0),
+            setting!("Richness", settings.richness.oil, Share, 0.0 to 1.0),
+            setting!("Spread evenly", settings.spread.oil, Share, 0.0 to 1.0),
+            setting!("At sea", settings.at_sea, Share, 0.0 to 1.0),
+        ],
+    ),
+    (
+        Mineral::Sulphur,
+        &[
+            setting!("Deposits", settings.sulphur, Count, 0.0 to 150.0),
+            setting!("Richness", settings.richness.sulphur, Share, 0.0 to 1.0),
+            setting!("Spread evenly", settings.spread.sulphur, Share, 0.0 to 1.0),
         ],
     ),
 ];
@@ -914,7 +930,29 @@ fn fill_resources_panel(panel: &mut ChildSpawnerCommands) {
 }
 
 fn fill_deposits_page(page: &mut ChildSpawnerCommands) {
-    spawn_settings(page, &DEPOSIT_SETTINGS);
+    for (mineral, settings) in &DEPOSIT_SETTINGS {
+        let heading = Node {
+            align_items: AlignItems::Center,
+            ..below(3.0)
+        };
+        page.spawn(heading).with_children(|heading| {
+            heading.spawn(swatch(from_picture(color_of_mineral(*mineral))));
+            heading.spawn(bold(name_of(*mineral).to_uppercase(), 10.5, MUTED));
+        });
+        // Closer together than elsewhere, because there are so many.
+        let group = Node {
+            flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column,
+            ..default()
+        };
+        page.spawn(group).with_children(|group| {
+            for setting in *settings {
+                group
+                    .spawn(row(23.0))
+                    .with_children(|row| spawn_setting(row, setting));
+            }
+        });
+    }
     page.spawn(below(10.0)).with_children(|row| {
         row.spawn(button(Look::Primary))
             .with_child((AddDepositsCaption, bold("Add resources", 14.0, INK)))
@@ -937,8 +975,8 @@ fn fill_deposits_page(page: &mut ChildSpawnerCommands) {
                 });
             });
     });
-    let hint = "Stone and iron are in the hills and at the foot of mountains, sulphur where it is \
-        also dry, and oil below flat land, deserts and the sea near the coast. So add those first.";
+    let hint = "Richness makes deposits larger. Mountains and climate decide where they are, so \
+        add those first.";
     page.spawn((text(hint, 12.0, MUTED), below(6.0)));
 }
 

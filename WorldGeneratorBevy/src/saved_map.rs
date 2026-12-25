@@ -26,8 +26,9 @@ pub const EXTENSION: &str = "worldmap";
 /// Goes up when older versions of this program would misunderstand the file. Since 2, water can
 /// be shallow, since 3, that can vary from place to place, since 4, there are mountains, since 5,
 /// there are lakes and rivers, since 6, all of these can also be made by hand, since 7, there are
-/// regions and forests, and since 8, there are deposits.
-const FORMAT: u32 = 8;
+/// regions and forests, since 8, there are deposits, and since 9, each mineral has all settings
+/// for itself.
+const FORMAT: u32 = 9;
 
 /// A map as it is in a file. It takes up little space, so maps are also kept this way when
 /// they aren't on the screen.
@@ -298,7 +299,7 @@ const DAMAGED: &str = "The file is damaged.";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{map::Landform, numbers, weather};
+    use crate::{map::Landform, numbers, prospect::Each, weather};
 
     fn json(change: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
         let mut file = serde_json::json!({
@@ -451,12 +452,12 @@ mod tests {
             json(|file| {
                 file["format"] = 8.into();
                 file["deposits"] = serde_json::json!({
-                    "settings": { "seed": 5 },
+                    "settings": { "seed": 5, "richness": 0.8 },
                     "added": true,
                     "by_hand": [{ "Remove": { "x": removed[0], "y": removed[1] } }],
                 });
                 file["placed"] = serde_json::json!({
-                    "settings": { "seed": 5 },
+                    "settings": { "seed": 5, "richness": 0.8 },
                     "deposits": [
                         { "mineral": "Oil", "amount": "Small", "x": found[0], "y": found[1] },
                     ],
@@ -468,6 +469,7 @@ mod tests {
         let placed = map.ground.ground.placed.unwrap();
         // They don't have to be found again.
         assert_eq!(placed.settings, map.deposits.settings);
+        assert_eq!(placed.settings.richness, Each::all(0.8));
         assert_eq!((placed.deposits[0].x, placed.deposits[0].y), (63, 99));
         assert_eq!(problem(&with_deposits([64, 99], [0, 0])), DAMAGED);
         assert_eq!(problem(&with_deposits([63, 99], [0, 100])), DAMAGED);

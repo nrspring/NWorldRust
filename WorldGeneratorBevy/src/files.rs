@@ -499,7 +499,7 @@ mod tests {
         edit_deposits(app, None, |deposits| {
             deposits.added = true;
             deposits.settings.seed = 33;
-            deposits.settings.richness = 0.8;
+            deposits.settings.richness.iron = 0.8;
             deposits.by_hand.push(Deed::Place(Deposit {
                 mineral: Mineral::Oil,
                 amount: Amount::Large,

@@ -30,11 +30,73 @@ pub struct DepositSettings {
     pub sulphur: u32,
     /// How evenly they are spread over the land. Otherwise, they are close together in the best
     /// places.
-    pub spread: f32,
+    pub spread: Each,
     /// How many of them are large.
-    pub richness: f32,
+    pub richness: Each,
     /// The share of the oil that is below the sea.
     pub at_sea: f32,
+}
+
+/// A setting that has its own value for each mineral.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "OneOrEach")]
+pub struct Each {
+    pub stone: f32,
+    pub iron: f32,
+    pub oil: f32,
+    pub sulphur: f32,
+}
+
+/// In older files, there is one value for all minerals.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OneOrEach {
+    One(f32),
+    Each {
+        stone: f32,
+        iron: f32,
+        oil: f32,
+        sulphur: f32,
+    },
+}
+
+impl From<OneOrEach> for Each {
+    fn from(stored: OneOrEach) -> Self {
+        match stored {
+            OneOrEach::One(value) => Self::all(value),
+            OneOrEach::Each {
+                stone,
+                iron,
+                oil,
+                sulphur,
+            } => Self {
+                stone,
+                iron,
+                oil,
+                sulphur,
+            },
+        }
+    }
+}
+
+impl Each {
+    pub fn all(value: f32) -> Self {
+        Self {
+            stone: value,
+            iron: value,
+            oil: value,
+            sulphur: value,
+        }
+    }
+
+    fn of(&self, mineral: Mineral) -> f32 {
+        match mineral {
+            Mineral::Stone => self.stone,
+            Mineral::Iron => self.iron,
+            Mineral::Oil => self.oil,
+            Mineral::Sulphur => self.sulphur,
+        }
+    }
 }
 
 impl Default for DepositSettings {
@@ -45,8 +107,8 @@ impl Default for DepositSettings {
             iron: 30,
             oil: 20,
             sulphur: 15,
-            spread: 0.5,
-            richness: 0.3,
+            spread: Each::all(0.5),
+            richness: Each::all(0.3),
             at_sea: 0.2,
         }
     }
@@ -115,31 +177,24 @@ struct Spot {
 pub fn prospect(settings: &DepositSettings, map: &WorldMap) -> Vec<Deposit> {
     let mut survey = survey(settings.seed, map);
     let apart = APART.0.max(APART.1 * pixel_size(map.area().size()));
-    let wanted = ORDER.map(|mineral| {
-        let number = settings.number_of(mineral) as f32;
-        let at_sea = match mineral {
-            Mineral::Oil => (settings.at_sea * number).round().min(number),
-            Mineral::Stone | Mineral::Iron | Mineral::Sulphur => 0.0,
-        };
-        (mineral, number - at_sea, at_sea as u32)
+    let at_sea = ORDER.map(|mineral| match mineral {
+        Mineral::Oil => (settings.at_sea.clamp(0.0, 1.0) * settings.oil as f32).round() as u32,
+        Mineral::Stone | Mineral::Iron | Mineral::Sulphur => 0,
     });
-    // If there isn't enough space for all of them, there are fewer of each.
-    let on_land: f32 = wanted.iter().map(|(_, on_land, _)| on_land).sum();
-    let most = (FULL * survey.room(apart) as f32).ceil();
-    let share = (most / on_land.max(1.0)).min(1.0);
+    let mut on_land = ORDER.map(|mineral| settings.number_of(mineral));
+    for (on_land, at_sea) in on_land.iter_mut().zip(at_sea) {
+        *on_land -= at_sea;
+    }
+    let on_land = share_out(on_land, FULL * survey.room(apart) as f32);
 
     let mut found = Vec::new();
-    let (mut counted, mut placed) = (0.0, 0);
-    for (mineral, on_land, at_sea) in wanted {
-        // Rounded so that the sum is right.
-        counted += share * on_land;
-        let on_land = counted.round() as u32 - placed;
-        placed += on_land;
+    for ((mineral, on_land), at_sea) in ORDER.into_iter().zip(on_land).zip(at_sea) {
+        let (spread, richness) = (settings.spread.of(mineral), settings.richness.of(mineral));
         for (is_land, number) in [(true, on_land), (false, at_sea)] {
-            for spot in survey.choose(mineral, is_land, number, settings.spread, apart) {
+            for spot in survey.choose(mineral, is_land, number, spread, apart) {
                 found.push(Deposit {
                     mineral,
-                    amount: amount(spot.luck, settings.richness).min(spot.room),
+                    amount: amount(spot.luck, richness).min(spot.room),
                     x: spot.x,
                     y: spot.y,
                 });
@@ -147,6 +202,23 @@ pub fn prospect(settings: &DepositSettings, map: &WorldMap) -> Vec<Deposit> {
         }
     }
     found
+}
+
+/// Decides how many deposits there are of each mineral if there is only room for this many.
+///
+/// Everyone has a right to the same small part of the room. What is left goes to those that want
+/// more than that, and the more they want, the more they get. So a few of one mineral all find a
+/// place, no matter how many there should be of another.
+fn share_out(wanted: [u32; ORDER.len()], room: f32) -> [u32; ORDER.len()] {
+    let wanted = wanted.map(|number| number as f32);
+    let certain = wanted.map(|number| number.min(0.5 * room / wanted.len() as f32));
+    let left = room - certain.iter().sum::<f32>();
+    let missing = wanted.iter().sum::<f32>() - certain.iter().sum::<f32>();
+    let share = (left / missing.max(1.0)).min(1.0);
+    std::array::from_fn(|index| {
+        let (wanted, certain) = (wanted[index], certain[index]);
+        (certain + share * (wanted - certain)).round() as u32
+    })
 }
 
 fn amount(luck: f32, richness: f32) -> Amount {
@@ -487,7 +559,7 @@ mod tests {
     fn each_mineral_is_where_one_would_look_for_it() {
         let map = world(UVec2::new(512, 384));
         let settings = DepositSettings {
-            spread: 0.0,
+            spread: Each::all(0.0),
             ..DepositSettings::default()
         };
         let found = prospect(&settings, &map);
@@ -540,8 +612,8 @@ mod tests {
             let is_large = |deposit: &&Deposit| deposit.amount == Amount::Large;
             found.iter().filter(is_large).count()
         };
-        assert_eq!(large(with(|it| it.richness = 0.0)), 0);
-        assert!(large(with(|it| it.richness = 1.0)) > 25);
+        assert_eq!(large(with(|it| it.richness = Each::all(0.0))), 0);
+        assert!(large(with(|it| it.richness = Each::all(1.0))) > 25);
 
         // How far it is from one to the next one of the same kind.
         let room = |found: Vec<Deposit>| {
@@ -554,8 +626,8 @@ mod tests {
             stones.iter().map(nearest).sum::<f32>() / stones.len() as f32
         };
         let (close, wide) = (
-            room(with(|it| it.spread = 0.0)),
-            room(with(|it| it.spread = 1.0)),
+            room(with(|it| it.spread.stone = 0.0)),
+            room(with(|it| it.spread.stone = 1.0)),
         );
         assert!(wide > 1.25 * close, "{close} {wide}");
 
@@ -565,6 +637,86 @@ mod tests {
         };
         assert_eq!(at_sea(with(|it| it.at_sea = 0.0)), 0);
         assert_eq!(at_sea(with(|it| it.at_sea = 1.0)), 20);
+    }
+
+    #[test]
+    fn each_mineral_has_its_own_settings() {
+        let map = world(UVec2::new(512, 384));
+        let usual = DepositSettings::default();
+        let much_iron = DepositSettings {
+            iron: 100,
+            sulphur: 3,
+            richness: Each {
+                iron: 1.0,
+                ..usual.richness
+            },
+            spread: Each {
+                iron: 0.0,
+                ..usual.spread
+            },
+            ..usual.clone()
+        };
+        let (before, after) = (prospect(&usual, &map), prospect(&much_iron, &map));
+        assert_eq!(number_of(&after, Mineral::Iron), 100);
+        assert_eq!(number_of(&after, Mineral::Sulphur), 3);
+        let only = |deposits: &[Deposit], mineral: Mineral| -> Vec<Deposit> {
+            let is_same = |deposit: &&Deposit| deposit.mineral == mineral;
+            deposits.iter().filter(is_same).copied().collect()
+        };
+        // The best places for sulphur are still the same.
+        let sulphur = only(&before, Mineral::Sulphur);
+        assert_eq!(only(&after, Mineral::Sulphur), sulphur[..3]);
+        // Only iron is richer, and it still is where it was.
+        let poor = DepositSettings {
+            richness: usual.richness,
+            ..much_iron
+        };
+        let poor = prospect(&poor, &map);
+        for (rich, poor) in after.iter().zip(&poor) {
+            assert_eq!((rich.x, rich.y), (poor.x, poor.y));
+            assert!(rich.amount == poor.amount || rich.mineral == Mineral::Iron);
+        }
+        let large = |deposits: &[Deposit]| {
+            let iron = only(deposits, Mineral::Iron).into_iter();
+            iron.filter(|it| it.amount == Amount::Large).count()
+        };
+        assert!(large(&after) > large(&poor) + 15);
+    }
+
+    #[test]
+    fn a_few_deposits_are_not_lost_among_many_others() {
+        // There is room for all.
+        assert_eq!(share_out([3, 20, 150, 40], 213.0), [3, 20, 150, 40]);
+        assert_eq!(share_out([0, 0, 150, 0], 400.0), [0, 0, 150, 0]);
+        // There isn't.
+        let [sulphur, oil, iron, stone] = share_out([3, 20, 150, 40], 60.0);
+        assert_eq!(sulphur, 3);
+        assert!(
+            iron > stone && stone > oil && oil > 7,
+            "{iron} {stone} {oil}"
+        );
+        assert!((59..=61).contains(&(sulphur + oil + iron + stone)));
+        assert_eq!(share_out([15, 16, 30, 40], 0.0), [0; 4]);
+    }
+
+    #[test]
+    fn older_settings_are_the_same_for_all_minerals() {
+        let older = r#"{ "seed": 5, "iron": 70, "spread": 0.8, "richness": 1 }"#;
+        let settings: DepositSettings = serde_json::from_str(older).unwrap();
+        let expected = DepositSettings {
+            seed: 5,
+            iron: 70,
+            spread: Each::all(0.8),
+            richness: Each::all(1.0),
+            ..DepositSettings::default()
+        };
+        assert_eq!(settings, expected);
+
+        let mut newer = expected;
+        (newer.spread.oil, newer.richness.sulphur) = (0.1, 0.7);
+        let json = serde_json::to_string(&newer).unwrap();
+        let settings: DepositSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(settings, newer);
     }
 
     #[test]
