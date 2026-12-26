@@ -2,11 +2,13 @@
 //! because it says where that is.
 
 use std::{
-    env, fs, io,
+    env,
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
+
+use crate::json;
 
 /// How many data folders it remembers.
 const MOST: usize = 6;
@@ -30,18 +32,11 @@ pub struct Settings {
 impl Settings {
     /// Without the file, or if it is damaged, there is nothing to remember.
     pub fn read(file: &Path) -> Self {
-        let content = fs::read(file).unwrap_or_default();
-        serde_json::from_slice(&content).unwrap_or_default()
+        json::read(file).ok().flatten().unwrap_or_default()
     }
 
-    pub fn write(&self, file: &Path) -> io::Result<()> {
-        if let Some(folder) = file.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        // If something goes wrong, the old one is still there.
-        let new = file.with_extension("new");
-        fs::write(&new, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(new, file)
+    pub fn write(&self, file: &Path) -> Result<(), String> {
+        json::write(file, self)
     }
 
     /// Puts a data folder first.
@@ -67,6 +62,8 @@ pub fn is_same(one: &Path, other: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::data_folder::tests::Folder;
 

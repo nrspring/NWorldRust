@@ -23,7 +23,7 @@ use crate::{
     map::WorldMap,
     minimap::Minimap,
     sight::meet,
-    widgets::{CoversMap, Footer, GAP, MUTED, Modal, PAPER, row, text},
+    widgets::{CoversMap, Footer, GAP, Header, MUTED, Modal, PAPER, bar_height, row, text},
 };
 
 /// What the user can do, as `explain_controls` says it.
@@ -98,6 +98,7 @@ pub struct Pointer<'w, 's> {
     window: Single<'w, 's, &'static Window, With<PrimaryWindow>>,
     minimap: Single<'w, 's, (&'static RelativeCursorPosition, &'static Node), With<Minimap>>,
     menus: Query<'w, 's, (&'static RelativeCursorPosition, &'static Node), With<CoversMap>>,
+    header: Query<'w, 's, &'static Node, With<Header>>,
     footer: Query<'w, 's, &'static Node, With<Footer>>,
 }
 
@@ -135,8 +136,8 @@ impl Pointer<'_, '_> {
             .any(|(menu, node)| menu.cursor_over() && node.display != Display::None)
     }
 
-    /// What the map has to stay clear of. An open menu and the footer always count, but the
-    /// minimap only does while it is in the way of the left button.
+    /// What the map has to stay clear of. An open menu, the header and the footer always count,
+    /// but the minimap only does while it is in the way of the left button.
     fn covered(&self, left_button: &LeftButton) -> Covered {
         // With space on both sides. The row of menu buttons has no width of its own, and is
         // small enough not to matter.
@@ -155,7 +156,8 @@ impl Pointer<'_, '_> {
             } else {
                 0.0
             },
-            bottom: self.footer.iter().map(Footer::height).sum(),
+            top: self.header.iter().map(bar_height).sum(),
+            bottom: self.footer.iter().map(bar_height).sum(),
         }
     }
 }
@@ -363,6 +365,9 @@ pub(crate) fn control_viewpoint(
         }
         Some((_, Grab::Look(_))) | None => {}
     }
+    if held.is_some() || keys.flight() != Vec2::ZERO {
+        viewpoint.stop_flying();
+    }
     // Checked last, so a click that starts and ends within one frame still counts.
     if held.is_some_and(|(button, _)| !buttons.pressed(button)) {
         *held = None;
@@ -374,7 +379,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::widgets::footer;
+    use crate::{
+        camera::Shot,
+        widgets::{footer, header},
+    };
 
     const MAP: Vec2 = Vec2::new(1024.0, 768.0);
 
@@ -502,18 +510,56 @@ mod tests {
     }
 
     #[test]
-    fn the_whole_map_is_above_the_footer() {
+    fn the_whole_map_is_between_the_header_and_the_footer() {
         let mut app = app();
-        let lower_edge = |app: &mut App| {
+        // Where the first and the last row of the map can get to.
+        let edges = |app: &mut App| {
             frame(app, Vec2::new(500.0, 300.0), None);
             let mut viewpoint = app.world_mut().resource_mut::<Viewpoint>();
-            viewpoint.look_at(MAP);
-            viewpoint.cursor_at(Vec3::new(MAP.x, 0.0, MAP.y)).y
+            [Vec2::ZERO, MAP].map(|corner| {
+                viewpoint.look_at(corner);
+                viewpoint.cursor_at(Vec3::new(corner.x, 0.0, corner.y)).y
+            })
         };
-        let before = lower_edge(&mut app);
+        let before = edges(&mut app);
         app.world_mut().spawn(footer(30.0));
-        let after = lower_edge(&mut app);
-        assert!((before - after - 30.0).abs() < 1.0, "{before} {after}");
+        app.world_mut().spawn(header(40.0));
+        let after = edges(&mut app);
+        assert!((after[0] - before[0] - 40.0).abs() < 2.5, "{after:?}");
+        assert!((before[1] - after[1] - 30.0).abs() < 2.5, "{after:?}");
+    }
+
+    #[test]
+    fn the_user_can_end_a_flight() {
+        let mut app = app();
+        let start = center(&app);
+        let goal = Shot {
+            center: MAP / 4.0,
+            height: 100.0,
+        };
+        let wait = |app: &mut App, frames: usize| {
+            for _ in 0..frames {
+                app.world_mut()
+                    .resource_mut::<Time>()
+                    .advance_by(Duration::from_millis(16));
+                frame(app, Vec2::new(500.0, 300.0), None);
+            }
+        };
+        app.world_mut().resource_mut::<Viewpoint>().fly_to(goal);
+        wait(&mut app, 40);
+        let halfway = center(&app);
+        assert!(halfway.distance(start) > 1.0 && halfway.distance(goal.center) > 1.0);
+        mouse(&mut app).press(MouseButton::Left);
+        wait(&mut app, 1);
+        let held = center(&app);
+        mouse(&mut app).release(MouseButton::Left);
+        wait(&mut app, 200);
+        assert!(center(&app).distance(held) < 0.01);
+
+        // If nobody does, it gets there.
+        app.world_mut().resource_mut::<Viewpoint>().fly_to(goal);
+        wait(&mut app, 200);
+        assert!(center(&app).distance(goal.center) < 0.01);
     }
 
     #[test]

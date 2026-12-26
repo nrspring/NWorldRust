@@ -1,4 +1,4 @@
-//! The look of the menus: colors, text, panels, buttons, switches, number fields and sliders.
+//! The look of the menus: colors, text, bars, panels, buttons, switches, fields and sliders.
 
 use bevy::{
     asset::uuid_handle,
@@ -8,7 +8,7 @@ use bevy::{
     },
     picking::hover::Hovered,
     prelude::*,
-    text::{EditableText, EditableTextFilter, TextCursorStyle},
+    text::{EditableText, EditableTextFilter, LineBreak, TextCursorStyle},
     ui::{Checked, InteractionDisabled, Pressed, RelativeCursorPosition},
     ui_widgets::{
         Button, Checkbox, ScrollArea, SelectAllOnFocus, Slider, SliderPrecision, SliderRange,
@@ -52,7 +52,13 @@ impl Plugin for WidgetsPlugin {
         }
         app.add_plugins(TabNavigationPlugin).add_systems(
             PostUpdate,
-            (color_buttons, show_switches, color_fields, outline_focus),
+            (
+                color_buttons,
+                show_switches,
+                color_fields,
+                show_examples,
+                outline_focus,
+            ),
         );
     }
 }
@@ -68,39 +74,60 @@ pub struct CoversMap;
 #[require(CoversMap)]
 pub struct Modal;
 
+/// A bar along the top of the window. The whole map fits below it.
+#[derive(Component)]
+#[require(CoversMap)]
+pub struct Header;
+
 /// A bar along the bottom of the window. The whole map fits above it, and so does the minimap.
 #[derive(Component)]
 #[require(CoversMap)]
 pub struct Footer;
 
-impl Footer {
-    /// How high it is, in window pixels.
-    pub fn height(node: &Node) -> f32 {
-        match node.height {
-            Val::Px(height) if node.display != Display::None => height,
-            _ => 0.0,
-        }
+/// How high a header or a footer is, in window pixels.
+pub fn bar_height(node: &Node) -> f32 {
+    match node.height {
+        Val::Px(height) if node.display != Display::None => height,
+        _ => 0.0,
     }
+}
+
+/// An empty header. What is in it belongs in its children, from left to right.
+pub fn header(height: f32) -> impl Bundle {
+    let place = Node {
+        top: px(0),
+        border: UiRect::bottom(px(1)),
+        ..default()
+    };
+    // Often, there is bright sky behind it.
+    (Header, bar(height, place, 0.86))
 }
 
 /// An empty footer. What is in it belongs in its children, from left to right.
 pub fn footer(height: f32) -> impl Bundle {
+    let place = Node {
+        bottom: px(0),
+        border: UiRect::top(px(1)),
+        ..default()
+    };
+    (Footer, bar(height, place, 0.7))
+}
+
+/// A bar that is as wide as the window. The map shows through it a bit.
+fn bar(height: f32, place: Node, alpha: f32) -> impl Bundle {
     (
-        Footer,
         TabGroup::new(0),
         Node {
             position_type: PositionType::Absolute,
             left: px(0),
             right: px(0),
-            bottom: px(0),
             height: px(height),
             align_items: AlignItems::Center,
             column_gap: px(8),
             padding: UiRect::horizontal(px(6)),
-            border: UiRect::top(px(1)),
-            ..default()
+            ..place
         },
-        BackgroundColor(INK.with_alpha(0.7)),
+        BackgroundColor(INK.with_alpha(alpha)),
         BorderColor::all(LINE.with_alpha(0.08)),
     )
 }
@@ -149,21 +176,44 @@ pub fn light() -> impl Bundle {
 /// The box around a small menu. It is above a button in the footer, and has the same parent, which
 /// has to be as high as the footer. It is hidden until the program shows it.
 pub fn popup() -> impl Bundle {
+    popup_at(Node {
+        left: px(0),
+        bottom: percent(100),
+        margin: UiRect::bottom(px(8)),
+        min_width: px(220),
+        padding: UiRect::all(px(5)),
+        ..default()
+    })
+}
+
+/// The same for a button in the header. It is centered below that.
+pub fn popup_below(width: f32) -> impl Bundle {
+    popup_at(Node {
+        left: percent(50),
+        top: percent(100),
+        margin: UiRect {
+            left: px(-width / 2.0),
+            top: px(8),
+            ..default()
+        },
+        min_width: px(width),
+        max_width: px(width),
+        padding: UiRect::all(px(14)),
+        ..default()
+    })
+}
+
+fn popup_at(place: Node) -> impl Bundle {
     (
         CoversMap,
         // It has no width of its own, because the map doesn't have to stay clear of it.
         Node {
             display: Display::None,
             position_type: PositionType::Absolute,
-            left: px(0),
-            bottom: percent(100),
-            margin: UiRect::bottom(px(8)),
-            min_width: px(220),
             flex_direction: FlexDirection::Column,
-            padding: UiRect::all(px(5)),
             border: UiRect::all(px(1)),
             border_radius: BorderRadius::all(px(11)),
-            ..default()
+            ..place
         },
         Visibility::Hidden,
         BackgroundColor(INK),
@@ -236,7 +286,7 @@ pub fn below(space: f32) -> Node {
 }
 
 /// The ring around a widget that the keyboard acts on. See `outline_focus`.
-fn focus_ring() -> Outline {
+pub fn focus_ring() -> Outline {
     Outline::new(px(1.5), px(2), Color::NONE)
 }
 
@@ -501,15 +551,89 @@ fn show_switches(
 
 /// A box to type a whole number into.
 pub fn number_field(value: u32, max_digits: usize, width: f32) -> impl Bundle {
+    let node = Node {
+        width: px(width),
+        padding: UiRect::axes(px(9), px(5)),
+        ..default()
+    };
+    (
+        SelectAllOnFocus,
+        field(
+            value.to_string(),
+            max_digits,
+            |letter| letter.is_ascii_digit(),
+            14.0,
+            node,
+        ),
+    )
+}
+
+/// What a text field shows while there is nothing in it.
+#[derive(Component)]
+struct Example;
+
+/// A box to type a line of text into. It is as wide as what it is in, and shows an `example` as
+/// long as it is empty. The box around that is its parent, so the field itself gets the `tag`.
+pub fn text_field(
+    example: impl Into<String>,
+    max_letters: usize,
+    is_allowed: fn(char) -> bool,
+    tag: impl Component,
+) -> impl Bundle {
+    const SIZE: f32 = 16.0;
+    let padding = UiRect::axes(px(12), px(9));
+    let around = Node {
+        flex_direction: FlexDirection::Column,
+        ..default()
+    };
+    let on_top = Node {
+        position_type: PositionType::Absolute,
+        // With the border of the field.
+        padding: UiRect::axes(px(13), px(10)),
+        ..default()
+    };
+    (
+        around,
+        children![
+            (
+                tag,
+                field(
+                    String::new(),
+                    max_letters,
+                    is_allowed,
+                    SIZE,
+                    Node {
+                        padding,
+                        ..default()
+                    },
+                ),
+            ),
+            (
+                Example,
+                text(example, SIZE, MUTED.with_alpha(0.55)),
+                TextLayout::linebreak(LineBreak::NoWrap),
+                on_top,
+                Pickable::IGNORE,
+            ),
+        ],
+    )
+}
+
+fn field(
+    content: String,
+    max_letters: usize,
+    is_allowed: fn(char) -> bool,
+    size: f32,
+    node: Node,
+) -> impl Bundle {
     (
         TextInput,
         EditableText {
-            max_characters: Some(max_digits),
-            ..EditableText::new(value.to_string())
+            max_characters: Some(max_letters),
+            ..EditableText::new(content)
         },
-        EditableTextFilter::new(|letter| letter.is_ascii_digit()),
-        SelectAllOnFocus,
-        TextFont::from_font_size(14.0),
+        EditableTextFilter::new(is_allowed),
+        TextFont::from_font_size(size),
         TextColor(PAPER),
         TextCursorStyle {
             color: BRASS,
@@ -520,15 +644,31 @@ pub fn number_field(value: u32, max_digits: usize, width: f32) -> impl Bundle {
         TabIndex(0),
         Hovered::default(),
         Node {
-            width: px(width),
-            padding: UiRect::axes(px(9), px(5)),
             border: UiRect::all(px(1)),
             border_radius: BorderRadius::all(px(6)),
-            ..default()
+            ..node
         },
         BackgroundColor(WELL),
         BorderColor::all(LINE),
     )
+}
+
+fn show_examples(
+    fields: Query<(&EditableText, &ChildOf), Changed<EditableText>>,
+    parents: Query<&Children>,
+    mut examples: Query<&mut Visibility, With<Example>>,
+) {
+    for (field, parent) in &fields {
+        let is_empty = field.value().to_string().is_empty();
+        for sibling in parents.iter_descendants(parent.parent()) {
+            if let Ok(mut visibility) = examples.get_mut(sibling) {
+                visibility.set_if_neq(match is_empty {
+                    true => Visibility::Inherited,
+                    false => Visibility::Hidden,
+                });
+            }
+        }
+    }
 }
 
 /// The number in a field, unless it is empty or too large.

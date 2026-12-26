@@ -1,6 +1,6 @@
 //! The opening screen. It is there each time that the game begins, and asks for the folder with its
 //! data. The one from the last time is chosen already, so that a single click or the Enter key is
-//! enough.
+//! enough. Then it opens the map and the saved game that are there.
 
 use std::{
     path::{Path, PathBuf},
@@ -31,6 +31,7 @@ use world_view_bevy::{
 
 use crate::{
     TITLE, data_folder,
+    game::Game,
     settings::{Settings, is_same},
 };
 
@@ -76,7 +77,7 @@ struct Opening {
     chosen: Option<PathBuf>,
     /// Why the chosen one can't be used.
     problem: Option<String>,
-    /// Why its map couldn't be opened the last time.
+    /// Why it couldn't be opened the last time.
     failure: Option<String>,
     work: Option<Work>,
 }
@@ -85,7 +86,15 @@ struct Opening {
 enum Work {
     /// They are looking for a folder. The answer is empty if they don't want any.
     Browsing(Task<Option<PathBuf>>),
-    Reading(Task<Result<WorldMap, String>>),
+    Reading(Task<Result<(WorldMap, Game), String>>),
+}
+
+/// Opens everything that is in a data folder. The error says what is wrong with it.
+fn read(folder: &Path) -> Result<(WorldMap, Game), String> {
+    let map = saved_map::read(&data_folder::map(folder))
+        .map_err(|why| format!("Couldn't open the map. {why}"))?;
+    let game = Game::open(folder).map_err(|why| format!("Couldn't open the saved game. {why}"))?;
+    Ok((map, game))
 }
 
 impl Opening {
@@ -124,8 +133,8 @@ impl Opening {
 
     fn start(&mut self) {
         if let Some(folder) = self.chosen.as_ref().filter(|_| self.can_start()) {
-            let map = data_folder::map(folder);
-            let read = async move { saved_map::read(&map) };
+            let folder = folder.clone();
+            let read = async move { read(&folder) };
             self.failure = None;
             self.work = Some(Work::Reading(IoTaskPool::get().spawn(read)));
         }
@@ -140,7 +149,7 @@ impl Opening {
         if let Some(file) = &self.settings_file
             && let Err(error) = self.settings.write(file)
         {
-            warn!("Couldn't write {}: {error}", file.display());
+            warn!("{error}");
         }
     }
 
@@ -336,22 +345,23 @@ fn finish_work(
                 opening.choose(&folder);
             }
         }
-        Some(Work::Reading(map)) => {
-            let Some(map) = check_ready(map) else {
+        Some(Work::Reading(data)) => {
+            let Some(data) = check_ready(data) else {
                 return;
             };
             opening.work = None;
-            match map {
-                Ok(map) => {
+            match data {
+                Ok((map, game)) => {
                     opening.remember();
                     if let Some(folder) = &opening.chosen {
                         models.use_folder(data_folder::models(folder));
                     }
+                    commands.insert_resource(game);
                     commands.queue(|world: &mut World| map::open(world, map));
                     commands.entity(*screen).despawn();
                     commands.remove_resource::<Opening>();
                 }
-                Err(why) => opening.failure = Some(format!("Couldn't open the map. {why}")),
+                Err(why) => opening.failure = Some(why),
             }
         }
     }
@@ -541,6 +551,7 @@ mod tests {
         let world = app.world_mut();
         let has_screen = world.query::<&Screen>().iter(world).count() > 0;
         assert_ne!(has_map, has_screen);
+        assert_eq!(has_map, world.contains_resource::<Game>());
         has_map
     }
 
@@ -563,11 +574,13 @@ mod tests {
         assert_eq!(game.world().resource::<InputFocus>().get(), Some(start));
         assert!(game.world().get::<InteractionDisabled>(start).is_none());
         assert!(!is_open(&mut game));
+        assert!(!data_folder::saves(&one).exists());
         click(&mut game, Action::Start);
         wait(&mut game);
         assert!(is_open(&mut game));
         let models = game.world().resource::<ModelFiles>();
         assert_eq!(models.folder(), data_folder::models(&one));
+        assert!(data_folder::saves(&one).is_dir());
 
         // The next time, that one is chosen already.
         let mut game = app(&folder);
@@ -608,7 +621,10 @@ mod tests {
         click(&mut game, Action::Start);
         wait(&mut game);
         assert!(!is_open(&mut game));
-        assert!(opening(&game).message().0.contains("Couldn't open"));
+        assert!(opening(&game).message().0.contains("open the map"));
+        // Without a map, there is no game yet.
+        let saves = data_folder::saves(&data);
+        assert!(!saves.exists());
         // Only folders that the game could use are remembered.
         assert!(
             app(&folder)
@@ -618,6 +634,14 @@ mod tests {
                 .is_empty()
         );
         fs::write(data_folder::map(&data), SMALL).unwrap();
+        // Now something is wrong with the saved game.
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("game.json"), "{").unwrap();
+        click(&mut game, Action::Start);
+        wait(&mut game);
+        assert!(!is_open(&mut game));
+        assert!(opening(&game).message().0.contains("open the saved game"));
+        fs::remove_dir_all(&saves).unwrap();
         click(&mut game, Action::Start);
         wait(&mut game);
         assert!(is_open(&mut game));

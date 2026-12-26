@@ -9,4 +9,5 @@ bevy.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 world_view_bevy.workspace = true

@@ -10,7 +10,7 @@ use world_view_bevy::{
 use crate::overlays::{OverlaysPlugin, spawn_overlay_menu};
 
 /// How high it is, in window pixels.
-const HEIGHT: f32 = 36.0;
+pub const HEIGHT: f32 = 36.0;
 
 pub struct FooterPlugin;
 

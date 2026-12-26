@@ -9,12 +9,19 @@ const MAP: [&str; 3] = ["Assets", "Map", "map.worldmap"];
 /// Where the models are.
 const MODELS: [&str; 2] = ["Assets", "Models"];
 
+/// Where the game saves what happens in it. This doesn't have to be there.
+const SAVES: &str = "Saves";
+
 pub fn map(folder: &Path) -> PathBuf {
     folder.join(PathBuf::from_iter(MAP))
 }
 
 pub fn models(folder: &Path) -> PathBuf {
     folder.join(PathBuf::from_iter(MODELS))
+}
+
+pub fn saves(folder: &Path) -> PathBuf {
+    folder.join(SAVES)
 }
 
 /// What has to be in it, in words.

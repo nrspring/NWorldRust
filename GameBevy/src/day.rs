@@ -1,0 +1,284 @@
+//! The world of the game on a single day, as it is in the file of that day. What refers to
+//! something else does so by its id.
+
+use bevy::math::Vec2;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    calendar::Date,
+    colors::CountryColor,
+    ids::{CityId, CountryId, PersonId, TitleTypeId},
+    names::{self, LONG, SHORT},
+};
+
+/// The version of these files. The game before this one had the first two.
+pub const VERSION: u32 = 3;
+
+/// How many people live in a new city.
+pub const SETTLERS: u32 = 100;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Day {
+    pub version: u32,
+    pub date: Date,
+    /// The country that the player leads.
+    pub player: Option<CountryId>,
+    #[serde(default)]
+    pub countries: Vec<Country>,
+    /// The kinds of titles that people can have. There are none until somebody has one.
+    #[serde(default)]
+    pub title_types: Vec<TitleType>,
+    #[serde(default)]
+    pub people: Vec<Person>,
+    #[serde(default)]
+    pub cities: Vec<City>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Country {
+    pub id: CountryId,
+    pub name: String,
+    pub color: CountryColor,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TitleType {
+    pub id: TitleTypeId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Person {
+    pub id: PersonId,
+    pub name: String,
+    pub title: String,
+    pub title_type: TitleTypeId,
+    pub country: CountryId,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct City {
+    pub id: CityId,
+    pub name: String,
+    pub country: CountryId,
+    /// Where it was founded, as a map position.
+    pub x: f32,
+    pub y: f32,
+    /// The region there, as the map has it. A city never grows beyond that.
+    pub region: Option<u16>,
+    /// Makes it look different from others.
+    pub seed: u32,
+    pub population: u32,
+}
+
+impl City {
+    pub fn place(&self) -> Vec2 {
+        Vec2::new(self.x, self.y)
+    }
+}
+
+/// Where a new city is going to be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ground {
+    /// A map position.
+    pub place: Vec2,
+    pub region: Option<u16>,
+    pub seed: u32,
+}
+
+/// Something that there has to be before the first day can begin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    Country,
+    Person,
+    City,
+}
+
+impl Day {
+    /// A world without anybody in it.
+    pub fn new(date: Date) -> Self {
+        Self {
+            version: VERSION,
+            date,
+            player: None,
+            countries: Vec::new(),
+            title_types: Vec::new(),
+            people: Vec::new(),
+            cities: Vec::new(),
+        }
+    }
+
+    /// How the day after this one begins. Everything goes on as it is.
+    pub fn next(&self) -> Self {
+        Self {
+            date: self.date.next(),
+            ..self.clone()
+        }
+    }
+
+    /// The country that the player leads.
+    pub fn country(&self) -> Option<&Country> {
+        let id = self.player?;
+        self.countries.iter().find(|it| it.id == id)
+    }
+
+    /// The person who leads it for them. That is the first one.
+    pub fn leader(&self) -> Option<&Person> {
+        let id = self.country()?.id;
+        self.people.iter().find(|it| it.country == id)
+    }
+
+    /// What there has to be next.
+    pub fn missing(&self) -> Option<Missing> {
+        let Some(country) = self.country() else {
+            return Some(Missing::Country);
+        };
+        if self.leader().is_none() {
+            return Some(Missing::Person);
+        }
+        let has_city = self.cities.iter().any(|it| it.country == country.id);
+        (!has_city).then_some(Missing::City)
+    }
+
+    /// Founds a country for the player to lead.
+    pub fn found_country(&mut self, name: &str, color: CountryColor) -> Result<(), String> {
+        let country = Country {
+            id: CountryId::new(),
+            name: names::tidy(name, SHORT, "a name for your country")?,
+            color,
+        };
+        self.player = Some(country.id);
+        self.countries.push(country);
+        Ok(())
+    }
+
+    /// Adds somebody to the player's country. Their title is of a type that others can have too.
+    pub fn add_person(&mut self, name: &str, title: &str, title_type: &str) -> Result<(), String> {
+        let country = self.country().ok_or("They need a country first.")?.id;
+        let name = names::tidy(name, LONG, "the person's name")?;
+        let title = names::tidy(title, SHORT, "the person's title")?;
+        let title_type = names::tidy(title_type, SHORT, "a title type")?;
+        let title_type = self.title_type(title_type);
+        self.people.push(Person {
+            id: PersonId::new(),
+            name,
+            title,
+            title_type,
+            country,
+        });
+        Ok(())
+    }
+
+    /// The title type with this name. Capital letters make no difference.
+    fn title_type(&mut self, name: String) -> TitleTypeId {
+        let is_same = |it: &&TitleType| it.name.to_lowercase() == name.to_lowercase();
+        if let Some(known) = self.title_types.iter().find(is_same) {
+            return known.id;
+        }
+        let id = TitleTypeId::new();
+        self.title_types.push(TitleType { id, name });
+        id
+    }
+
+    /// Founds a city of the player's country.
+    pub fn found_city(&mut self, name: &str, ground: Ground) -> Result<CityId, String> {
+        let country = self.country().ok_or("It needs a country first.")?.id;
+        let id = CityId::new();
+        self.cities.push(City {
+            id,
+            name: names::tidy(name, SHORT, "a name for your city")?,
+            country,
+            x: ground.place.x,
+            y: ground.place.y,
+            region: ground.region,
+            seed: ground.seed,
+            population: SETTLERS,
+        });
+        Ok(id)
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub const GROUND: Ground = Ground {
+        place: Vec2::new(12.34, 56.78),
+        region: Some(49153),
+        seed: 7,
+    };
+
+    /// A day with everything that the player has to begin with.
+    pub fn founded() -> Day {
+        let mut day = Day::new(Date::FIRST);
+        let color = CountryColor::numbered(5);
+        day.found_country("Aldoria", color).unwrap();
+        day.add_person("Mara Voss", "Queen", "Monarch").unwrap();
+        day.found_city("Port Aldor", GROUND).unwrap();
+        day
+    }
+
+    #[test]
+    fn a_new_world_needs_a_country_a_person_and_a_city() {
+        let mut day = Day::new(Date::FIRST);
+        assert_eq!(day.missing(), Some(Missing::Country));
+        assert!(day.add_person("Mara Voss", "Queen", "Monarch").is_err());
+        assert!(day.found_city("Port Aldor", GROUND).is_err());
+
+        assert!(day.found_country(" ", CountryColor::ALL[0]).is_err());
+        assert_eq!(day, Day::new(Date::FIRST));
+        day.found_country(" Aldoria ", CountryColor::ALL[0])
+            .unwrap();
+        assert_eq!(day.country().unwrap().name, "Aldoria");
+        assert_eq!(day.missing(), Some(Missing::Person));
+
+        assert!(day.add_person("Mara Voss", "Queen", "").is_err());
+        assert!(day.people.is_empty() && day.title_types.is_empty());
+        day.add_person("Mara Voss", "Queen", "Monarch").unwrap();
+        assert_eq!(day.leader().unwrap().name, "Mara Voss");
+        assert_eq!(day.missing(), Some(Missing::City));
+
+        assert!(day.found_city("", GROUND).is_err());
+        assert!(day.cities.is_empty());
+        day.found_city("Port Aldor", GROUND).unwrap();
+        assert_eq!(day.missing(), None);
+        assert_eq!(day.cities[0].population, 100);
+    }
+
+    #[test]
+    fn people_can_share_a_type_of_title() {
+        let mut day = founded();
+        day.add_person("Tom Hale", "King", "monarch").unwrap();
+        day.add_person("Ana Reis", "President", "Elected").unwrap();
+        let names: Vec<_> = day.title_types.iter().map(|it| &it.name).collect();
+        assert_eq!(names, ["Monarch", "Elected"]);
+        assert_eq!(day.people[0].title_type, day.people[1].title_type);
+        assert_eq!(day.leader().unwrap().name, "Mara Voss");
+    }
+
+    #[test]
+    fn the_file_is_easy_to_understand() {
+        let day = founded();
+        let json = serde_json::to_value(&day).unwrap();
+        assert_eq!(json["player"], json["countries"][0]["id"]);
+        assert_eq!(json["people"][0]["country"], json["player"]);
+        assert_eq!(
+            json["people"][0]["title_type"],
+            json["title_types"][0]["id"]
+        );
+        assert_eq!(json["cities"][0]["country"], json["player"]);
+        assert_eq!(json["countries"][0]["color"], "#3e63dd");
+        let text = serde_json::to_string(&day).unwrap();
+        assert!(text.contains(r#""x":12.34,"y":56.78"#), "{text}");
+        assert_eq!(serde_json::from_str::<Day>(&text).unwrap(), day);
+    }
+
+    #[test]
+    fn everything_goes_on_the_next_day() {
+        let today = founded();
+        let tomorrow = today.next();
+        assert_eq!(tomorrow.date, today.date.next());
+        let date = today.date;
+        assert_eq!(Day { date, ..tomorrow }, today);
+    }
+}

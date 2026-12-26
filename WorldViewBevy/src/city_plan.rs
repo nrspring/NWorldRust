@@ -226,7 +226,7 @@ impl CityPlan {
             .filter(|_| has_market)
             .min_by(|a, b| from_there(a).total_cmp(&from_there(b)));
 
-        let room = (SHARE * site.area as f32 / LAND_PER_LOT).min(MOST_LOTS);
+        let room = (SHARE * site.area() as f32 / LAND_PER_LOT).min(MOST_LOTS);
         let needs_church = churchyard.is_none();
         let lots = in_order(
             found.lots,

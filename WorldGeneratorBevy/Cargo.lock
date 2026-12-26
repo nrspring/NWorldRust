@@ -2800,6 +2800,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "uuid",
  "world_view_bevy",
 ]
 

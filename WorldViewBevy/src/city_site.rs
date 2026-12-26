@@ -99,8 +99,9 @@ pub struct Site<'a> {
     corner: IVec2,
     /// How far each pixel there is from the nearest one that can't be built on.
     distances: Vec<f32>,
-    /// How many pixels of the region can be built on, wherever they are.
-    pub area: usize,
+    region: Option<RegionId>,
+    /// Where the deposits on the map are, and how far they reach.
+    deposits: Vec<(Vec2, f32)>,
 }
 
 impl<'a> Site<'a> {
@@ -119,34 +120,40 @@ impl<'a> Site<'a> {
             .deposits()
             .map(|deposit| (deposit.center(), deposit.amount.reach()))
             .collect();
-        let can_build = |x: i32, y: i32| {
-            let place = Vec2::new(x as f32, y as f32) + 0.5;
-            is_buildable(map, x, y, region)
-                && deposits
-                    .iter()
-                    .all(|(center, reach)| center.distance(place) > *reach)
-        };
-        let free = (0..SIDE * SIDE)
-            .map(|index| can_build(corner.x + index % SIDE, corner.y + index / SIDE))
-            .collect::<Vec<_>>();
-        let area = match region {
-            // Without regions, there is no limit.
-            None => usize::MAX,
-            Some(region) => {
-                let width = map.width() as usize;
-                let ids = map.regions().ids().iter().enumerate();
-                let pixels = ids.filter(|(_, id)| **id == region);
-                pixels
-                    .filter(|(index, _)| can_build((index % width) as i32, (index / width) as i32))
-                    .count()
-            }
-        };
-        Some(Self {
+        let mut site = Self {
             map,
             corner,
-            distances: distances(&free),
-            area,
-        })
+            distances: Vec::new(),
+            region,
+            deposits,
+        };
+        let free = (0..SIDE * SIDE)
+            .map(|index| site.can_build(corner.x + index % SIDE, corner.y + index / SIDE))
+            .collect::<Vec<_>>();
+        site.distances = distances(&free);
+        Some(site)
+    }
+
+    /// Whether there can be a house on a pixel.
+    fn can_build(&self, x: i32, y: i32) -> bool {
+        let place = Vec2::new(x as f32, y as f32) + 0.5;
+        let mut deposits = self.deposits.iter();
+        is_buildable(self.map, x, y, self.region)
+            && deposits.all(|(center, reach)| center.distance(place) > *reach)
+    }
+
+    /// How many pixels of the region can be built on, wherever they are. Without regions, there
+    /// is no limit. This has to look at the whole map.
+    pub fn area(&self) -> usize {
+        let Some(region) = self.region else {
+            return usize::MAX;
+        };
+        let width = self.map.width() as usize;
+        let ids = self.map.regions().ids().iter().enumerate();
+        let pixels = ids.filter(|(_, id)| **id == region);
+        pixels
+            .filter(|(index, _)| self.can_build((index % width) as i32, (index / width) as i32))
+            .count()
     }
 
     /// How far a map position is from everything that can't be built on, in map pixels. Where
@@ -337,11 +344,12 @@ mod tests {
         assert!(site.clearance(Vec2::new(20.5, 30.5)) < 0.0);
         assert!(site.way_out(Vec2::new(38.0, 45.0)).distance(Vec2::NEG_X) < 0.1);
         let deposit = 60;
-        assert!((40 * 60 - site.area).abs_diff(deposit) < 8, "{}", site.area);
+        let area = site.area();
+        assert!((40 * 60 - area).abs_diff(deposit) < 8, "{area}");
 
         let site = Site::around(&map, Vec2::new(60.0, 30.0)).unwrap();
         assert!(site.clearance(Vec2::new(71.0, 30.0)) < 0.0);
-        assert_eq!(site.area, 30 * 60);
+        assert_eq!(site.area(), 30 * 60);
     }
 
     #[test]

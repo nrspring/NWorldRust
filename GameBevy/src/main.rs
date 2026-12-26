@@ -1,16 +1,39 @@
 //! The game. It begins with the opening screen, where the player says where the data of the game
-//! is. Then it opens the map that is there. `world_view_bevy` shows it, and lets the player move
-//! around.
+//! is. Then it opens the map and the saved game that are there. `world_view_bevy` shows the map,
+//! and lets the player move around. In a new game, the player founds a country first.
+//!
+//! `game.rs` has the state of the game and its files, and `day.rs` what is in them. The other
+//! modules show that, and ask the player what to change.
 
+mod calendar;
+mod cards;
+mod colors;
 mod data_folder;
+mod day;
+mod day_menu;
+mod flag;
 mod footer;
+mod founding;
+mod game;
+mod header;
+mod ids;
+mod json;
+mod menus;
+mod names;
 mod opening;
 mod overlays;
 mod settings;
+mod site;
+mod towns;
 
 use bevy::prelude::*;
+use flag::FlagPlugin;
 use footer::FooterPlugin;
+use founding::FoundingPlugin;
+use header::HeaderPlugin;
+use menus::MenusPlugin;
 use opening::OpeningPlugin;
+use towns::TownsPlugin;
 use world_view_bevy::{WorldViewPlugin, model_files::ModelFilesPlugin};
 
 /// The name of the game, as it is in the title bar.
@@ -28,7 +51,8 @@ fn main() {
         }))
         .add_plugins((
             WorldViewPlugin,
-            FooterPlugin,
+            (MenusPlugin, HeaderPlugin, FooterPlugin),
+            (FlagPlugin, TownsPlugin, FoundingPlugin),
             OpeningPlugin {
                 settings: settings::file(),
             },

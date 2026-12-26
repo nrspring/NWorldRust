@@ -46,6 +46,9 @@ const TURNING: f32 = 6.0;
 const RISING: f32 = 3.5;
 const SPEEDING_UP: f32 = 8.0;
 
+/// How long a flight to another place takes, in seconds.
+const FLIGHT: f32 = 1.8;
+
 /// How many places between the camera and what it looks at must not be in the way.
 const PLACES: usize = 24;
 
@@ -95,6 +98,7 @@ pub struct Viewpoint {
     /// 1 fits the whole map in the window, 2 shows it twice as large, and so on.
     zoom: f32,
     zooming: Option<Zooming>,
+    flight: Option<Flight>,
     /// The direction that is up in the window, as an angle clockwise from north.
     heading: f32,
     /// Goes from 0 to 1 when the camera should start tilting by itself, and back.
@@ -115,13 +119,47 @@ struct Zooming {
     cursor: Vec2,
 }
 
+/// What a view shows, as something to go to, or to come back to later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shot {
+    /// The map position in the middle of the window.
+    pub center: Vec2,
+    /// How many map pixels there are from the upper to the lower edge, seen from above.
+    pub height: f32,
+}
+
+/// A flight to another place that isn't over yet.
+struct Flight {
+    from: Shot,
+    to: Shot,
+    /// Goes from 0 to 1, always at the same speed.
+    way: f32,
+}
+
+impl Flight {
+    /// What the view shows at the moment.
+    fn shot(&self) -> Shot {
+        let Self { from, to, way } = self;
+        let share = smooth_step(0.0, 1.0, *way);
+        // Seen in the window, it gets closer at a speed that has nothing to do with the zoom.
+        let height = from.height * (to.height / from.height).powf(share);
+        let center = if to.height < from.height {
+            to.center + (from.center - to.center) * (1.0 - share) * height / from.height
+        } else {
+            from.center + (to.center - from.center) * share * height / to.height
+        };
+        Shot { center, height }
+    }
+}
+
 /// How far things that lie over the map reach into the window, in window pixels. The map can be
-/// moved out from under those at the sides. What is at the bottom is always there, so the whole
-/// map fits above it.
+/// moved out from under those at the sides. What is at the top and at the bottom is always there,
+/// so the whole map fits between them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Covered {
     pub left: f32,
     pub right: f32,
+    pub top: f32,
     pub bottom: f32,
 }
 
@@ -144,6 +182,7 @@ impl Viewpoint {
             covered: Covered::default(),
             zoom: 1.0,
             zooming: None,
+            flight: None,
             heading: 0.0,
             tilts: 1.0,
             extra_tilt: 0.0,
@@ -223,7 +262,30 @@ impl Viewpoint {
         if goal == 1.0 {
             self.settle();
         }
+        self.stop_flying();
         self.zooming = Some(Zooming { goal, held, cursor });
+    }
+
+    /// What the view shows now.
+    pub fn shot(&self) -> Shot {
+        Shot {
+            center: self.center,
+            height: self.window.y / self.scale(),
+        }
+    }
+
+    /// Starts to fly somewhere else. The user can end that by moving around.
+    pub fn fly_to(&mut self, shot: Shot) {
+        self.zooming = None;
+        self.flight = Some(Flight {
+            from: self.shot(),
+            to: shot,
+            way: 0.0,
+        });
+    }
+
+    pub fn stop_flying(&mut self) {
+        self.flight = None;
     }
 
     /// Turns the view clockwise and tilts it toward the horizon.
@@ -265,6 +327,17 @@ impl Viewpoint {
         let velocity = self.speed.x * forward.perp() + self.speed.y * forward;
         let step = velocity * self.window.y / self.scale() * seconds;
         self.look_at(self.center + step);
+
+        if let Some(flight) = &mut self.flight {
+            flight.way = (flight.way + seconds / FLIGHT).min(1.0);
+            let shot = flight.shot();
+            if flight.way == 1.0 {
+                self.flight = None;
+            }
+            let zoom = self.window.y / shot.height / self.fit_scale();
+            self.zoom = zoom.clamp(1.0, self.max_zoom());
+            self.look_at(shot.center);
+        }
 
         if let Some(zooming) = &mut self.zooming {
             zooming.held += Vec3::new(step.x, 0.0, step.y);
@@ -348,14 +421,15 @@ impl Viewpoint {
         USUAL_TILT * smooth_step(0.0, 1.0, self.zoom.ln() / closest.ln())
     }
 
-    /// The part of the window that isn't covered at the bottom.
+    /// The size of the part of the window that isn't covered at the top or at the bottom.
     fn free(&self) -> Vec2 {
-        self.window - Vec2::new(0.0, self.covered.bottom)
+        self.window - Vec2::new(0.0, self.covered.top + self.covered.bottom)
     }
 
     /// The map position to center the view on, so that the map is in the middle of that part.
     fn middle(&self) -> Vec2 {
-        self.map / 2.0 + (self.window - self.free()) / 2.0 / self.scale()
+        let lower = Vec2::new(0.0, self.covered.bottom - self.covered.top);
+        self.map / 2.0 + lower / 2.0 / self.scale()
     }
 
     /// The first and last map position that the view can be centered on.
@@ -370,12 +444,13 @@ impl Viewpoint {
         let edges_before = Vec2::new(self.covered.left.max(edge), edge);
         let edges_after = Vec2::new(self.covered.right.max(edge), edge);
 
-        // Where the north-west corner of the map can be in the window.
+        // Where the north-west corner of the map can be in the free part of the window.
         let room = self.free() - self.map * self.scale();
         let last_corner = (room / 2.0).max(edges_before);
         let first_corner = (room / 2.0).min(room - edges_after);
 
-        let center = |corner: Vec2| (self.window / 2.0 - corner) / self.scale();
+        let above = Vec2::new(0.0, self.covered.top);
+        let center = |corner: Vec2| (self.window / 2.0 - above - corner) / self.scale();
         let turned = (self.heading.abs() / 0.5).min(1.0);
         let freedom = smooth_step(0.0, 0.4, self.tilt()).max(turned);
         (
@@ -617,7 +692,7 @@ mod tests {
         let covered = Covered {
             left: 350.0,
             right: 250.0,
-            bottom: 0.0,
+            ..default()
         };
         for factor in [1.0, 1.3, 5.0] {
             zoom(&mut view, factor, WINDOW / 2.0, &FROM_ABOVE);
@@ -635,8 +710,42 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_hidden_at_the_bottom() {
+    fn flights_get_where_they_should_and_back() {
+        let mut view = Viewpoint::new(MAP, WINDOW);
+        view.finish(&TILTED, &sea());
+        let start = view.shot();
+        let place = Vec2::new(300.0, 500.0);
+        let close = Shot {
+            center: place,
+            height: 40.0,
+        };
+        let mut last = f32::MAX;
+        view.fly_to(close);
+        for _ in 0..200 {
+            view.advance(1.0 / 60.0, Vec2::ZERO, &FROM_ABOVE, &sea());
+            // Its goal is always closer to the middle of the window than before, once the edges
+            // of the map aren't in the way any more.
+            let distance = seen_at(&view, place).distance(WINDOW / 2.0);
+            assert!(
+                distance <= last + 0.01 || view.zoom < 1.5,
+                "{distance} after {last}"
+            );
+            last = distance;
+        }
+        assert_near(view.center, place);
+        assert!((view.shot().height - 40.0).abs() < 0.1);
+
+        view.fly_to(start);
+        view.finish(&TILTED, &sea());
+        assert_near(view.center, start.center);
+        assert!((view.shot().height - start.height).abs() < 0.1);
+        assert_eq!(view.zoom, 1.0);
+    }
+
+    #[test]
+    fn nothing_is_hidden_at_the_top_or_at_the_bottom() {
         let covered = Covered {
+            top: 40.0,
             bottom: 60.0,
             ..default()
         };
@@ -645,7 +754,8 @@ mod tests {
         view.resize(WINDOW, covered);
         let is_in_the_middle = |view: &Viewpoint| {
             let [north, south] = [Vec2::ZERO, MAP].map(|corner| seen_at(view, corner));
-            assert!(north.y > 5.0 && (north.y - (bottom - south.y)).abs() < 0.05);
+            let above = north.y - covered.top;
+            assert!(above > 5.0 && (above - (bottom - south.y)).abs() < 0.05);
             assert!((north.x - (WINDOW.x - south.x)).abs() < 0.05);
         };
         is_in_the_middle(&view);
@@ -653,6 +763,9 @@ mod tests {
         zoom(&mut view, 5.0, WINDOW / 2.0, &FROM_ABOVE);
         view.look_at(MAP);
         let edge = bottom - seen_at(&view, MAP).y;
+        assert!((5.0..20.0).contains(&edge), "{edge}");
+        view.look_at(Vec2::ZERO);
+        let edge = seen_at(&view, Vec2::ZERO).y - covered.top;
         assert!((5.0..20.0).contains(&edge), "{edge}");
         // Zoomed out, the map comes back to the same place, even from a view that is tilted.
         zoom(&mut view, 3.0, WINDOW / 2.0, &TILTED);

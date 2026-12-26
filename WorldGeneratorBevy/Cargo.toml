@@ -15,6 +15,7 @@ bevy = { version = "0.20.1", default-features = false, features = [
 rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+uuid = { version = "1.30.0", features = ["serde", "v4"] }
 world_view_bevy = { path = "../WorldViewBevy" }
 
 [dependencies]

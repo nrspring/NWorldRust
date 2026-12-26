@@ -22,7 +22,7 @@ use crate::{
     city_ground::{CityGroundPlugin, Streets, ground_mesh},
     city_models::{CityModels, SimpleShapes, load_city_models},
     city_plan::{Building, CityPlan},
-    city_site::Quad,
+    city_site::{Quad, Site},
     map::{Biome, Clearing, WorldMap},
     model_files::ModelFiles,
     models::{Model, ModelMaterial, Shape},
@@ -95,6 +95,12 @@ impl City {
             biome: map.cover_at(map.index(middle.x, middle.y)).biome(),
             plan: Arc::new(plan),
         })
+    }
+
+    /// Where the middle of a new city would be. This is a lot faster than planning it, and it is
+    /// very rare that there is no room for a city there after all.
+    pub fn middle_near(map: &WorldMap, place: Vec2) -> Option<Vec2> {
+        Site::around(map, place)?.middle_near(place)
     }
 
     /// The middle of the city, as a map position.
@@ -436,6 +442,8 @@ mod tests {
         assert_eq!(city.count(Kind::Church), 0);
         assert!(city.count(Kind::Cottage) > 3);
         assert!(city.middle().distance(Vec2::new(50.0, 40.0)) < 6.0);
+        let expected = City::middle_near(&map, Vec2::new(50.0, 40.0));
+        assert_eq!(expected, Some(city.middle()));
         city.population = 100_000;
         assert_eq!(city.count(Kind::Cathedral), 1);
         assert!(City::new(&map, Vec2::new(-5.0, 0.0), 0, 100).is_none());

@@ -9,7 +9,7 @@ use crate::{
     map::WorldMap,
     picture::MapPictures,
     topography::{self, Topography},
-    widgets::Footer,
+    widgets::{Footer, bar_height},
 };
 
 /// Length of the longer side of the minimap, in window pixels.
@@ -96,7 +96,7 @@ fn stay_above_footer(
     mut frame: Single<&mut Node, With<Frame>>,
 ) {
     for footer in &footers {
-        frame.bottom = px(Footer::height(footer) + GAP);
+        frame.bottom = px(bar_height(footer) + GAP);
     }
 }
 
