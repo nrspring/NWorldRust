@@ -28,7 +28,6 @@ mod names;
 mod opening;
 mod overlays;
 mod people;
-mod people_menu;
 mod placing;
 mod radial;
 mod settings;

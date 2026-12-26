@@ -3,8 +3,9 @@
 //! goes on with whatever is still missing.
 //!
 //! This has the cards that ask for names. `site.rs` is for choosing the place of the city, and
-//! `placing.rs` for that of the leader. Later on, the player introduces and places others in the
-//! same way. Another country that they found later only needs a name and a color.
+//! `placing.rs` for that of the leader. Others could be introduced and placed in the same way, but
+//! there is nothing to start that with yet. Another country that the player founds later only needs
+//! a name and a color.
 
 use bevy::{
     ecs::system::SystemParam,

@@ -205,19 +205,6 @@ pub fn popup_below(width: f32) -> impl Bundle {
     })
 }
 
-/// The same for a button near the left end of the header. It begins where that does.
-pub fn popup_from_left(width: f32) -> impl Bundle {
-    popup_at(Node {
-        left: px(0),
-        top: percent(100),
-        margin: UiRect::top(px(8)),
-        min_width: px(width),
-        max_width: px(width),
-        padding: UiRect::all(px(5)),
-        ..default()
-    })
-}
-
 fn popup_at(place: Node) -> impl Bundle {
     (
         CoversMap,

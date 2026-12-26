@@ -6,12 +6,13 @@ use std::f32::consts::TAU;
 
 use bevy::{
     ecs::system::SystemParam, prelude::*, text::LineBreak, time::Real, ui_widgets::Activate,
+    window::PrimaryWindow,
 };
 use world_view_bevy::{
     Step,
     camera::Viewpoint,
     cities::City,
-    controls::{Clicks, Keys, Pointer},
+    controls::{Clicks, Keys},
     figures::{Pose, figure_at},
     map::WorldMap,
     models::{Model, Shape},
@@ -41,6 +42,9 @@ const GAP: f32 = 20.0;
 
 /// How far they stay from the edges of the free part of the window.
 const EDGE: f32 = 8.0;
+
+/// How wide the soft band of the ring around them is.
+const BAND: f32 = 9.0;
 
 /// How long they need to get to their places, in seconds, and how far out they begin, compared to
 /// that.
@@ -100,6 +104,10 @@ struct Fan {
 /// One of the labels. They have numbers, clockwise from the one at the top.
 #[derive(Component)]
 struct Label(usize);
+
+/// The ring that the labels sit on.
+#[derive(Component)]
+struct Ring;
 
 /// The line from what the labels are about to the one with this number.
 #[derive(Component)]
@@ -254,6 +262,7 @@ fn spawn_labels(
 
 fn fill_layer(layer: &mut ChildSpawnerCommands, about: About) {
     let count = 3 + usize::from(about.country.is_some());
+    spawn_ring(layer);
     for number in 0..count {
         let line = Node {
             position_type: PositionType::Absolute,
@@ -296,6 +305,34 @@ fn fill_layer(layer: &mut ChildSpawnerCommands, about: About) {
             label.spawn((bold(country.name.clone(), 13.0, PAPER), single_line()));
         });
     }
+}
+
+/// A soft dark band with a bright line in the middle of it, so that it shows on any ground.
+fn spawn_ring(layer: &mut ChildSpawnerCommands) {
+    let circle = |width: f32| Node {
+        position_type: PositionType::Absolute,
+        border: UiRect::all(px(width)),
+        border_radius: BorderRadius::MAX,
+        ..default()
+    };
+    let mut line = circle(1.5);
+    // In the middle of the band.
+    let inset = px((BAND - 1.5) / 2.0 - BAND);
+    (line.left, line.right, line.top, line.bottom) = (inset, inset, inset, inset);
+    layer
+        .spawn((
+            Ring,
+            circle(BAND),
+            BorderColor::all(INK.with_alpha(0.35)),
+            UiTransform::default(),
+            Visibility::Hidden,
+            Pickable::IGNORE,
+        ))
+        .with_child((
+            line,
+            BorderColor::all(BRASS.with_alpha(0.85)),
+            Pickable::IGNORE,
+        ));
 }
 
 fn single_line() -> TextLayout {
@@ -349,11 +386,20 @@ fn place_labels(
     selected: Res<Selected>,
     subjects: Subjects,
     time: Res<Time<Real>>,
-    pointer: Pointer,
+    window: Single<&Window, With<PrimaryWindow>>,
     mut taken: ResMut<Taken>,
     mut fan: Single<&mut Fan>,
-    mut labels: Query<(&Label, &ComputedNode, &mut UiTransform, &mut Visibility), Without<Spoke>>,
-    mut spokes: Query<(&Spoke, &mut UiTransform, &mut Visibility), Without<Label>>,
+    mut labels: Query<
+        (&Label, &ComputedNode, &mut UiTransform, &mut Visibility),
+        (Without<Spoke>, Without<Ring>),
+    >,
+    mut spokes: Query<(&Spoke, &mut UiTransform, &mut Visibility), (Without<Label>, Without<Ring>)>,
+    ring: Option<
+        Single<
+            (&mut Node, &mut UiTransform, &mut Visibility),
+            (With<Ring>, Without<Label>, Without<Spoke>),
+        >,
+    >,
 ) {
     let Some(subject) = selected.0 else {
         taken.set_if_neq(Taken::default());
@@ -361,7 +407,7 @@ fn place_labels(
     };
     let free = Rect {
         min: Vec2::new(0.0, header::HEIGHT),
-        max: pointer.window_size() - Vec2::new(0.0, footer::HEIGHT),
+        max: window.size() - Vec2::new(0.0, footer::HEIGHT),
     };
     let outline = subjects.outline(subject);
     let outline = outline.filter(|it| free.contains(it.middle));
@@ -376,6 +422,9 @@ fn place_labels(
         for mut visibility in labels.chain(spokes.iter_mut().map(|it| it.2)) {
             visibility.set_if_neq(Visibility::Hidden);
         }
+        if let Some(mut ring) = ring {
+            ring.2.set_if_neq(Visibility::Hidden);
+        }
         taken.set_if_neq(Taken::default());
         return;
     };
@@ -385,8 +434,27 @@ fn place_labels(
     let way = (fan.age / OPENING).min(1.0);
     let share = FROM.lerp(1.0, 1.0 - (1.0 - way).powi(3));
     let free = free.inflate(-EDGE);
-    let places = arrange(outline, share, &sizes, free);
-    taken.set_if_neq(Taken(arrange(outline, 1.0, &sizes, free)));
+    let Fanned {
+        middle,
+        radius,
+        places,
+    } = arrange(outline, share, &sizes, free);
+    taken.set_if_neq(Taken(arrange(outline, 1.0, &sizes, free).places));
+    if let Some(ring) = ring {
+        let (mut node, mut transform, mut visibility) = ring.into_inner();
+        // The band is around the circle that the middles of the labels are on.
+        let across = px(2.0 * radius + BAND);
+        if node.width != across {
+            (node.width, node.height) = (across, across);
+        }
+        let corner = middle - Vec2::splat(radius + BAND / 2.0);
+        transform.set_if_neq(UiTransform {
+            translation: Val2::px(corner.x, corner.y),
+            scale: Vec2::splat(share),
+            ..default()
+        });
+        visibility.set_if_neq(Visibility::Inherited);
+    }
     for (Label(number), _, mut transform, mut visibility) in &mut labels {
         let Vec2 { x, y } = places[*number].min;
         transform.set_if_neq(UiTransform {
@@ -412,21 +480,38 @@ fn place_labels(
     }
 }
 
-/// Where labels of these sizes go around something, clockwise from the top. If one of them would be
-/// outside of the free part of the window, all of them move. `share` is how far out they are at the
-/// moment, from 0 to 1.
-fn arrange(outline: Outline, share: f32, sizes: &[Vec2], free: Rect) -> Vec<Rect> {
+/// The circle that the labels are on, and where each of them is.
+struct Fanned {
+    middle: Vec2,
+    radius: f32,
+    places: Vec<Rect>,
+}
+
+/// Where labels of these sizes go around something, clockwise from the top, with their middles on a
+/// circle. If one of them would be outside of the free part of the window, all of them move. `share`
+/// is how far out they are at the moment, from 0 to 1.
+fn arrange(outline: Outline, share: f32, sizes: &[Vec2], free: Rect) -> Fanned {
     let ring = outline.reach.clamp(NEAREST, FARTHEST) + GAP;
+    let way = |number: usize| {
+        let (east, north) = (TAU * number as f32 / sizes.len() as f32).sin_cos();
+        Vec2::new(east, -north)
+    };
+    // Large enough that none of them covers what they are about, but not larger than the window
+    // has room for.
+    let needed = sizes.iter().enumerate();
+    let needed = needed.map(|(number, size)| (way(number) * (ring + size / 2.0)).length());
+    let largest = sizes.iter().fold(Vec2::ZERO, |all, size| all.max(*size));
+    let room = ((free.size() - largest) / 2.0).min_element();
+    let radius = needed.fold(0.0, f32::max).min(room.max(NEAREST.y + GAP));
+
     let around = |share: f32| {
         sizes.iter().enumerate().map(move |(number, size)| {
-            let (east, north) = (TAU * number as f32 / sizes.len() as f32).sin_cos();
-            let way = Vec2::new(east, -north);
-            let middle = outline.middle + share * way * (ring + size / 2.0);
+            let middle = outline.middle + share * radius * way(number);
             Rect::from_center_size(middle, *size)
         })
     };
-    let all = around(1.0).reduce(|a, b| a.union(b));
-    let all = all.unwrap_or(Rect::from_center_size(outline.middle, Vec2::ZERO));
+    let circle = Rect::from_center_size(outline.middle, Vec2::splat(2.0 * radius + BAND));
+    let all = around(1.0).fold(circle, |a, b| a.union(b));
     // If there isn't enough room, the upper left corner matters more.
     let shift = (free.max - all.max).min(Vec2::ZERO);
     let shift = shift.max(free.min - all.min);
@@ -434,7 +519,11 @@ fn arrange(outline: Outline, share: f32, sizes: &[Vec2], free: Rect) -> Vec<Rect
         min: it.min + shift,
         max: it.max + shift,
     });
-    shifted.collect()
+    Fanned {
+        middle: outline.middle + shift,
+        radius,
+        places: shifted.collect(),
+    }
 }
 
 /// The two ends of the line from the edge of something to a label, unless that is right there.
@@ -609,7 +698,14 @@ mod tests {
             .flat_map(|it| middles.map(|middle| (*it, middle)))
         {
             let outline = Outline { middle, reach };
-            let places = arrange(outline, 1.0, &sizes, free);
+            let Fanned {
+                middle: center,
+                radius,
+                places,
+            } = arrange(outline, 1.0, &sizes, free);
+            for place in &places {
+                assert!((place.center().distance(center) - radius).abs() < 0.1);
+            }
             let window = free.inflate(0.1);
             for (index, place) in places.iter().enumerate() {
                 assert_eq!(window.union(*place), window, "{outline:?}");
@@ -624,7 +720,7 @@ mod tests {
             assert!(places[3].max.x < middle.x && places[1].min.x > middle.x);
             for place in places {
                 let [start, end] = spoke(outline, place).unwrap();
-                assert!((start.distance(end) - GAP).abs() < 0.1);
+                assert!(start.distance(end) > GAP - 0.1);
             }
         }
     }

@@ -1,6 +1,6 @@
-//! The bar along the top of the window. It has the player's country and its people on the left, and
-//! the day in the middle. If there is something wrong, it says so on the right. A click on the
-//! country says more about it, and about the others.
+//! The bar along the top of the window. It has the player's country on the left, and the day in the
+//! middle. If there is something wrong, it says so on the right. A click on the country says more
+//! about it, and about the others.
 
 use bevy::{prelude::*, text::LineBreak};
 use world_view_bevy::widgets::{PAPER, WARNING, bold, header, text};
@@ -11,7 +11,6 @@ use crate::{
     day_menu::{DayMenuPlugin, spawn_day_menu},
     flag::{Cloth, small_flag},
     game::Game,
-    people_menu::{PeopleMenuPlugin, spawn_people_menu},
     towns::Homeless,
 };
 
@@ -22,7 +21,7 @@ pub struct HeaderPlugin;
 
 impl Plugin for HeaderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((CountryDialogPlugin, DayMenuPlugin, PeopleMenuPlugin))
+        app.add_plugins((CountryDialogPlugin, DayMenuPlugin))
             .add_systems(Startup, spawn_header)
             .add_systems(
                 Update,
@@ -93,7 +92,6 @@ fn spawn_header(mut commands: Commands) {
                 let name = (NationName, bold("", 13.0, PAPER), line());
                 pill.spawn(cut).with_child(name);
             });
-            spawn_people_menu(nation);
         });
         header
             .spawn((middle, Pickable::IGNORE))
