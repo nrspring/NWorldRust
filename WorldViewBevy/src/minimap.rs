@@ -3,7 +3,7 @@
 
 use bevy::{prelude::*, ui::RelativeCursorPosition};
 
-use crate::{Step, camera::Viewpoint, map::WorldMap, picture::MapPictures};
+use crate::{Step, camera::Viewpoint, map::WorldMap, picture::MapPictures, widgets::Footer};
 
 /// Length of the longer side of the minimap, in window pixels.
 const LONG_SIDE: f32 = 220.0;
@@ -23,6 +23,7 @@ pub struct MinimapPlugin;
 impl Plugin for MinimapPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_minimap)
+            .add_systems(Update, stay_above_footer)
             .add_systems(
                 Update,
                 outline_visible_area
@@ -79,6 +80,15 @@ fn spawn_minimap(mut commands: Commands) {
             }))),
         )],
     ));
+}
+
+fn stay_above_footer(
+    footers: Query<&Node, (With<Footer>, Without<Frame>, Changed<Node>)>,
+    mut frame: Single<&mut Node, With<Frame>>,
+) {
+    for footer in &footers {
+        frame.bottom = px(Footer::height(footer) + GAP);
+    }
 }
 
 fn show_map(

@@ -1,4 +1,5 @@
-//! The frame rate, in a small badge at the bottom of the window.
+//! The frame rate, in a small badge. It is at the bottom of the window, or where the program puts
+//! it.
 
 use std::{collections::VecDeque, time::Duration};
 
@@ -19,12 +20,22 @@ const BARS: usize = 20;
 /// Height of the graph in window pixels.
 const GRAPH_HEIGHT: f32 = 12.0;
 
+/// Shows the badge at the bottom of the window.
 pub struct FpsPlugin;
 
 impl Plugin for FpsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_badge)
-            .add_systems(Update, refresh_badge);
+        app.add_plugins(FpsBadgePlugin)
+            .add_systems(Startup, spawn_floating_badge);
+    }
+}
+
+/// Only keeps the badge up to date. The program calls `spawn_badge` itself.
+pub struct FpsBadgePlugin;
+
+impl Plugin for FpsBadgePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, refresh_badge);
     }
 }
 
@@ -38,7 +49,7 @@ struct Number;
 #[derive(Component)]
 struct Bar(usize);
 
-fn spawn_badge(mut commands: Commands) {
+fn spawn_floating_badge(mut commands: Commands) {
     // As wide as the window, to center the badge in it.
     let row = Node {
         position_type: PositionType::Absolute,
@@ -48,6 +59,13 @@ fn spawn_badge(mut commands: Commands) {
         justify_content: JustifyContent::Center,
         ..default()
     };
+    commands
+        .spawn((Name::new("FPS"), row, Pickable::IGNORE))
+        .with_children(spawn_badge);
+}
+
+/// There can only be one.
+pub fn spawn_badge(parent: &mut ChildSpawnerCommands) {
     let badge = (
         Node {
             align_items: AlignItems::Center,
@@ -82,28 +100,24 @@ fn spawn_badge(mut commands: Commands) {
         ..default()
     };
 
-    commands
-        .spawn((Name::new("FPS"), row, Pickable::IGNORE))
-        .with_children(|row| {
-            row.spawn(badge).with_children(|badge| {
-                badge.spawn(light);
-                badge.spawn((Number, number));
-                badge.spawn(text("FPS", 10.0, MUTED));
-                badge.spawn(graph).with_children(|graph| {
-                    for index in 0..BARS {
-                        graph.spawn((
-                            Bar(index),
-                            Node {
-                                width: px(2),
-                                height: px(1),
-                                ..default()
-                            },
-                            BackgroundColor(MUTED),
-                        ));
-                    }
-                });
-            });
+    parent.spawn(badge).with_children(|badge| {
+        badge.spawn(light);
+        badge.spawn((Number, number));
+        badge.spawn(text("FPS", 10.0, MUTED));
+        badge.spawn(graph).with_children(|graph| {
+            for index in 0..BARS {
+                graph.spawn((
+                    Bar(index),
+                    Node {
+                        width: px(2),
+                        height: px(1),
+                        ..default()
+                    },
+                    BackgroundColor(MUTED),
+                ));
+            }
         });
+    });
 }
 
 fn refresh_badge(

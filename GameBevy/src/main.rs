@@ -3,12 +3,14 @@
 //! around.
 
 mod data_folder;
+mod footer;
 mod opening;
 mod settings;
 
 use bevy::prelude::*;
+use footer::FooterPlugin;
 use opening::OpeningPlugin;
-use world_view_bevy::{WorldViewPlugin, fps::FpsPlugin, model_files::ModelFilesPlugin};
+use world_view_bevy::{WorldViewPlugin, model_files::ModelFilesPlugin};
 
 /// The name of the game, as it is in the title bar.
 const TITLE: &str = "NWorld";
@@ -25,7 +27,7 @@ fn main() {
         }))
         .add_plugins((
             WorldViewPlugin,
-            FpsPlugin,
+            FooterPlugin,
             OpeningPlugin {
                 settings: settings::file(),
             },

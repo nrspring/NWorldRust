@@ -64,6 +64,42 @@ pub struct CoversMap;
 #[require(CoversMap)]
 pub struct Modal;
 
+/// A bar along the bottom of the window. The whole map fits above it, and so does the minimap.
+#[derive(Component)]
+#[require(CoversMap)]
+pub struct Footer;
+
+impl Footer {
+    /// How high it is, in window pixels.
+    pub fn height(node: &Node) -> f32 {
+        match node.height {
+            Val::Px(height) if node.display != Display::None => height,
+            _ => 0.0,
+        }
+    }
+}
+
+/// An empty footer. What is in it belongs in its children, from left to right.
+pub fn footer(height: f32) -> impl Bundle {
+    (
+        Footer,
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(0),
+            right: px(0),
+            bottom: px(0),
+            height: px(height),
+            align_items: AlignItems::Center,
+            column_gap: px(12),
+            padding: UiRect::horizontal(px(6)),
+            border: UiRect::top(px(1)),
+            ..default()
+        },
+        BackgroundColor(INK.with_alpha(0.7)),
+        BorderColor::all(LINE.with_alpha(0.08)),
+    )
+}
+
 pub fn text(content: impl Into<String>, size: f32, color: Color) -> (Text, TextFont, TextColor) {
     (
         Text::new(content),

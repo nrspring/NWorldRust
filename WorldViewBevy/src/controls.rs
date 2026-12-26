@@ -23,7 +23,7 @@ use crate::{
     map::WorldMap,
     minimap::Minimap,
     sight::meet,
-    widgets::{CoversMap, GAP, MUTED, Modal, PAPER, row, text},
+    widgets::{CoversMap, Footer, GAP, MUTED, Modal, PAPER, row, text},
 };
 
 /// What the user can do, as `explain_controls` says it.
@@ -98,6 +98,7 @@ pub struct Pointer<'w, 's> {
     window: Single<'w, 's, &'static Window, With<PrimaryWindow>>,
     minimap: Single<'w, 's, (&'static RelativeCursorPosition, &'static Node), With<Minimap>>,
     menus: Query<'w, 's, (&'static RelativeCursorPosition, &'static Node), With<CoversMap>>,
+    footer: Query<'w, 's, &'static Node, With<Footer>>,
 }
 
 impl Pointer<'_, '_> {
@@ -134,8 +135,8 @@ impl Pointer<'_, '_> {
             .any(|(menu, node)| menu.cursor_over() && node.display != Display::None)
     }
 
-    /// What the user has to be able to move the map out from under. An open menu always
-    /// counts, but the minimap only does while it is in the way of the left button.
+    /// What the map has to stay clear of. An open menu and the footer always count, but the
+    /// minimap only does while it is in the way of the left button.
     fn covered(&self, left_button: &LeftButton) -> Covered {
         // With space on both sides. The row of menu buttons has no width of its own, and is
         // small enough not to matter.
@@ -154,6 +155,7 @@ impl Pointer<'_, '_> {
             } else {
                 0.0
             },
+            bottom: self.footer.iter().map(Footer::height).sum(),
         }
     }
 }
@@ -372,6 +374,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::widgets::footer;
 
     const MAP: Vec2 = Vec2::new(1024.0, 768.0);
 
@@ -496,6 +499,21 @@ mod tests {
         };
         assert!((left_edge(Display::Flex) - 300.0 - 2.0 * GAP).abs() < 0.1);
         assert!(left_edge(Display::None) < 20.0);
+    }
+
+    #[test]
+    fn the_whole_map_is_above_the_footer() {
+        let mut app = app();
+        let lower_edge = |app: &mut App| {
+            frame(app, Vec2::new(500.0, 300.0), None);
+            let mut viewpoint = app.world_mut().resource_mut::<Viewpoint>();
+            viewpoint.look_at(MAP);
+            viewpoint.cursor_at(Vec3::new(MAP.x, 0.0, MAP.y)).y
+        };
+        let before = lower_edge(&mut app);
+        app.world_mut().spawn(footer(30.0));
+        let after = lower_edge(&mut app);
+        assert!((before - after - 30.0).abs() < 1.0, "{before} {after}");
     }
 
     #[test]

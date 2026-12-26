@@ -115,12 +115,14 @@ struct Zooming {
     cursor: Vec2,
 }
 
-/// How far things that float over the map reach into the window, in window pixels. The map
-/// can be moved out from under them.
+/// How far things that lie over the map reach into the window, in window pixels. The map can be
+/// moved out from under those at the sides. What is at the bottom is always there, so the whole
+/// map fits above it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Covered {
     pub left: f32,
     pub right: f32,
+    pub bottom: f32,
 }
 
 /// Where the camera is, and the directions that are forward, right and up from there.
@@ -275,7 +277,7 @@ impl Viewpoint {
                 self.zoom * (left * share).exp()
             };
             if zooming.goal == 1.0 {
-                let middle = self.map / 2.0;
+                let middle = self.middle();
                 let share = if is_done { 1.0 } else { share };
                 self.look_at(self.center.lerp(middle, share));
             } else {
@@ -346,6 +348,16 @@ impl Viewpoint {
         USUAL_TILT * smooth_step(0.0, 1.0, self.zoom.ln() / closest.ln())
     }
 
+    /// The part of the window that isn't covered at the bottom.
+    fn free(&self) -> Vec2 {
+        self.window - Vec2::new(0.0, self.covered.bottom)
+    }
+
+    /// The map position to center the view on, so that the map is in the middle of that part.
+    fn middle(&self) -> Vec2 {
+        self.map / 2.0 + (self.window - self.free()) / 2.0 / self.scale()
+    }
+
     /// The first and last map position that the view can be centered on.
     ///
     /// Seen from above, they keep the space around the map out of the window. The map can't be
@@ -354,12 +366,12 @@ impl Viewpoint {
     fn centers(&self) -> (Vec2, Vec2) {
         // A map edge stops this far inside the window, so that it can be seen. That is as
         // much space as there is around the whole map.
-        let edge = (self.window - self.map * self.fit_scale()).min_element() / 2.0;
+        let edge = (self.free() - self.map * self.fit_scale()).min_element() / 2.0;
         let edges_before = Vec2::new(self.covered.left.max(edge), edge);
         let edges_after = Vec2::new(self.covered.right.max(edge), edge);
 
         // Where the north-west corner of the map can be in the window.
-        let room = self.window - self.map * self.scale();
+        let room = self.free() - self.map * self.scale();
         let last_corner = (room / 2.0).max(edges_before);
         let first_corner = (room / 2.0).min(room - edges_after);
 
@@ -373,7 +385,7 @@ impl Viewpoint {
     }
 
     fn fit_scale(&self) -> f32 {
-        (self.window / self.map).min_element() / MARGIN
+        (self.free() / self.map).min_element() / MARGIN
     }
 
     fn max_zoom(&self) -> f32 {
@@ -605,6 +617,7 @@ mod tests {
         let covered = Covered {
             left: 350.0,
             right: 250.0,
+            bottom: 0.0,
         };
         for factor in [1.0, 1.3, 5.0] {
             zoom(&mut view, factor, WINDOW / 2.0, &FROM_ABOVE);
@@ -619,6 +632,32 @@ mod tests {
             view.resize(WINDOW, Covered::default());
             assert!(seen_at(&view, Vec2::ZERO).x < covered.left / 1.5);
         }
+    }
+
+    #[test]
+    fn nothing_is_hidden_at_the_bottom() {
+        let covered = Covered {
+            bottom: 60.0,
+            ..default()
+        };
+        let bottom = WINDOW.y - covered.bottom;
+        let mut view = Viewpoint::new(MAP, WINDOW);
+        view.resize(WINDOW, covered);
+        let is_in_the_middle = |view: &Viewpoint| {
+            let [north, south] = [Vec2::ZERO, MAP].map(|corner| seen_at(view, corner));
+            assert!(north.y > 5.0 && (north.y - (bottom - south.y)).abs() < 0.05);
+            assert!((north.x - (WINDOW.x - south.x)).abs() < 0.05);
+        };
+        is_in_the_middle(&view);
+
+        zoom(&mut view, 5.0, WINDOW / 2.0, &FROM_ABOVE);
+        view.look_at(MAP);
+        let edge = bottom - seen_at(&view, MAP).y;
+        assert!((5.0..20.0).contains(&edge), "{edge}");
+        // Zoomed out, the map comes back to the same place, even from a view that is tilted.
+        zoom(&mut view, 3.0, WINDOW / 2.0, &TILTED);
+        zoom(&mut view, 1e-6, WINDOW / 2.0, &TILTED);
+        is_in_the_middle(&view);
     }
 
     #[test]
