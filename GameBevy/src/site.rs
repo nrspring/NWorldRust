@@ -1,5 +1,6 @@
-//! Choosing the place of the first city on the map. A flag at the cursor shows where it would be,
-//! and a click puts the city there. It is only a draft until it has a name.
+//! Choosing the place of a city on the map. A flag at the cursor shows where it would be, and a
+//! click puts the city there. It is only a draft until it has a name. For the first one, a card
+//! says what to do.
 
 use bevy::prelude::*;
 use world_view_bevy::{
@@ -69,7 +70,7 @@ pub fn middle_near(map: &WorldMap, day: &Day, place: Vec2) -> Result<Vec2, Strin
         Obstacle::Water => "Cities can only be built on dry land.",
         Obstacle::Mountains => "That is too high in the mountains to build a city.",
     })?;
-    day.check_region(ground::region_at(map, place))?;
+    day.check_site(ground::region_at(map, place))?;
     let middle = City::middle_near(map, place).ok_or(TOO_TIGHT)?;
     Ok(ground::rounded(middle))
 }
@@ -91,10 +92,12 @@ fn spawn_prompt(founding: Res<Founding>, game: Res<Game>, mut commands: Commands
     if founding.step != Some(Step::Site) {
         return;
     }
-    spawn_low_card(&mut commands, ForStep, (), |card| {
-        spawn_low_title(card, Some(3), "Found your first city");
-        spawn_hint(card, what_to_do(game.day()));
-    });
+    if game.day().missing().is_some() {
+        spawn_low_card(&mut commands, ForStep, (), |card| {
+            spawn_low_title(card, Some(3), "Found your first city");
+            spawn_hint(card, what_to_do(game.day()));
+        });
+    }
 
     let country = game.day().country();
     let color = country.map_or(CountryColor::numbered(0), |it| it.color);
@@ -225,9 +228,9 @@ mod tests {
         // Next to the mountains, it moves aside.
         assert!(at(&day, 99.5).unwrap().x < 98.0);
 
-        // Others can't build in the same region.
+        // There is only one in each region, and others can't build there at all.
         day.cities[0].region = ground::region_at(&map, Vec2::new(50.0, 70.0));
-        assert!(at(&day, 50.0).is_ok());
+        assert!(at(&day, 50.0).unwrap_err().contains("Port Aldor"));
         day.found_country("Borduria", CountryColor::ALL[1]).unwrap();
         assert!(at(&day, 50.0).unwrap_err().contains("Aldoria"));
     }

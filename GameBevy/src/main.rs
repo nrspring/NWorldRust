@@ -7,6 +7,7 @@
 
 mod aim;
 mod blur;
+mod build_dialog;
 mod calendar;
 mod cards;
 mod colors;
@@ -28,9 +29,11 @@ mod menus;
 mod names;
 mod opening;
 mod overlays;
+mod palette;
 mod people;
 mod placing;
 mod radial;
+mod roads;
 mod settings;
 mod signs;
 mod site;
@@ -48,6 +51,7 @@ use founding::FoundingPlugin;
 use header::HeaderPlugin;
 use menus::MenusPlugin;
 use opening::OpeningPlugin;
+use palette::PalettePlugin;
 use people::PeoplePlugin;
 use radial::RadialPlugin;
 use towns::TownsPlugin;
@@ -70,7 +74,13 @@ fn main() {
             WorldViewPlugin,
             (MenusPlugin, HeaderPlugin, FooterPlugin),
             (FlagPlugin, TownsPlugin, CountryAreasPlugin, PeoplePlugin),
-            (FoundingPlugin, DialogsPlugin, RadialPlugin, BlurPlugin),
+            (
+                FoundingPlugin,
+                DialogsPlugin,
+                PalettePlugin,
+                RadialPlugin,
+                BlurPlugin,
+            ),
             OpeningPlugin {
                 settings: settings::file(),
             },

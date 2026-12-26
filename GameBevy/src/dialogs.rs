@@ -5,6 +5,7 @@ use bevy::{
     input_focus::InputFocus,
     prelude::*,
     text::LineBreak,
+    ui::InteractionDisabled,
     ui_widgets::{Activate, ScrollArea},
 };
 use world_view_bevy::widgets::{LINE, Lit, Look, MUTED, Modal, PAPER, bold, button, text};
@@ -14,6 +15,8 @@ use crate::{
     colors::CountryColor,
     day::Country,
     flag::small_flag,
+    founding::Founding,
+    game::Game,
     ids::CountryId,
 };
 
@@ -23,9 +26,12 @@ impl Plugin for DialogsPlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(close).add_systems(
             Update,
-            use_key
-                .in_set(DialogKeys)
-                .run_if(any_with_component::<Dialog>),
+            (
+                use_key
+                    .in_set(DialogKeys)
+                    .run_if(any_with_component::<Dialog>),
+                lock_openers.run_if(resource_exists::<Founding>),
+            ),
         );
     }
 }
@@ -39,6 +45,10 @@ pub struct DialogKeys;
 #[derive(Component)]
 #[require(Modal)]
 pub struct Dialog;
+
+/// Marks a button that opens one. It is locked while the player does something else.
+#[derive(Component, Default)]
+pub struct Opener;
 
 /// The player has seen enough.
 #[derive(Event)]
@@ -67,16 +77,36 @@ pub fn spawn_dialog(
 
 /// The end of a dialog. There is room for what is wrong, and a button that closes it.
 pub fn spawn_close(dialog: &mut ChildSpawnerCommands) {
-    spawn_end(dialog, |row| {
-        row.spawn(button(Look::Quiet))
-            .with_child(text("Close", 14.0, PAPER))
-            .observe(|_: On<Activate>, mut commands: Commands| commands.trigger(Close));
-    });
+    spawn_end(dialog, spawn_close_button);
+}
+
+/// Only that button.
+pub fn spawn_close_button(row: &mut ChildSpawnerCommands) {
+    row.spawn(button(Look::Quiet))
+        .with_child(text("Close", 14.0, PAPER))
+        .observe(|_: On<Activate>, mut commands: Commands| commands.trigger(Close));
 }
 
 fn use_key(keys: Res<ButtonInput<KeyCode>>, mut commands: Commands) {
     if keys.just_pressed(KeyCode::Escape) {
         commands.trigger(Close);
+    }
+}
+
+/// One thing at a time.
+fn lock_openers(
+    founding: Res<Founding>,
+    game: Option<Res<Game>>,
+    openers: Query<(Entity, Has<InteractionDisabled>), With<Opener>>,
+    mut commands: Commands,
+) {
+    let is_busy = founding.step.is_some() || game.is_none();
+    for (opener, is_locked) in &openers {
+        match (is_busy, is_locked) {
+            (true, false) => _ = commands.entity(opener).insert(InteractionDisabled),
+            (false, true) => _ = commands.entity(opener).remove::<InteractionDisabled>(),
+            _ => {}
+        }
     }
 }
 

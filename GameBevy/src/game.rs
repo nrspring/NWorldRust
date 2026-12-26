@@ -14,7 +14,7 @@ use world_view_bevy::map::WorldMap;
 use crate::{
     calendar::Date,
     data_folder,
-    day::{self, Day},
+    day::{self, Bridge, Day, RoadEnd},
     ground, json,
 };
 
@@ -126,8 +126,9 @@ impl Game {
 
     /// Finds out which regions the cities are in on this map. Somebody may have replaced it since
     /// the last time, and regions have other numbers on every map. Those who would be in the sea
-    /// now have to be placed again.
+    /// now have to be placed again, and nobody can say anymore where the roads were.
     pub fn survey(&mut self, map: &WorldMap) -> Result<(), String> {
+        let division = Some(ground::division(map));
         let find_places = |day: &mut Day| {
             for city in &mut day.cities {
                 city.region = ground::region_at(map, city.place());
@@ -136,6 +137,19 @@ impl Game {
                 let can_stand = |place| ground::check(map, place).is_ok();
                 person.place = person.place.filter(|it| can_stand((*it).into()));
             }
+            if day.division != division {
+                day.bridges.clear();
+                day.roads.clear();
+                day.division = division;
+            }
+            // Its river can be gone on its own.
+            let is_needed = |it: &Bridge| ground::is_fresh_water(map, Vec2::new(it.x, it.y));
+            day.bridges.retain(is_needed);
+            let has_bridge = |end: &RoadEnd| match end {
+                RoadEnd::Bridge(id) => day.bridges.iter().any(|it| it.id == *id),
+                RoadEnd::Middle | RoadEnd::Border(_) => true,
+            };
+            day.roads.retain(|road| road.ends.iter().all(has_bridge));
         };
         let mut day = self.day.clone();
         find_places(&mut day);

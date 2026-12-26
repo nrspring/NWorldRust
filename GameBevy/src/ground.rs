@@ -40,6 +40,20 @@ pub fn region_at(map: &WorldMap, place: Vec2) -> Option<u16> {
     (region.kind() == RegionKind::Land).then_some(region.raw())
 }
 
+/// Whether there is a lake or a river at a place.
+pub fn is_fresh_water(map: &WorldMap, place: Vec2) -> bool {
+    is_on_map(map, place) && map.fresh_at(index_at(map, place)) >= SHORE
+}
+
+/// A number that is different when a map is divided into other regions.
+pub fn division(map: &WorldMap) -> u32 {
+    // This is the FNV-1a hash. It has to be the same in every version of the game.
+    let regions = map.regions().ids().iter();
+    regions.fold(0x811c_9dc5, |hash: u32, region| {
+        (hash ^ u32::from(region.raw())).wrapping_mul(0x0100_0193)
+    })
+}
+
 pub fn is_on_map(map: &WorldMap, place: Vec2) -> bool {
     Rect::from_corners(Vec2::ZERO, map.size()).contains(place)
 }
@@ -56,6 +70,10 @@ fn index_at(map: &WorldMap, place: Vec2) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use world_view_bevy::region::RegionMap;
+
     use super::*;
     use crate::founding::tests::map;
 
@@ -73,5 +91,15 @@ mod tests {
         assert_eq!(at(200.0), (Err(Obstacle::Water), false));
         assert_eq!(at(201.0), (Err(Obstacle::Edge), false));
         assert_eq!(rounded(Vec2::new(1.23456, 70.0)), Vec2::new(1.23, 70.0));
+    }
+
+    #[test]
+    fn tells_divisions_of_a_map_apart() {
+        let (one, mut other) = (map(), map());
+        assert_eq!(division(&one), division(&other));
+        let mut ids = other.regions().ids().to_vec();
+        ids.swap(0, 199);
+        other.set_regions(Arc::new(RegionMap::new(ids)));
+        assert_ne!(division(&one), division(&other));
     }
 }

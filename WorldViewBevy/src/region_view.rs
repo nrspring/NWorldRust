@@ -58,6 +58,8 @@ pub struct RegionView {
     pub owners: Vec<Owner>,
     /// Whether their regions are in their colors, with a line around them.
     pub shows_owners: bool,
+    /// Whether the B key turns the lines on and off. A program can have another use for it.
+    pub has_key: bool,
 }
 
 impl Default for RegionView {
@@ -68,12 +70,13 @@ impl Default for RegionView {
             marked: None,
             owners: Vec::new(),
             shows_owners: true,
+            has_key: true,
         }
     }
 }
 
 fn use_key(keys: Keys, mut view: ResMut<RegionView>) {
-    if keys.just_pressed(KeyCode::KeyB) {
+    if view.has_key && keys.just_pressed(KeyCode::KeyB) {
         view.has_borders = !view.has_borders;
     }
 }

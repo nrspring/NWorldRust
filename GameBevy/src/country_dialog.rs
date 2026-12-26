@@ -1,29 +1,34 @@
 //! What there is to know about the countries. A click on the country in the header opens this. All
 //! countries are in a list on the left. The one that the player chooses there becomes the one that
-//! they lead, and what it is like is on the right. This is also where they found others.
+//! they lead, and what it is like is on the right. They can give it another color there. This is
+//! also where they found others.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
     prelude::*,
-    ui::InteractionDisabled,
     ui_widgets::Activate,
 };
-use world_view_bevy::widgets::{BRASS, LINE, Look, PAPER, bold, button, pill_button, text};
+use world_view_bevy::{
+    controls::Keys,
+    widgets::{BRASS, LINE, Look, PAPER, bold, button, pill_button, text},
+};
 
 use crate::{
     cards::{Notice, column},
     day::{Country, Day},
     dialogs::{
-        Close, CountryRow, Fact, grouped, light_row, scrolling, spawn_close, spawn_country_row,
-        spawn_dialog, spawn_facts, spawn_heading, spawn_tiles,
+        Close, CountryRow, Fact, Opener, grouped, light_row, scrolling, spawn_close,
+        spawn_country_row, spawn_dialog, spawn_facts, spawn_heading, spawn_tiles,
     },
+    flag::Cloth,
     founding::{Founding, Step},
     game::Game,
+    palette::{Palette, spawn_palette},
 };
 
 /// How large the dialog is, and how wide the list in it, in window pixels.
 const WIDTH: f32 = 760.0;
-const HEIGHT: f32 = 460.0;
+const HEIGHT: f32 = 530.0;
 const LIST_WIDTH: f32 = 236.0;
 
 pub struct CountryDialogPlugin;
@@ -33,8 +38,11 @@ impl Plugin for CountryDialogPlugin {
         app.add_systems(
             Update,
             (
-                lock_opener.run_if(resource_exists::<Founding>),
-                show_active
+                use_key
+                    .run_if(resource_exists::<Founding>)
+                    .run_if(resource_exists::<Game>),
+                (recolor, show_active)
+                    .chain()
                     .run_if(any_with_component::<CountryDialog>)
                     .run_if(resource_exists::<Game>),
             ),
@@ -44,7 +52,8 @@ impl Plugin for CountryDialogPlugin {
 
 /// The button in the header.
 #[derive(Component)]
-struct Opener;
+#[require(Opener)]
+struct CountryButton;
 
 #[derive(Component)]
 struct CountryDialog;
@@ -57,31 +66,21 @@ struct NewRow;
 #[derive(Component)]
 struct Details;
 
+/// The colors that it can have.
+#[derive(Component)]
+struct CountryPalette;
+
 /// Adds the button that opens the dialog to the header. `fill` spawns what is on it.
 pub fn spawn_opener(
     header: &mut ChildSpawnerCommands,
     fill: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
-    let mut opener = header.spawn((Opener, pill_button()));
+    let mut opener = header.spawn((CountryButton, pill_button()));
     opener.with_children(fill).observe(open);
     // What is next to it gets cut off first.
     opener
         .entry::<Node>()
         .and_modify(|mut node| node.flex_shrink = 0.05);
-}
-
-/// One thing at a time.
-fn lock_opener(
-    founding: Res<Founding>,
-    opener: Single<(Entity, Has<InteractionDisabled>), With<Opener>>,
-    mut commands: Commands,
-) {
-    let (opener, is_locked) = *opener;
-    match (founding.step.is_some(), is_locked) {
-        (true, false) => _ = commands.entity(opener).insert(InteractionDisabled),
-        (false, true) => _ = commands.entity(opener).remove::<InteractionDisabled>(),
-        _ => {}
-    }
 }
 
 fn open(
@@ -90,17 +89,28 @@ fn open(
     dialogs: Query<(), With<CountryDialog>>,
     mut commands: Commands,
 ) {
-    if !dialogs.is_empty() {
-        return;
+    if dialogs.is_empty() {
+        spawn_country_dialog(&mut commands, game.day());
     }
+}
+
+/// The C key does what a click on the button does. It doesn't work while a dialog is open.
+fn use_key(keys: Keys, founding: Res<Founding>, game: Res<Game>, mut commands: Commands) {
+    let day = game.day();
+    if keys.just_pressed(KeyCode::KeyC) && founding.step.is_none() && day.country().is_some() {
+        spawn_country_dialog(&mut commands, day);
+    }
+}
+
+fn spawn_country_dialog(commands: &mut Commands, day: &Day) {
     let size = Node {
         width: px(WIDTH),
         height: px(HEIGHT),
         max_height: percent(84),
         ..default()
     };
-    spawn_dialog(&mut commands, CountryDialog, size, |card| {
-        spawn_list(card, game.day());
+    spawn_dialog(commands, CountryDialog, size, |card| {
+        spawn_list(card, day);
         let right = Node {
             flex_grow: 1.0,
             flex_basis: px(0),
@@ -110,6 +120,16 @@ fn open(
         };
         card.spawn(right).with_children(|right| {
             right.spawn((Details, scrolling(18.0)));
+            if let Some(country) = day.country() {
+                let below = Node {
+                    flex_shrink: 0.0,
+                    margin: UiRect::top(px(16)),
+                    ..default()
+                };
+                right.spawn(below).with_children(|below| {
+                    spawn_palette(below, "Color", country.color, CountryPalette);
+                });
+            }
             spawn_close(right);
         });
     });
@@ -181,6 +201,28 @@ fn choose(
     notice.0.clear();
 }
 
+/// Gives the country that the player leads the color that they have chosen.
+fn recolor(
+    palette: Query<&mut Palette, (With<CountryPalette>, Changed<Palette>)>,
+    mut game: ResMut<Game>,
+    mut notice: Single<&mut Text, With<Notice>>,
+) {
+    let Some((id, color)) = game.day().country().map(|it| (it.id, it.color)) else {
+        return;
+    };
+    for mut palette in palette {
+        let chosen = palette.0;
+        if chosen == color {
+            continue;
+        }
+        notice.0.clear();
+        if let Err(why) = game.change(|day| day.recolor(id, chosen)) {
+            notice.0 = why;
+            *palette = Palette(color);
+        }
+    }
+}
+
 fn found_another(_: On<Activate>, mut founding: ResMut<Founding>, mut commands: Commands) {
     founding.step = Some(Step::Country);
     commands.trigger(Close);
@@ -192,6 +234,9 @@ fn show_active(
     new: Query<(), Added<CountryDialog>>,
     rows: Query<(Entity, &CountryRow)>,
     details: Single<Entity, With<Details>>,
+    mut palette: Query<&mut Palette, With<CountryPalette>>,
+    children: Query<&Children>,
+    mut flags: Query<&mut Cloth>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
@@ -204,8 +249,19 @@ fn show_active(
         // The keys are for the list first.
         focus.set(row, FocusCause::Navigated);
     }
+    for (row, CountryRow(id)) in &rows {
+        let country = day.country_by(*id);
+        for part in children.iter_descendants(row) {
+            if let (Ok(mut flag), Some(country)) = (flags.get_mut(part), country) {
+                flag.set_if_neq(Cloth(country.color));
+            }
+        }
+    }
     commands.entity(*details).despawn_children();
     if let Some(country) = day.country() {
+        for mut palette in &mut palette {
+            palette.set_if_neq(Palette(country.color));
+        }
         commands.entity(*details).with_children(|details| {
             spawn_heading(details, Some(country.color), &country.name);
             spawn_facts(details, facts(day, country));
@@ -225,15 +281,21 @@ fn facts(day: &Day, country: &Country) -> Vec<Fact> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use world_view_bevy::models::TeamColor;
+
     use super::*;
     use crate::{
         colors::CountryColor,
-        data_folder::tests::Folder,
+        data_folder::{self, tests::Folder},
         day::{Ground, tests::SPOT},
         dialogs::tests::{click, click_row, find, is_open, lit_rows, words_in},
         founding::tests::{app, day, press_on_map, step},
         game::tests::founded_game,
         ids::CountryId,
+        palette::tests::click_color,
+        towns::NameSign,
     };
 
     /// The game with a second country, which has people and cities, and a third one without any.
@@ -269,7 +331,7 @@ mod tests {
     }
 
     fn click_opener(app: &mut App) {
-        let opener = find::<Opener>(app);
+        let opener = find::<CountryButton>(app);
         click(app, opener);
     }
 
@@ -351,6 +413,86 @@ mod tests {
             "7",
         ];
         assert_eq!(words[3..], expected);
+    }
+
+    #[test]
+    fn the_c_key_opens_the_dialog() {
+        let folder = Folder::new("country-key");
+        let mut app = dialog_app(&folder);
+        press_on_map(&mut app, KeyCode::KeyC);
+        assert!(is_open(&mut app));
+        // There is only ever one.
+        press_on_map(&mut app, KeyCode::KeyC);
+        find::<CountryDialog>(&mut app);
+        press_on_map(&mut app, KeyCode::Escape);
+        assert!(!is_open(&mut app));
+
+        // Not while something else is being done.
+        app.world_mut().resource_mut::<Founding>().step = Some(Step::Country);
+        app.update();
+        press_on_map(&mut app, KeyCode::KeyC);
+        assert!(!is_open(&mut app));
+    }
+
+    #[test]
+    fn a_country_can_get_another_color() {
+        let folder = Folder::new("recolor");
+        let mut app = dialog_app(&folder);
+        let before: Vec<_> = day(&app)
+            .countries
+            .iter()
+            .map(|it| (it.id, it.color))
+            .collect();
+        let colors = |app: &App| {
+            let countries = day(app).countries.iter();
+            countries.map(|it| it.color).collect::<Vec<_>>()
+        };
+        click_opener(&mut app);
+        let new = CountryColor::numbered(7);
+        click_color(&mut app, new);
+        let expected = [new, before[1].1, before[2].1];
+        assert_eq!(colors(&app), expected);
+        assert_eq!(Game::open(&folder.0).unwrap().day(), day(&app));
+
+        // The flags in the list, the name of the city and the figure on the map follow.
+        app.update();
+        let world = app.world_mut();
+        let mut rows = world.query::<(&CountryRow, &Children)>();
+        for (CountryRow(id), parts) in rows.iter(world) {
+            let mut flags = parts.iter().filter_map(|it| world.get::<Cloth>(it));
+            let index = before.iter().position(|it| it.0 == *id).unwrap();
+            assert_eq!(flags.next().unwrap().0, expected[index]);
+        }
+        let mut signs = world.query::<&NameSign>();
+        let sign = signs.iter(world).find(|it| it.name == "Port Aldor");
+        assert_eq!(sign.unwrap().color, new);
+        let mut figures = world.query::<&TeamColor>();
+        assert!(figures.iter(world).any(|it| it.0 == Color::from(new)));
+
+        // Another country keeps its own color when the player chooses that country.
+        click_row(&mut app, before[1].0);
+        assert_eq!(colors(&app), expected);
+        let world = app.world_mut();
+        let palette = world.query::<&Palette>().single(world).unwrap();
+        assert_eq!(palette.0, before[1].1);
+    }
+
+    #[test]
+    fn a_color_that_cannot_be_saved_is_not_there() {
+        let folder = Folder::new("unsaved-color");
+        let mut app = dialog_app(&folder);
+        click_opener(&mut app);
+        let before = day(&app).clone();
+        let saves = data_folder::saves(&folder.0);
+        fs::remove_dir_all(&saves).unwrap();
+        fs::write(&saves, "").unwrap();
+        click_color(&mut app, CountryColor::numbered(7));
+        assert_eq!(*day(&app), before);
+        let world = app.world_mut();
+        let palette = world.query::<&Palette>().single(world).unwrap();
+        assert_eq!(palette.0, before.countries[0].color);
+        let mut notices = world.query_filtered::<&Text, With<Notice>>();
+        assert!(notices.single(world).unwrap().contains("couldn't be saved"));
     }
 
     #[test]

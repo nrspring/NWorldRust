@@ -1,18 +1,13 @@
 //! Putting somebody on the map. Their figure stands at the cursor until a click leaves it there.
-//! The player can also do that later, unless this is about who leads their country.
+//! The player can also do that later, unless this is about who leads their country. Only then, a
+//! card says what to do.
 
-use bevy::{prelude::*, ui_widgets::Activate};
-use world_view_bevy::{
-    controls::{Clicks, Keys},
-    figures::Figure,
-    map::WorldMap,
-    models::Model,
-    widgets::{Look, PAPER, button, text},
-};
+use bevy::prelude::*;
+use world_view_bevy::{controls::Clicks, figures::Figure, map::WorldMap, models::Model};
 
 use crate::{
     aim::{Aim, Aiming, Ring, spawn_hint},
-    cards::{spawn_buttons, spawn_low_card, spawn_low_title},
+    cards::{spawn_low_card, spawn_low_title},
     day::Day,
     founding::{ForStep, Founding, Step},
     game::Game,
@@ -36,7 +31,7 @@ impl Plugin for PlacingPlugin {
                 spawn_prompt
                     .run_if(resource_changed::<Founding>)
                     .in_set(Aiming::Ask),
-                (use_click, use_key).in_set(Aiming::Click),
+                use_click.in_set(Aiming::Click),
                 show_preview.in_set(Aiming::Show),
             ),
         );
@@ -66,25 +61,13 @@ fn spawn_prompt(founding: Res<Founding>, game: Res<Game>, mut commands: Commands
     let (Some(person), Some(country)) = (day.person(id), day.country()) else {
         return;
     };
-    let is_leader = day.missing().is_some();
-    let name = &person.name;
-    spawn_low_card(&mut commands, ForStep, (), |card| {
-        let title = match is_leader {
-            true => "Place your leader",
-            false => "Place them on the map",
-        };
-        spawn_low_title(card, is_leader.then_some(4), title);
-        spawn_hint(card, format!("Click on dry land where {name} should be."));
-        if !is_leader {
-            spawn_buttons(card, 12.0, |row| {
-                row.spawn(button(Look::Quiet))
-                    .with_child(text("Later", 14.0, PAPER))
-                    .observe(|_: On<Activate>, mut founding: ResMut<Founding>| {
-                        founding.step = None;
-                    });
-            });
-        }
-    });
+    if day.missing().is_some() {
+        let name = &person.name;
+        spawn_low_card(&mut commands, ForStep, (), |card| {
+            spawn_low_title(card, Some(4), "Place your leader");
+            spawn_hint(card, format!("Click on dry land where {name} should be."));
+        });
+    }
     commands.spawn((
         ForStep,
         Preview,
@@ -126,16 +109,6 @@ fn use_click(
     }
     founding.step = Step::after(game.day());
     *aim = Aim::default();
-}
-
-/// The Escape key leaves it for later.
-fn use_key(keys: Keys, game: Res<Game>, mut founding: ResMut<Founding>) {
-    if matches!(founding.step, Some(Step::Place(_)))
-        && keys.just_pressed(KeyCode::Escape)
-        && game.day().missing().is_none()
-    {
-        founding.step = None;
-    }
 }
 
 fn show_preview(

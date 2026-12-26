@@ -511,7 +511,14 @@ pub fn switch(name: impl Into<String>, key: impl Into<String>) -> impl Bundle {
         border_radius: BorderRadius::all(px(6)),
         ..default()
     };
+    let key = key.into();
     let cap = Node {
+        // There may be no key.
+        display: if key.is_empty() {
+            Display::None
+        } else {
+            Display::Flex
+        },
         padding: UiRect::axes(px(5), px(1)),
         border: UiRect::all(px(1)),
         border_radius: BorderRadius::all(px(4)),

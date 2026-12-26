@@ -4,9 +4,8 @@
 //! drag on the minimap to jump. While the left button does something else, such as painting, only
 //! the right one pans.
 //!
-//! With the keyboard: W, A, S, D or the arrow keys to fly, faster with Shift, Q and E to turn,
-//! T to tilt the view or to look straight down, N to face north. `markers.rs` and
-//! `region_view.rs` have one more each.
+//! With the keyboard: the arrow keys to fly, faster with Shift, and N to face north. `markers.rs`
+//! and `region_view.rs` have one more each.
 
 use bevy::{
     ecs::system::SystemParam,
@@ -27,13 +26,11 @@ use crate::{
 };
 
 /// What the user can do, as `explain_controls` says it.
-const CONTROLS: [(&str, &str); 9] = [
-    ("W A S D, arrows", "Fly, faster with Shift"),
-    ("Q  E", "Turn left and right"),
+const CONTROLS: [(&str, &str); 7] = [
+    ("Arrow keys", "Fly, faster with Shift"),
     ("Mouse wheel", "Zoom"),
     ("Drag", "Move the map"),
     ("Drag with wheel", "Look around"),
-    ("T", "Tilted or from above"),
     ("N", "Face north again"),
     ("M", "Show or hide markers"),
     ("B", "Show or hide region borders"),
@@ -45,9 +42,6 @@ const ZOOM_PER_NOTCH: f32 = 1.2;
 /// How fast the keys move the view, in views per second, and how much faster with Shift.
 const FLIGHT: f32 = 0.7;
 const FAST: f32 = 2.5;
-
-/// How fast the keys turn the view, in radians per second.
-const TURN: f32 = 1.5;
 
 /// How far looking around turns the view, in radians per window pixel.
 const TURN_PER_PIXEL: f32 = 0.005;
@@ -230,27 +224,19 @@ impl Keys<'_, '_> {
 
     /// 1 while the first key is down, -1 while the second one is, and 0 otherwise. The arrow
     /// keys are for sliders and fields while one of those has the focus.
-    fn axis(&self, more: [KeyCode; 2], less: [KeyCode; 2]) -> f32 {
-        let is_down = |[letter, arrow]: [KeyCode; 2]| {
-            self.keys.pressed(letter) || self.focus.get().is_none() && self.keys.pressed(arrow)
-        };
-        if !self.work() {
+    fn axis(&self, more: KeyCode, less: KeyCode) -> f32 {
+        if !self.work() || self.focus.get().is_some() {
             return 0.0;
         }
-        f32::from(i8::from(is_down(more)) - i8::from(is_down(less)))
+        let is_down = |key| i8::from(self.keys.pressed(key));
+        f32::from(is_down(more) - is_down(less))
     }
 
     /// Where the user wants to fly, to the right and forward, in views per second.
     fn flight(&self) -> Vec2 {
         let direction = Vec2::new(
-            self.axis(
-                [KeyCode::KeyD, KeyCode::ArrowRight],
-                [KeyCode::KeyA, KeyCode::ArrowLeft],
-            ),
-            self.axis(
-                [KeyCode::KeyW, KeyCode::ArrowUp],
-                [KeyCode::KeyS, KeyCode::ArrowDown],
-            ),
+            self.axis(KeyCode::ArrowRight, KeyCode::ArrowLeft),
+            self.axis(KeyCode::ArrowUp, KeyCode::ArrowDown),
         );
         let shift = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
         let speed = if self.keys.any_pressed(shift) {
@@ -260,19 +246,11 @@ impl Keys<'_, '_> {
         };
         direction.normalize_or_zero() * speed
     }
-
-    /// How fast the user wants to turn clockwise, in radians per second.
-    fn turning(&self) -> f32 {
-        TURN * self.axis([KeyCode::KeyE; 2], [KeyCode::KeyQ; 2])
-    }
 }
 
-/// Switches between a view that tilts and one from straight above. Both start with north at
-/// the top.
-fn choose_outlook(keys: Keys, mut outlook: ResMut<Outlook>, mut viewpoint: ResMut<Viewpoint>) {
-    if keys.just_pressed(KeyCode::KeyT) {
-        outlook.tilts = !outlook.tilts;
-    }
+/// Turns north again, and tilts as usual, when the user asks for that or changes whether the view
+/// tilts at all.
+fn choose_outlook(keys: Keys, outlook: Res<Outlook>, mut viewpoint: ResMut<Viewpoint>) {
     if outlook.is_changed() && !outlook.is_added() || keys.just_pressed(KeyCode::KeyN) {
         viewpoint.settle();
     }
@@ -308,11 +286,6 @@ pub(crate) fn control_viewpoint(
     }
     viewpoint.resize(size, pointer.covered(&left_button));
     let seconds = time.delta_secs().min(LONGEST_FRAME);
-    let turning = keys.turning();
-    if turning != 0.0 {
-        viewpoint.turn(turning * seconds, 0.0);
-    }
-
     let cursor = pointer.position();
     let cursor_on_map = cursor.filter(|_| pointer.is_on_map());
     let hold = |viewpoint: &Viewpoint, cursor: Vec2| {
@@ -657,24 +630,28 @@ mod tests {
         let (still, straight) = moves(&[], None);
         assert!(still.length() < 0.01);
 
-        let (north, _) = moves(&[KeyCode::KeyW], None);
+        let (north, _) = moves(&[KeyCode::ArrowUp], None);
         assert!(north.y < -10.0 && north.x.abs() < 0.01);
-        let (fast, _) = moves(&[KeyCode::KeyW, KeyCode::ShiftLeft], None);
+        let (fast, _) = moves(&[KeyCode::ArrowUp, KeyCode::ShiftLeft], None);
         assert!(fast.y < 2.0 * north.y);
         let (east, _) = moves(&[KeyCode::ArrowRight], None);
         assert!(east.x > 10.0 && east.y.abs() < 0.01);
-        let (_, turned) = moves(&[KeyCode::KeyE], None);
-        assert!(turned.distance(straight) > 0.05);
+        // Letters don't move anything.
+        for letter in [KeyCode::KeyW, KeyCode::KeyD, KeyCode::KeyE] {
+            let (moved, direction) = moves(&[letter], None);
+            assert!(moved.length() < 0.01 && direction.distance(straight) < 0.01);
+        }
 
-        // Ctrl+S saves, and arrow keys move the slider that was used last.
-        assert_eq!(moves(&[KeyCode::KeyS, KeyCode::ControlLeft], None).0, still);
+        // Ctrl and arrow keys belong to shortcuts, and arrow keys move the slider that was used
+        // last.
+        let shortcut = [KeyCode::ArrowRight, KeyCode::ControlLeft];
+        assert_eq!(moves(&shortcut, None).0, still);
         let slider = Some(Entity::PLACEHOLDER);
         assert_eq!(moves(&[KeyCode::ArrowRight], slider).0, still);
-        assert!(moves(&[KeyCode::KeyD], slider).0.x > 10.0);
     }
 
     #[test]
-    fn t_and_n_change_the_outlook() {
+    fn the_view_tilts_as_chosen_and_n_faces_north() {
         let mut app = app();
         let press = |app: &mut App, key: KeyCode| {
             let mut input = ButtonInput::<KeyCode>::default();
@@ -688,8 +665,11 @@ mod tests {
             let viewpoint = app.world().resource::<Viewpoint>();
             (viewpoint.tilt(), viewpoint.sight(Vec2::ZERO).direction)
         };
+        // Pressing a key that does nothing just lets time pass.
+        app.world_mut().resource_mut::<Outlook>().tilts = true;
         let (tilt, _) = press(&mut app, KeyCode::KeyT);
         assert!(tilt > 0.1);
+        app.world_mut().resource_mut::<Outlook>().tilts = false;
         let (tilt, straight) = press(&mut app, KeyCode::KeyT);
         assert!(tilt < 1e-3);
 

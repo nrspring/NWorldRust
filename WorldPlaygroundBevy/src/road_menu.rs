@@ -3,14 +3,12 @@
 use bevy::{prelude::*, ui_widgets::Activate};
 use world_view_bevy::{
     map::WorldMap,
+    road_building::{Aim, Laid, RoadTools, remove_all},
     roads::{Joint, Road, RoadKind, RoadPlans},
     widgets::{Lit, Look, MUTED, PAPER, WARNING, below, button, options, text},
 };
 
-use crate::{
-    road_building::{Aim, Laid, RoadTools, remove_all},
-    road_net::connect_all,
-};
+use crate::road_net::connect_all;
 
 pub struct RoadMenuPlugin;
 

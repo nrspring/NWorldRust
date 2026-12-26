@@ -1,5 +1,5 @@
-//! The bar along the bottom of the window. From the left, it has the frame rate and the menu for
-//! overlays.
+//! The bar along the bottom of the window. From the left, it has the frame rate, the menu for
+//! overlays, and the button for building.
 
 use bevy::prelude::*;
 use world_view_bevy::{
@@ -7,7 +7,10 @@ use world_view_bevy::{
     widgets::footer,
 };
 
-use crate::overlays::{OverlaysPlugin, spawn_overlay_menu};
+use crate::{
+    build_dialog::{BuildDialogPlugin, spawn_build_button},
+    overlays::{OverlaysPlugin, spawn_overlay_menu},
+};
 
 /// How high it is, in window pixels.
 pub const HEIGHT: f32 = 36.0;
@@ -16,7 +19,7 @@ pub struct FooterPlugin;
 
 impl Plugin for FooterPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((FpsBadgePlugin, OverlaysPlugin))
+        app.add_plugins((FpsBadgePlugin, OverlaysPlugin, BuildDialogPlugin))
             .add_systems(Startup, spawn_footer);
     }
 }
@@ -25,5 +28,6 @@ fn spawn_footer(mut commands: Commands) {
     commands.spawn(footer(HEIGHT)).with_children(|footer| {
         spawn_badge(footer);
         spawn_overlay_menu(footer);
+        spawn_build_button(footer);
     });
 }

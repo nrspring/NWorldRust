@@ -49,13 +49,11 @@ impl Overlay {
         }
     }
 
-    /// The key that turns it on and off without the menu.
+    /// The key that turns it on and off without the menu, if there is one.
     fn key(self) -> &'static str {
         match self {
-            Self::RegionBoundaries => "B",
-            Self::RegionOwnership => "O",
-            Self::TopographicMap => "C",
-            Self::FlatCities => "F",
+            Self::TopographicMap => "T",
+            Self::RegionBoundaries | Self::RegionOwnership | Self::FlatCities => "",
         }
     }
 }
@@ -119,17 +117,11 @@ pub fn spawn_overlay_menu(footer: &mut ChildSpawnerCommands) {
     );
 }
 
-/// The key for region boundaries works in every program, so `world_view_bevy` takes care of it.
 fn use_key(keys: Keys, mut overlays: Overlays) {
-    for (key, overlay) in [
-        (KeyCode::KeyO, Overlay::RegionOwnership),
-        (KeyCode::KeyC, Overlay::TopographicMap),
-        (KeyCode::KeyF, Overlay::FlatCities),
-    ] {
-        if keys.just_pressed(key) {
-            let is_shown = overlays.has(overlay);
-            overlays.set(overlay, !is_shown);
-        }
+    if keys.just_pressed(KeyCode::KeyT) {
+        let overlay = Overlay::TopographicMap;
+        let is_shown = overlays.has(overlay);
+        overlays.set(overlay, !is_shown);
     }
 }
 
@@ -235,9 +227,12 @@ mod tests {
         app.world_mut().resource_mut::<RegionView>().has_borders = true;
         assert_eq!(shown(&mut app), [true, false, false, false]);
         for (key, expected) in [
+            (KeyCode::KeyT, [true, false, true, false]),
+            // These don't do anything.
             (KeyCode::KeyC, [true, false, true, false]),
-            (KeyCode::KeyO, [true, true, true, false]),
-            (KeyCode::KeyF, [true, true, true, true]),
+            (KeyCode::KeyO, [true, false, true, false]),
+            (KeyCode::KeyF, [true, false, true, false]),
+            (KeyCode::KeyT, [true, false, false, false]),
         ] {
             let world = app.world_mut();
             let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();

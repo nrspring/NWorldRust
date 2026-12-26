@@ -60,7 +60,8 @@ impl Joint {
         }
     }
 
-    fn bridge(bridge: &Crossing, one: RegionId, other: RegionId) -> Self {
+    /// The one of a bridge with its ends in these regions.
+    pub fn bridge(bridge: &Crossing, one: RegionId, other: RegionId) -> Self {
         match one.raw() < other.raw() {
             true => Self::Bridge(bridge.key(), one, other),
             false => Self::Bridge(bridge.key(), other, one),
@@ -106,7 +107,8 @@ pub struct Segment {
 }
 
 impl Segment {
-    fn new(region: RegionId, mut ends: [Joint; 2]) -> Self {
+    /// The one that connects two joints of a region.
+    pub fn new(region: RegionId, mut ends: [Joint; 2]) -> Self {
         ends.sort_by_key(|joint| joint.order(region));
         Self { region, ends }
     }

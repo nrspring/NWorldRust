@@ -10,10 +10,9 @@ use bevy::prelude::*;
 use world_view_bevy::{
     cities::City,
     region::RegionId,
+    road_building::{Laid, RoadTools, lay},
     roads::{Joint, Road, RoadKind, RoadPlans, Segment},
 };
-
-use crate::road_building::{Laid, RoadTools, lay};
 
 /// Between two cities that both have this many people, the road is paved.
 const LARGE: u32 = 3000;

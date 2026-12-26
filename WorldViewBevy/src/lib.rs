@@ -7,13 +7,17 @@
 //! moving around: `camera.rs` and `controls.rs`. The fourth is for what a program puts on the
 //! map: `models.rs`, `model_files.rs`, `figures.rs`, `sunlight.rs`, `room.rs`, `cities.rs` with the
 //! modules whose names start with `city`, and `roads.rs` with those that start with `road`,
-//! `crossing.rs` and `bridges.rs`. `drape.rs` lays streets and roads on the ground. `widgets.rs` has the look
-//! that buttons and everything else over the map share.
+//! `crossing.rs` and `bridges.rs`. `drape.rs` lays streets and roads on the ground. `widgets.rs`
+//! has the look that buttons and everything else over the map share.
+//!
+//! `road_building.rs` and `bridge_building.rs` let the user build those with clicks. A program that
+//! needs them adds their plugins.
 //!
 //! A program adds the `WorldViewPlugin` after Bevy's own plugins, and then calls `map::open` with
 //! a map. To show models, cities or bridges on it, it also adds the `ModelFilesPlugin` before
 //! them.
 
+pub mod bridge_building;
 mod bridges;
 pub mod camera;
 pub mod cities;
@@ -47,6 +51,7 @@ pub mod packed;
 pub mod picture;
 pub mod region;
 pub mod region_view;
+pub mod road_building;
 mod road_course;
 mod road_ground;
 mod road_land;

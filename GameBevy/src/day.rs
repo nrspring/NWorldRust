@@ -3,11 +3,12 @@
 
 use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
+use world_view_bevy::roads::RoadKind;
 
 use crate::{
     calendar::Date,
     colors::CountryColor,
-    ids::{CityId, CountryId, PersonId, TitleTypeId},
+    ids::{BridgeId, CityId, CountryId, PersonId, TitleTypeId},
     names::{self, LONG, SHORT},
 };
 
@@ -38,6 +39,15 @@ pub struct Day {
     pub people: Vec<Person>,
     #[serde(default)]
     pub cities: Vec<City>,
+    #[serde(default)]
+    pub bridges: Vec<Bridge>,
+    /// All pieces of roads and paths.
+    #[serde(default)]
+    pub roads: Vec<Road>,
+    /// Tells how the map is divided into regions. Roads lead from one to the other, so they only
+    /// mean something as long as this is the same.
+    #[serde(default)]
+    pub division: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,6 +158,41 @@ impl City {
     }
 }
 
+/// A bridge over a river or a lake.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bridge {
+    pub id: BridgeId,
+    /// Where its middle is, as a map position.
+    pub x: f32,
+    pub y: f32,
+    /// The direction from one end to the other.
+    pub ahead: [f32; 2],
+    /// How wide the water is, and half of how long the arches are together, in map pixels.
+    pub width: f32,
+    pub reach: f32,
+    /// The regions at both ends. Those can be the same.
+    pub regions: [u16; 2],
+}
+
+/// A piece of a road or path. It goes through a single region, from one end to the other.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Road {
+    pub kind: RoadKind,
+    pub region: u16,
+    pub ends: [RoadEnd; 2],
+}
+
+/// Where such a piece begins or ends. The next one can go on from there.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoadEnd {
+    /// The middle of the region, or the city there.
+    Middle,
+    /// The middle of its border with this region.
+    Border(u16),
+    Bridge(BridgeId),
+}
+
 /// Where a new city is going to be.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ground {
@@ -178,6 +223,9 @@ impl Day {
             title_types: Vec::new(),
             people: Vec::new(),
             cities: Vec::new(),
+            bridges: Vec::new(),
+            roads: Vec::new(),
+            division: None,
         }
     }
 
@@ -258,6 +306,17 @@ impl Day {
         }
     }
 
+    /// Says why the player can't found a city in a region, if that is so. There is never more than
+    /// one in each.
+    pub fn check_site(&self, region: Option<u16>) -> Result<(), String> {
+        self.check_region(region)?;
+        let is_there = |it: &&City| region.is_some() && it.region == region;
+        match self.cities.iter().find(is_there) {
+            Some(city) => Err(format!("{} is in this region already.", city.name)),
+            None => Ok(()),
+        }
+    }
+
     /// Founds a country for the player to lead.
     pub fn found_country(&mut self, name: &str, color: CountryColor) -> Result<(), String> {
         let name = names::tidy(name, SHORT, "a name for your country")?;
@@ -281,6 +340,13 @@ impl Day {
     pub fn choose_country(&mut self, id: CountryId) -> Result<(), String> {
         self.country_by(id).ok_or(NO_COUNTRY)?;
         self.player = Some(id);
+        Ok(())
+    }
+
+    /// Gives a country another color, for its flag and everything that belongs to it.
+    pub fn recolor(&mut self, id: CountryId, color: CountryColor) -> Result<(), String> {
+        let country = self.countries.iter_mut().find(|it| it.id == id);
+        country.ok_or(NO_COUNTRY)?.color = color;
         Ok(())
     }
 
@@ -367,7 +433,7 @@ impl Day {
     /// Founds a city of the player's country. From then on, its region belongs to them.
     pub fn found_city(&mut self, name: &str, ground: Ground) -> Result<CityId, String> {
         let country = self.country().ok_or("It needs a country first.")?.id;
-        self.check_region(ground.region)?;
+        self.check_site(ground.region)?;
         let id = CityId::new();
         self.cities.push(City {
             id,
@@ -380,6 +446,24 @@ impl Day {
             population: SETTLERS,
         });
         Ok(id)
+    }
+
+    /// Adds a bridge that doesn't lead to another country's region.
+    pub fn build_bridge(&mut self, bridge: Bridge) -> Result<(), String> {
+        for region in bridge.regions {
+            self.check_region(Some(region))?;
+        }
+        self.bridges.push(bridge);
+        Ok(())
+    }
+
+    /// Adds a piece of a road in a region that isn't another country's. It can take the place of
+    /// one that was there before, such as a path that becomes a road.
+    pub fn build_road(&mut self, road: Road, before: Option<Road>) -> Result<(), String> {
+        self.check_region(Some(road.region))?;
+        self.roads.retain(|it| Some(*it) != before);
+        self.roads.push(road);
+        Ok(())
     }
 }
 
@@ -456,6 +540,8 @@ pub mod tests {
         day.found_city("Aldhaven", ground(9)).unwrap();
         assert_eq!(day.owner_of(5).unwrap().id, aldoria);
         assert_eq!(day.owner_of(6), None);
+        let error = day.found_city("Aldville", ground(9)).unwrap_err();
+        assert_eq!(error, "Aldhaven is in this region already.");
 
         // Nobody else can have a city there.
         day.found_country("Borduria", CountryColor::ALL[1]).unwrap();

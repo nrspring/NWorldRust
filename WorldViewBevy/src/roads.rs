@@ -18,6 +18,7 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, TaskPool, futures::check_ready},
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Step,
@@ -92,7 +93,8 @@ impl Plugin for RoadsPlugin {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RoadKind {
     /// A narrow dirt path.
     #[default]

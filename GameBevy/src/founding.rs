@@ -3,24 +3,25 @@
 //! goes on with whatever is still missing.
 //!
 //! This has the cards that ask for names. `site.rs` is for choosing the place of the city, and
-//! `placing.rs` for that of the leader. Others could be introduced and placed in the same way, but
-//! there is nothing to start that with yet. Another country that the player founds later only needs
-//! a name and a color.
+//! `placing.rs` for that of the leader. Everything that the player builds later goes the same way:
+//! `build_dialog.rs` begins with it, and `roads.rs` is for what isn't there at the beginning.
+//! Another country that the player founds later only needs a name and a color.
 
 use bevy::{
     ecs::system::SystemParam,
     input::{ButtonState, keyboard::KeyboardInput},
-    input_focus::{
-        FocusCause, FocusedInput, InputFocus, InputFocusVisible, tab_navigation::TabIndex,
-    },
-    picking::hover::Hovered,
+    input_focus::{FocusCause, FocusedInput, InputFocus},
     prelude::*,
     text::EditableText,
-    ui_widgets::{Activate, Button},
+    ui_widgets::Activate,
 };
 use world_view_bevy::{
+    Step as Phase,
     camera::Viewpoint,
-    widgets::{BRASS, INK, Look, MUTED, PAPER, bold, button, focus_ring, shadow, text},
+    controls::Keys,
+    road_building::RoadTools,
+    roads::RoadKind,
+    widgets::{BRASS, INK, Look, MUTED, PAPER, bold, button, shadow, text},
 };
 
 use crate::{
@@ -35,7 +36,9 @@ use crate::{
     game::Game,
     ids::{self, PersonId},
     names::{LONG, SHORT, initials},
+    palette::{Palette, spawn_palette},
     placing::PlacingPlugin,
+    roads::RoadsPlugin,
     site::{Draft, SitePlugin},
     towns::{NameSign, Town},
 };
@@ -44,11 +47,13 @@ pub struct FoundingPlugin;
 
 impl Plugin for FoundingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((CardsPlugin, AimPlugin, SitePlugin, PlacingPlugin))
+        app.add_plugins((CardsPlugin, AimPlugin))
+            .add_plugins((SitePlugin, PlacingPlugin, RoadsPlugin))
             .init_resource::<Founding>()
             .add_systems(
                 Update,
                 (
+                    use_key_on_map.before(Phase::Navigate),
                     begin.run_if(resource_added::<Game>),
                     show_step
                         .run_if(resource_exists::<Game>)
@@ -74,15 +79,27 @@ pub enum Step {
     Country,
     /// Introducing somebody. The first one leads the country.
     Person,
-    /// Clicking on the map where the first city should be.
+    /// Clicking on the map where a city should be.
     Site,
     /// The city is on the map, but it still needs a name.
     CityName,
     /// Clicking on the map where somebody should be.
     Place(PersonId),
+    /// Clicking on the map where roads of this kind should go. This one and the next go on until
+    /// the player has built enough.
+    Road(RoadKind),
+    Bridge,
 }
 
 impl Step {
+    /// Whether the player does this on the map. Otherwise, there is a card with buttons for it.
+    pub fn is_on_map(self) -> bool {
+        match self {
+            Self::Site | Self::Place(_) | Self::Road(_) | Self::Bridge => true,
+            Self::Country | Self::Person | Self::CityName => false,
+        }
+    }
+
     /// What the player has to do next to begin with everything.
     pub fn after(day: &Day) -> Option<Self> {
         Some(match day.missing()? {
@@ -133,9 +150,9 @@ impl Answers<'_, '_> {
 #[derive(Event)]
 struct Submit;
 
-/// The player wants another place for the city, or no new person or country after all.
+/// The player wants another place for the city, or nothing new after all.
 #[derive(Event)]
-struct GoBack;
+pub struct GoBack;
 
 fn begin(game: Res<Game>, mut founding: ResMut<Founding>) {
     founding.step = Step::after(game.day());
@@ -163,7 +180,10 @@ fn show_step(
             let is_leader = game.day().leader().is_none();
             spawn_person_card(&mut commands, country, is_leader)
         }
-        (Some(Step::CityName), _) => spawn_city_card(&mut commands),
+        (Some(Step::CityName), _) => {
+            let is_first = game.day().missing().is_some();
+            spawn_city_card(&mut commands, is_first)
+        }
         _ => return,
     };
     commands.entity(form).observe(use_keys);
@@ -190,6 +210,20 @@ fn use_keys(
     }
 }
 
+/// While the player does something on the map, the Escape key goes back.
+fn use_key_on_map(
+    keys: Keys,
+    founding: Res<Founding>,
+    roads: Res<RoadTools>,
+    mut commands: Commands,
+) {
+    // The first time, it only lets go of the place where a road begins.
+    let is_on_map = founding.step.is_some_and(Step::is_on_map);
+    if is_on_map && roads.first.is_none() && keys.just_pressed(KeyCode::Escape) {
+        commands.trigger(GoBack);
+    }
+}
+
 /// Keeps the answers in the saved game and goes on to the next step, unless something is wrong
 /// with them.
 fn submit(
@@ -197,7 +231,7 @@ fn submit(
     mut founding: ResMut<Founding>,
     mut game: ResMut<Game>,
     answers: Answers,
-    color: Option<Single<&Cloth, With<CardFlag>>>,
+    color: Option<Single<&Palette>>,
     draft: Option<Single<(Entity, &Draft)>>,
     mut notices: Query<&mut Text, With<Notice>>,
     mut focus: ResMut<InputFocus>,
@@ -238,8 +272,8 @@ fn submit(
     }
 }
 
-/// Lets the player choose another place for the city, or do something else than introducing
-/// somebody or founding a country. Only the first ones have to be there.
+/// Lets the player choose another place for the city, or do something else than what they are
+/// doing. Only what a game begins with has to be there.
 fn go_back(
     _: On<GoBack>,
     draft: Option<Single<(Entity, &Draft)>>,
@@ -253,9 +287,7 @@ fn go_back(
         commands.entity(city).despawn();
         viewpoint.fly_to(draft.before);
         founding.step = Some(Step::Site);
-    } else if matches!(founding.step, Some(Step::Country | Step::Person))
-        && game.day().missing().is_none()
-    {
+    } else if game.day().missing().is_none() {
         founding.step = None;
     }
 }
@@ -263,10 +295,6 @@ fn go_back(
 /// The flag on the card for a country. Its color is the one that the player has chosen.
 #[derive(Component)]
 struct CardFlag;
-
-/// A button that chooses a color.
-#[derive(Component)]
-struct Swatch(CountryColor);
 
 /// Something that shines in the color of the country, behind a picture.
 #[derive(Component)]
@@ -315,19 +343,7 @@ fn spawn_country_card(commands: &mut Commands, color: CountryColor, is_first: bo
                 spawn_field(row, "Name", "Aldoria", SHORT, Field::CountryName);
             });
             card.spawn(row).with_children(|row| {
-                row.spawn(column(6.0)).with_children(|around| {
-                    around.spawn(text("Color of its flag", 12.0, MUTED));
-                    // The first one is in line with everything else, and not the ring around it.
-                    let colors = Node {
-                        margin: UiRect::left(px(-6)),
-                        ..default()
-                    };
-                    around.spawn(colors).with_children(|colors| {
-                        for color in CountryColor::ALL {
-                            spawn_swatch(colors, color);
-                        }
-                    });
-                });
+                spawn_palette(row, "Color of its flag", color, ());
             });
             spawn_end(card, |row| {
                 if !is_first {
@@ -339,79 +355,18 @@ fn spawn_country_card(commands: &mut Commands, color: CountryColor, is_first: bo
     )
 }
 
-fn spawn_swatch(colors: &mut ChildSpawnerCommands, color: CountryColor) {
-    let around = Node {
-        width: px(34),
-        height: px(34),
-        padding: UiRect::all(px(4)),
-        border: UiRect::all(px(2)),
-        border_radius: BorderRadius::MAX,
-        ..default()
-    };
-    let dot = Node {
-        width: percent(100),
-        height: percent(100),
-        border: UiRect::all(px(1)),
-        border_radius: BorderRadius::MAX,
-        ..default()
-    };
-    colors
-        .spawn((
-            Swatch(color),
-            Button,
-            Hovered::default(),
-            TabIndex(0),
-            around,
-            BorderColor::all(Color::NONE),
-            focus_ring(),
-        ))
-        .with_child((
-            dot,
-            BackgroundColor(color.into()),
-            BorderColor::all(Color::WHITE.with_alpha(0.2)),
-            Pickable::IGNORE,
-        ))
-        .observe(choose_color);
-}
-
-fn choose_color(
-    activate: On<Activate>,
-    swatches: Query<&Swatch>,
-    mut flag: Single<&mut Cloth, With<CardFlag>>,
-    is_visible: Res<InputFocusVisible>,
-    mut focus: ResMut<InputFocus>,
-) {
-    if let Ok(Swatch(color)) = swatches.get(activate.event_target()) {
-        flag.0 = *color;
-    }
-    // After a click, the keyboard is for the name again.
-    if !is_visible.0 {
-        focus.clear();
-    }
-}
-
+/// Shows the color that the player has chosen.
 fn show_color(
-    flag: Option<Single<Ref<Cloth>, With<CardFlag>>>,
+    palette: Query<&Palette, Changed<Palette>>,
+    mut flag: Query<&mut Cloth, With<CardFlag>>,
     mut glows: Query<&mut BackgroundGradient, With<Glow>>,
-    mut swatches: Query<(&Swatch, &Hovered, &mut BorderColor)>,
 ) {
-    let Some(flag) = flag else {
+    let (Ok(Palette(color)), Ok(mut cloth)) = (palette.single(), flag.single_mut()) else {
         return;
     };
-    if flag.is_changed() {
-        for mut gradient in &mut glows {
-            *gradient = glow(flag.0);
-        }
-    }
-    for (swatch, is_hovered, mut border) in &mut swatches {
-        let color = if flag.0 == swatch.0 {
-            PAPER
-        } else if is_hovered.get() {
-            MUTED.with_alpha(0.5)
-        } else {
-            Color::NONE
-        };
-        border.set_if_neq(BorderColor::all(color));
+    cloth.set_if_neq(Cloth(*color));
+    for mut gradient in &mut glows {
+        *gradient = glow(*color);
     }
 }
 
@@ -546,13 +501,13 @@ fn show_initials(
     words.set_if_neq(Text(letters));
 }
 
-fn spawn_city_card(commands: &mut Commands) -> Entity {
+fn spawn_city_card(commands: &mut Commands, is_first: bool) -> Entity {
     let row = Node {
         margin: UiRect::top(px(12)),
         ..default()
     };
     spawn_low_card(commands, ForStep, Form, |card| {
-        spawn_low_title(card, Some(3), "Name your city");
+        spawn_low_title(card, is_first.then_some(3), "Name your city");
         card.spawn(row).with_children(|row| {
             spawn_field(row, "Name", "Port Aldor", SHORT, Field::CityName);
         });
@@ -570,6 +525,7 @@ fn spawn_submit(row: &mut ChildSpawnerCommands, caption: &str) {
         .observe(|_: On<Activate>, mut commands: Commands| commands.trigger(Submit));
 }
 
+/// The one that goes back, or leaves everything as it is.
 fn spawn_go_back(row: &mut ChildSpawnerCommands, caption: &str) {
     row.spawn(button(Look::Quiet))
         .with_child(text(caption, 14.0, PAPER))
@@ -594,7 +550,10 @@ fn name_draft(answers: Answers, mut signs: Query<&mut NameSign, With<Draft>>) {
 pub mod tests {
     use std::sync::Arc;
 
-    use bevy::{time::Real, ui::RelativeCursorPosition, window::PrimaryWindow};
+    use bevy::{
+        input_focus::InputFocusVisible, time::Real, ui::RelativeCursorPosition,
+        window::PrimaryWindow,
+    };
     use world_view_bevy::{
         controls::LeftButton,
         map::{self, Landform, MapPlugin, Relief, WorldMap},
@@ -602,13 +561,20 @@ pub mod tests {
         minimap::Minimap,
         region::{RegionId, RegionKind, RegionMap},
         region_view::RegionView,
+        roads::RoadPlans,
         widgets::CoversMap,
     };
 
     use super::*;
     use crate::{
-        country_areas::CountryAreasPlugin, data_folder::tests::Folder, day::tests::founded,
-        dialogs::DialogsPlugin, people::PeoplePlugin, radial::RadialPlugin, towns::TownsPlugin,
+        country_areas::CountryAreasPlugin,
+        data_folder::tests::Folder,
+        day::tests::founded,
+        dialogs::DialogsPlugin,
+        palette::{PalettePlugin, tests::click_color},
+        people::PeoplePlugin,
+        radial::RadialPlugin,
+        towns::TownsPlugin,
     };
 
     pub const SIZE: UVec2 = UVec2::new(200, 150);
@@ -637,6 +603,11 @@ pub mod tests {
 
     /// The game right after it was opened.
     pub fn app(folder: &Folder) -> App {
+        app_on(folder, map)
+    }
+
+    /// The same on another map.
+    pub fn app_on(folder: &Folder, map: impl Fn() -> WorldMap) -> App {
         let mut app = App::new();
         app.init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
@@ -647,9 +618,10 @@ pub mod tests {
             .init_resource::<RegionView>()
             .init_resource::<Time<Real>>()
             .insert_resource(Viewpoint::new(SIZE.as_vec2(), SIZE.as_vec2()))
+            .insert_resource(RoadPlans::on(&map()))
             .add_plugins((MapPlugin, TownsPlugin, CountryAreasPlugin))
             .add_plugins((PeoplePlugin, FoundingPlugin))
-            .add_plugins((DialogsPlugin, RadialPlugin));
+            .add_plugins((DialogsPlugin, PalettePlugin, RadialPlugin));
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut()
             .spawn((Minimap, RelativeCursorPosition::default(), Node::default()));
@@ -729,6 +701,12 @@ pub mod tests {
     }
 
     fn press(app: &mut App, key_code: KeyCode) {
+        type_key(app, key_code);
+        settle(app);
+    }
+
+    /// Does what the field with the focus does with a key.
+    fn type_key(app: &mut App, key_code: KeyCode) {
         let world = app.world_mut();
         let window = world.query_filtered::<Entity, With<Window>>();
         let window = { window }.single(world).unwrap();
@@ -742,7 +720,6 @@ pub mod tests {
         };
         let focus = world.resource::<InputFocus>().get().unwrap();
         world.trigger(FocusedInput::new(focus, input, window));
-        settle(app);
     }
 
     fn notice(app: &mut App) -> String {
@@ -778,13 +755,8 @@ pub mod tests {
         assert_eq!(step(&app), Some(Step::Country));
         fill_in(&mut app, Field::CountryName, " Aldoria");
         // They also like another color better.
-        let world = app.world_mut();
         let red = CountryColor::numbered(0);
-        let mut swatches = world.query::<(Entity, &Swatch)>();
-        let swatch = swatches.iter(world).find(|(_, it)| it.0 == red).unwrap();
-        let entity = swatch.0;
-        world.trigger(Activate { entity });
-        app.update();
+        click_color(&mut app, red);
         press(&mut app, KeyCode::Enter);
         let country = day(&app).country().unwrap();
         assert_eq!((country.name.as_str(), country.color), ("Aldoria", red));
@@ -844,6 +816,35 @@ pub mod tests {
         }
         assert!(day(&app).cities.is_empty());
         assert_eq!(app.world().resource::<InputFocus>().get(), None);
+    }
+
+    #[test]
+    fn there_can_be_more_cities_later() {
+        let folder = Folder::new("more-cities");
+        drop(crate::game::tests::founded_game(&folder));
+        let mut app = app(&folder);
+        let begin = |app: &mut App| {
+            app.world_mut().resource_mut::<Founding>().step = Some(Step::Site);
+            settle(app);
+        };
+        begin(&mut app);
+        press_on_map(&mut app, KeyCode::Escape);
+        assert_eq!(step(&app), None);
+
+        begin(&mut app);
+        click_at(&mut app, Vec2::new(30.5, 40.5));
+        assert_eq!(step(&app), Some(Step::CityName));
+        // The key that goes back from the card doesn't go back from the map as well.
+        type_key(&mut app, KeyCode::Escape);
+        press_on_map(&mut app, KeyCode::Escape);
+        assert_eq!((step(&app), drafts(&mut app)), (Some(Step::Site), 0));
+
+        click_at(&mut app, Vec2::new(30.5, 40.5));
+        fill_in(&mut app, Field::CityName, "Aldhaven");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(step(&app), None);
+        let names = day(&app).cities.iter().map(|it| it.name.as_str());
+        assert_eq!(names.collect::<Vec<_>>(), ["Port Aldor", "Aldhaven"]);
     }
 
     #[test]

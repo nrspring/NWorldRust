@@ -1,15 +1,19 @@
 //! Building bridges with clicks. A click on a river or lake builds the best bridge there. Roads
-//! use it from then on. As with roads, bridges are gone when another map is opened.
+//! use it from then on. As with roads, bridges are gone when another map is opened, and a program
+//! that needs this adds the plugin.
 
-use bevy::prelude::*;
-use world_view_bevy::{
+use std::collections::HashSet;
+
+use crate::{
     Step,
     camera::Viewpoint,
     controls::{Clicks, Pointer},
     map::{MapOpened, WorldMap},
+    region::RegionId,
     roads::{Bridge, Crossing, Joint, NoBridge, RoadLook, RoadPlans},
     sight::{height_at, meet},
 };
+use bevy::prelude::*;
 
 /// How far beside the water the cursor can be and still mean it, in window pixels, and at least
 /// and at most in map pixels.
@@ -55,6 +59,8 @@ pub struct BridgeTools {
     pub aim: Aim,
     /// The joint of the bridge that a click would remove. The roads that lead to it would go too.
     pub doomed: Option<Joint>,
+    /// Regions that no new bridge can lead to.
+    pub closed: HashSet<RegionId>,
 }
 
 /// What a click would be about.
@@ -66,6 +72,8 @@ pub enum Aim {
     Place(Crossing),
     /// A place where there can't be one.
     Blocked(NoBridge),
+    /// A place where one would lead to a closed region.
+    Closed(RegionId),
     /// A bridge that is there already.
     Bridge(Entity),
 }
@@ -116,7 +124,12 @@ fn aim(
     };
     let reach = (NEAR_WATER / viewpoint.scale()).clamp(LEAST, MOST);
     tools.aim = match plans.bridge_at(place, reach) {
-        Ok(crossing) => Aim::Place(crossing),
+        Ok(crossing) => {
+            let regions = crossing.ends().map(|end| plans.region_at(end));
+            let mut closed = regions.into_iter().flatten();
+            let closed = closed.find(|it| tools.closed.contains(it));
+            closed.map_or(Aim::Place(crossing), Aim::Closed)
+        }
         Err(problem) => Aim::Blocked(problem),
     };
 }
@@ -180,7 +193,7 @@ fn use_clicks(tools: Res<BridgeTools>, mut clicks: Clicks, mut commands: Command
             commands.spawn((Raised, Bridge::new(crossing)));
         }
         Aim::Bridge(bridge) => commands.entity(bridge).despawn(),
-        Aim::Nothing | Aim::Blocked(_) => {}
+        Aim::Nothing | Aim::Blocked(_) | Aim::Closed(_) => {}
     }
 }
 
@@ -224,14 +237,14 @@ fn show_plan(
 mod tests {
     use std::sync::Arc;
 
-    use bevy::{input_focus::InputFocus, ui::RelativeCursorPosition, window::PrimaryWindow};
-    use world_view_bevy::{
+    use crate::{
         controls::LeftButton,
         map::{self, FRESH_PER_PIXEL, MapPlugin, Relief, SHORE},
         minimap::Minimap,
-        region::{RegionId, RegionKind, RegionMap},
+        region::{RegionKind, RegionMap},
         widgets::CoversMap,
     };
+    use bevy::{input_focus::InputFocus, ui::RelativeCursorPosition, window::PrimaryWindow};
 
     use super::*;
 
@@ -344,6 +357,16 @@ mod tests {
 
         map::open(app.world_mut(), map());
         app.update();
+        assert_eq!(bridges(&mut app), (vec![], 0));
+    }
+
+    #[test]
+    fn no_bridge_leads_to_a_closed_region() {
+        let mut app = app();
+        let closed = RegionId::new(RegionKind::Land, 2);
+        tools(&mut app).closed.insert(closed);
+        assert_eq!(point_at(&mut app, 100.0, 75.0), Aim::Closed(closed));
+        click(&mut app, 100.0, 75.0);
         assert_eq!(bridges(&mut app), (vec![], 0));
     }
 

@@ -1,10 +1,14 @@
 //! Building roads and paths with clicks. They lead from joint to joint: from the middle of a
 //! region to the middle of one of its edges, or from there to another edge. The bridges that the
-//! user has built are joints too, and roads only cross water on those. Roads aren't saved, and
-//! they are gone when another map is opened.
+//! user has built are joints too, and roads only cross water on those. All of them are gone when
+//! another map is opened.
+//!
+//! Not every program needs this, so those that do add the plugin. They say what clicks are for,
+//! and save the roads if they want to keep them.
 
-use bevy::{ecs::entity::EntityHashSet, prelude::*};
-use world_view_bevy::{
+use std::collections::HashSet;
+
+use crate::{
     Step,
     camera::Viewpoint,
     controls::{Clicks, Keys, Pointer},
@@ -14,6 +18,7 @@ use world_view_bevy::{
     sight::{height_at, meet},
     widgets::{BRASS, INK, PAPER, WARNING},
 };
+use bevy::{ecs::entity::EntityHashSet, prelude::*};
 
 use crate::bridge_building::{BridgeTools, Raised, deck, nearest};
 
@@ -71,8 +76,10 @@ pub struct RoadTools {
     pub aim: Aim,
     /// What there is to say about the last thing that the user wanted.
     pub notice: Option<&'static str>,
-    /// The region that shows its joints.
-    region: Option<RegionId>,
+    /// The region that shows its joints, which is the last one that the cursor was on.
+    pub region: Option<RegionId>,
+    /// Regions that there can't be any new roads in. They have no joints to choose.
+    pub closed: HashSet<RegionId>,
 }
 
 /// What a click would be about.
@@ -148,8 +155,16 @@ fn choices(tools: &RoadTools, plans: &RoadPlans) -> Vec<Joint> {
     if !tools.active || tools.removes {
         return Vec::new();
     }
-    match (tools.first, tools.region) {
-        (Some(first), _) => plans.joints_after(first),
+    let is_open = |region: &RegionId| !tools.closed.contains(region);
+    match (tools.first, tools.region.filter(is_open)) {
+        (Some(first), _) => {
+            let mut joints = plans.joints_after(first);
+            joints.retain(|joint| {
+                let segment = Segment::between(first, *joint);
+                segment.is_some_and(|it| is_open(&it.region))
+            });
+            joints
+        }
         (None, Some(region)) => plans.joints(region),
         (None, None) => Vec::new(),
     }
@@ -410,14 +425,14 @@ fn show_markers(
 mod tests {
     use std::sync::Arc;
 
-    use bevy::{input_focus::InputFocus, ui::RelativeCursorPosition, window::PrimaryWindow};
-    use world_view_bevy::{
+    use crate::{
         controls::LeftButton,
         map::{self, FRESH_PER_PIXEL, MapPlugin, Relief, SHORE},
         minimap::Minimap,
         region::{RegionKind, RegionMap},
         widgets::CoversMap,
     };
+    use bevy::{input_focus::InputFocus, ui::RelativeCursorPosition, window::PrimaryWindow};
 
     use super::*;
 
@@ -597,6 +612,25 @@ mod tests {
         map::open(app.world_mut(), map());
         app.update();
         assert!(roads(&mut app).0.is_empty());
+    }
+
+    #[test]
+    fn there_are_no_roads_in_closed_regions() {
+        let mut app = app();
+        tools(&mut app).closed.insert(region(2));
+        for (number, count) in [(2, 0), (1, 2)] {
+            let there = place(&app, middle(number));
+            point_at(&mut app, there);
+            app.update();
+            assert_eq!(markers(&mut app), count);
+            assert_eq!(tools(&mut app).region, Some(region(number)));
+        }
+        // Up to the edge, but not further.
+        click(&mut app, middle(1));
+        click(&mut app, edge(1, 2));
+        assert_eq!(roads(&mut app).0.len(), 1);
+        click(&mut app, middle(2));
+        assert_eq!(roads(&mut app).0.len(), 1);
     }
 
     #[test]

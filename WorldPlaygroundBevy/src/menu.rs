@@ -3,8 +3,10 @@
 
 use bevy::{input_focus::tab_navigation::TabGroup, prelude::*, ui_widgets::Activate};
 use world_view_bevy::{
+    bridge_building::BridgeTools,
     controls::explain_controls,
     map::WorldMap,
+    road_building::RoadTools,
     roads::RoadPlans,
     widgets::{
         CoversMap, GAP, Lit, Look, MUTED, PAPER, WARNING, bold, button, chevron, panel, shadow,
@@ -13,13 +15,11 @@ use world_view_bevy::{
 };
 
 use crate::{
-    bridge_building::BridgeTools,
     bridge_menu, city_menu,
     files::{ChooseMap, MapFile},
     founding::Founding,
     model_menu,
     placing::Tools,
-    road_building::RoadTools,
     road_menu,
 };
 

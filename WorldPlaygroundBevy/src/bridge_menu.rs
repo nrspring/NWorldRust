@@ -2,13 +2,12 @@
 
 use bevy::{prelude::*, ui_widgets::Activate};
 use world_view_bevy::{
+    bridge_building::{Aim, BridgeTools, Raised, remove_all},
     map::WorldMap,
     model_files::ModelFiles,
     roads::{NoBridge, RoadPlans, missing_parts},
     widgets::{Lit, Look, MUTED, PAPER, WARNING, below, button, options, text},
 };
-
-use crate::bridge_building::{Aim, BridgeTools, Raised, remove_all};
 
 pub struct BridgeMenuPlugin;
 
