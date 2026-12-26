@@ -3,8 +3,9 @@
 //! has built. Without one, there may be no way at all.
 //!
 //! The same road always takes the same way on a map, no matter which other roads there are. Only
-//! cities and bridges make a difference: a road goes around the houses and ends at one of the
-//! streets, and it uses a bridge if the way over it is the better one.
+//! cities, bridges and large buildings make a difference: a road goes around the houses and ends at
+//! one of the streets, it uses a bridge if the way over it is the better one, and it goes around
+//! everything else that stands there.
 
 use std::{
     cmp::{Ordering, Reverse},
@@ -17,7 +18,7 @@ use crate::{
     city_plan::CityPlan,
     crossing::Crossing,
     region::RegionId,
-    road_map::{Joint, RoadMap, Segment},
+    road_map::{Footprint, Joint, RoadMap, Segment},
 };
 
 /// How far apart the places on a road are, in map pixels.
@@ -26,7 +27,8 @@ const STEP: f32 = 0.5;
 /// How far a road goes straight ahead behind an edge or a bridge, in map pixels.
 const AHEAD: f32 = 0.9;
 
-/// How much more it takes to build where a city has its houses, or will have them some day.
+/// How much more it takes to build where a city has its houses, or will have them some day. It is
+/// the same for other buildings.
 const HOUSES: f32 = 12.0;
 
 /// How much it takes to use a street of a city instead, for each map pixel. Nothing is easier.
@@ -232,17 +234,21 @@ struct Finder<'a> {
     area: IRect,
     /// How much it takes to build on each of them, or 0 if that isn't possible.
     efforts: Vec<f32>,
+    /// What it has to go around.
+    footprints: Vec<Footprint>,
 }
 
 impl<'a> Finder<'a> {
     fn new(map: &'a RoadMap, region: RegionId, city: Option<&CityPlan>) -> Option<Self> {
         let area = map.district(region)?.area;
         let size = area.size().as_uvec2();
+        let footprints = map.footprints.iter().filter(|it| it.is_near(area));
         let mut finder = Self {
             map,
             region,
             area,
             efforts: vec![0.0; size.element_product() as usize],
+            footprints: footprints.copied().collect(),
         };
         for pixel in 0..finder.efforts.len() {
             let place = finder.middle_of(pixel);
@@ -262,6 +268,12 @@ impl<'a> Finder<'a> {
                     let effort = map.land.effort_at(place)?;
                     finder.efforts[pixel] = HOUSES * effort;
                 }
+            }
+        }
+        for pixel in 0..finder.efforts.len() {
+            let place = finder.middle_of(pixel);
+            if finder.footprints.iter().any(|it| it.distance(place) < 0.5) {
+                finder.efforts[pixel] *= HOUSES;
             }
         }
         Some(finder)
@@ -303,6 +315,12 @@ impl<'a> Finder<'a> {
     fn streets(&self, city: &CityPlan) -> Vec<(End, f32)> {
         let stops = city.stops();
         let stops = stops.filter(|stop| self.map.is_open(self.region, stop.place));
+        // Where there is something else, the city can't build its streets.
+        let is_free = |place: Vec2| self.footprints.iter().all(|it| it.distance(place) > 0.0);
+        let stops = stops.filter(|stop| {
+            let way = city.way_in(stop.place, 0);
+            self.footprints.is_empty() || way.into_iter().flatten().all(is_free)
+        });
         let ends = stops.map(|stop| {
             let end = End {
                 ahead: stop.out,

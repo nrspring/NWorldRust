@@ -3,12 +3,13 @@
 //! so they only get over water where there is one.
 //!
 //! What a road looks like only depends on its joints and its kind, on the map, on the city in its
-//! region if there is one, and on those bridges. So there is nothing else to save. `road_map.rs`
+//! region if there is one, on those bridges, and on every `Footprint` that it has to go around. So
+//! there is nothing else to save. `road_map.rs`
 //! says where the joints are, `road_course.rs` how a road gets from one to the other, and
 //! `road_ground.rs` and `bridges.rs` draw it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -42,7 +43,7 @@ use crate::{
 pub use crate::{
     bridges::{Bridge, missing_parts},
     crossing::Crossing,
-    road_map::{Joint, NoBridge, Segment},
+    road_map::{Footprint, Joint, NoBridge, Segment},
 };
 
 /// How much time in each frame can be used for drawing roads anew. There is always at least one
@@ -77,7 +78,7 @@ impl Plugin for RoadsPlugin {
             .add_systems(
                 Update,
                 (
-                    (prepare, find_towns, find_bridges)
+                    (prepare, find_towns, find_bridges, find_footprints)
                         .chain()
                         .after(Step::Navigate)
                         .before(make_room),
@@ -174,9 +175,22 @@ impl RoadPlans {
             return;
         };
         let affected = map.set_bridges(built);
-        if !affected.is_empty() {
+        self.forget_courses(&affected);
+    }
+
+    /// The same for everything that roads have to go around.
+    pub fn set_footprints(&mut self, footprints: Vec<Footprint>) {
+        let Some(map) = &mut self.map else {
+            return;
+        };
+        let affected = map.set_footprints(footprints);
+        self.forget_courses(&affected);
+    }
+
+    fn forget_courses(&mut self, regions: &HashSet<RegionId>) {
+        if !regions.is_empty() {
             let courses = &mut self.courses;
-            courses.retain(|(segment, _), _| !affected.contains(&segment.region));
+            courses.retain(|(segment, _), _| !regions.contains(&segment.region));
             self.version += 1;
         }
     }
@@ -272,12 +286,14 @@ impl RoadPlans {
     }
 
     /// The best place for a bridge close to a map position, no further away than `reach`, or why
-    /// there is none. It never ends in the middle of a city.
+    /// there is none. It never ends in the middle of a city, or where something else is.
     pub fn bridge_at(&self, place: Vec2, reach: f32) -> Result<Crossing, NoBridge> {
         let map = self.map.as_ref().ok_or(NoBridge::NoWater)?;
         map.bridge_at(place, reach, |end| {
             let town = map.region_at(end).and_then(|it| self.towns.get(&it));
-            town.is_none_or(|town| town.plan.ground().all(|it| it.distance(end) > HOUSES))
+            let is_free = map.footprints.iter().all(|it| it.distance(end) > HOUSES);
+            is_free
+                && town.is_none_or(|town| town.plan.ground().all(|it| it.distance(end) > HOUSES))
         })
     }
 
@@ -432,6 +448,27 @@ fn find_bridges(
     }
     let built = bridges.iter().filter(|it| it.look != RoadLook::Planned);
     plans.set_bridges(built.map(|it| it.crossing).collect());
+    *seen = plans.maps;
+}
+
+/// Finds out what else is in the way of roads.
+fn find_footprints(
+    mut plans: ResMut<RoadPlans>,
+    footprints: Query<&Footprint>,
+    changed: Query<(), Changed<Footprint>>,
+    mut removed: RemovedComponents<Footprint>,
+    mut seen: Local<u32>,
+) {
+    let is_removed = removed.read().count() > 0;
+    let is_new = *seen != plans.maps;
+    if !is_new && !is_removed && changed.is_empty() {
+        return;
+    }
+    let plans = plans.bypass_change_detection();
+    if !plans.are_ready() {
+        return;
+    }
+    plans.set_footprints(footprints.iter().copied().collect());
     *seen = plans.maps;
 }
 
@@ -647,6 +684,7 @@ mod tests {
                 world.register_system(prepare),
                 world.register_system(find_towns),
                 world.register_system(find_bridges),
+                world.register_system(find_footprints),
                 world.register_system(draw_roads),
                 world.register_system(draw_bridges),
                 world.register_system(gather_bridges),
@@ -929,6 +967,40 @@ mod tests {
         stage.wait();
         let other = stage.plans().bridge_at(Vec2::new(40.0, 62.0), 2.0);
         assert!(other.is_err() || is_free(&other.unwrap()), "{other:?}");
+    }
+
+    #[test]
+    fn roads_go_around_what_stands_there() {
+        let mut stage = Stage::new();
+        let way = stage.world.spawn(road(2, 5)).id();
+        stage.wait();
+        let course = stage.drawn(way).course.clone().unwrap();
+        let middle = course.places[course.places.len() / 2].place;
+        let nearest = |stage: &Stage| {
+            let course = stage.drawn(way).course.as_ref().unwrap();
+            let distances = course.places.iter().map(|it| it.place.distance(middle));
+            distances.fold(f32::INFINITY, f32::min)
+        };
+        let footprint = Footprint {
+            center: middle,
+            reach: 2.0,
+        };
+        let mill = stage.world.spawn(footprint).id();
+        stage.wait();
+        assert!(nearest(&stage) > 2.0, "{}", nearest(&stage));
+        // There can't be a bridge that ends there either.
+        let place = Vec2::new(40.0, 8.0);
+        let crossing = stage.plans().bridge_at(place, 2.0).unwrap();
+        let center = crossing.ends()[0];
+        let shore = stage.world.spawn(Footprint { center, reach: 1.0 }).id();
+        stage.wait();
+        assert_ne!(stage.plans().bridge_at(place, 2.0), Ok(crossing));
+
+        for gone in [mill, shore] {
+            stage.world.despawn(gone);
+        }
+        stage.wait();
+        assert_eq!(stage.drawn(way).course, Some(course));
     }
 
     #[test]

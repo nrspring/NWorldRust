@@ -3,13 +3,14 @@
 use crate::{
     day::{Country, Day},
     dialogs::{Fact, grouped},
-    ids::{CityId, CountryId, PersonId},
+    ids::{CityId, CountryId, PersonId, SawmillId},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
     City(CityId),
     Person(PersonId),
+    Sawmill(SawmillId),
 }
 
 /// What there is to say about it.
@@ -44,6 +45,14 @@ impl Subject {
                     facts: [title].into_iter().chain(title_type).collect(),
                 }
             }
+            Self::Sawmill(id) => {
+                let mill = day.sawmill(id)?;
+                About {
+                    name: "Sawmill",
+                    country: day.owner_of(mill.region),
+                    facts: vec![("Size", mill.size.name().into())],
+                }
+            }
         })
     }
 
@@ -52,6 +61,7 @@ impl Subject {
         match self {
             Self::City(id) => day.city(id).is_some(),
             Self::Person(id) => day.person(id).is_some_and(|it| it.place.is_some()),
+            Self::Sawmill(id) => day.sawmill(id).is_some(),
         }
     }
 
@@ -60,6 +70,7 @@ impl Subject {
         match self {
             Self::City(id) => day.assign_city(id, country),
             Self::Person(id) => day.assign_person(id, country),
+            Self::Sawmill(_) => Err("It belongs to whoever owns the region.".into()),
         }
     }
 }

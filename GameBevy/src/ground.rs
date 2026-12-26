@@ -1,10 +1,16 @@
 //! What there is at some place on the map, as far as the rules of the game need to know it.
 
+use std::collections::{HashMap, HashSet};
+
 use bevy::prelude::*;
 use world_view_bevy::{
     map::{Landform, SHORE, WorldMap},
     region::RegionKind,
 };
+
+/// How many map pixels with trees a region has at least that has woods. A few trees somewhere don't
+/// count.
+const WOODS: usize = 12;
 
 /// Why nobody can build or stand somewhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +44,19 @@ pub fn region_at(map: &WorldMap, place: Vec2) -> Option<u16> {
     }
     let region = map.region_at(index_at(map, place))?;
     (region.kind() == RegionKind::Land).then_some(region.raw())
+}
+
+/// All regions with woods. It makes no difference that some of them have been cleared for something
+/// else.
+pub fn wooded_regions(map: &WorldMap) -> HashSet<u16> {
+    let mut trees: HashMap<u16, usize> = HashMap::new();
+    for (index, region) in map.regions().ids().iter().enumerate() {
+        if region.kind() == RegionKind::Land && map.cover_without_deposits(index).is_wooded {
+            *trees.entry(region.raw()).or_default() += 1;
+        }
+    }
+    trees.retain(|_, count| *count >= WOODS);
+    trees.into_keys().collect()
 }
 
 /// Whether there is a lake or a river at a place.

@@ -5,7 +5,10 @@
 //! day that there ever was. All are JSON files with a version, so that other programs can read
 //! them too.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -124,9 +127,10 @@ impl Game {
         Ok(result)
     }
 
-    /// Finds out which regions the cities are in on this map. Somebody may have replaced it since
-    /// the last time, and regions have other numbers on every map. Those who would be in the sea
-    /// now have to be placed again, and nobody can say anymore where the roads were.
+    /// Finds out which regions the cities and sawmills are in on this map. Somebody may have
+    /// replaced it since the last time, and regions have other numbers on every map. Those who
+    /// would be in the sea now have to be placed again, and nobody can say anymore where the roads
+    /// were. Sawmills are gone where there can't be any now.
     pub fn survey(&mut self, map: &WorldMap) -> Result<(), String> {
         let division = Some(ground::division(map));
         let find_places = |day: &mut Day| {
@@ -137,6 +141,13 @@ impl Game {
                 let can_stand = |place| ground::check(map, place).is_ok();
                 person.place = person.place.filter(|it| can_stand((*it).into()));
             }
+            let mut taken = HashSet::new();
+            day.sawmills.retain_mut(|mill| {
+                let is_dry = ground::check(map, mill.place()).is_ok();
+                let region = ground::region_at(map, mill.place()).filter(|_| is_dry);
+                mill.region = region.unwrap_or(mill.region);
+                region.is_some_and(|region| taken.insert(region))
+            });
             if day.division != division {
                 day.bridges.clear();
                 day.roads.clear();
@@ -295,6 +306,18 @@ pub mod tests {
             game.survey(&map()).unwrap();
             assert_eq!(game.day.people[0].place.is_some(), stays);
         }
+
+        // Neither can a sawmill, and there is only one in each region.
+        game.change(|day| {
+            for (region, x) in [20.0, 180.0, 40.0].into_iter().enumerate() {
+                day.build_sawmill(Vec2::new(x, 60.0), 3.0, region as u16)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        game.survey(&map()).unwrap();
+        let mills = game.day.sawmills.iter().map(|it| (it.x, it.region));
+        assert_eq!(mills.collect::<Vec<_>>(), [(20.0, land.raw())]);
 
         // It doesn't write anything if nothing is different.
         fs::remove_file(&file).unwrap();

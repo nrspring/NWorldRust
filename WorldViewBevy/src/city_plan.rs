@@ -324,6 +324,26 @@ impl CityPlan {
         yards
     }
 
+    /// How far a place is from the ground and the streets of a city of this size, in map pixels. On
+    /// them, that is 0 or below.
+    pub fn distance(&self, place: Vec2, population: u32) -> f32 {
+        let yards = self.yards(population).into_iter();
+        let yards = yards.map(|yard| yard.ground.distance(place));
+        let streets = self.stretches(population).into_iter();
+        let streets = streets.map(
+            |Stretch {
+                 from,
+                 to,
+                 half_width,
+                 ..
+             }| {
+                let share = (place - from).dot(to - from) / from.distance_squared(to).max(1e-6);
+                place.distance(from.lerp(to, share.clamp(0.0, 1.0))) - half_width
+            },
+        );
+        yards.chain(streets).fold(f32::INFINITY, f32::min)
+    }
+
     /// The ground that belongs to the city, or will when it has grown as much as it can.
     pub fn ground(&self) -> impl Iterator<Item = Quad> {
         let lots = self.lots.iter().map(|lot| lot.ground);

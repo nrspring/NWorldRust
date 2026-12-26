@@ -4,7 +4,8 @@
 //!
 //! This has the cards that ask for names. `site.rs` is for choosing the place of the city, and
 //! `placing.rs` for that of the leader. Everything that the player builds later goes the same way:
-//! `build_dialog.rs` begins with it, and `roads.rs` is for what isn't there at the beginning.
+//! `build_dialog.rs` begins with it, and `roads.rs` and `sawmills.rs` are for what isn't there at
+//! the beginning.
 //! Another country that the player founds later only needs a name and a color.
 
 use bevy::{
@@ -39,6 +40,7 @@ use crate::{
     palette::{Palette, spawn_palette},
     placing::PlacingPlugin,
     roads::RoadsPlugin,
+    sawmills::SawmillsPlugin,
     site::{Draft, SitePlugin},
     towns::{NameSign, Town},
 };
@@ -48,7 +50,7 @@ pub struct FoundingPlugin;
 impl Plugin for FoundingPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((CardsPlugin, AimPlugin))
-            .add_plugins((SitePlugin, PlacingPlugin, RoadsPlugin))
+            .add_plugins((SitePlugin, PlacingPlugin, RoadsPlugin, SawmillsPlugin))
             .init_resource::<Founding>()
             .add_systems(
                 Update,
@@ -89,13 +91,15 @@ pub enum Step {
     /// the player has built enough.
     Road(RoadKind),
     Bridge,
+    /// Clicking on the map where a sawmill should be.
+    Sawmill,
 }
 
 impl Step {
     /// Whether the player does this on the map. Otherwise, there is a card with buttons for it.
     pub fn is_on_map(self) -> bool {
         match self {
-            Self::Site | Self::Place(_) | Self::Road(_) | Self::Bridge => true,
+            Self::Site | Self::Place(_) | Self::Road(_) | Self::Bridge | Self::Sawmill => true,
             Self::Country | Self::Person | Self::CityName => false,
         }
     }

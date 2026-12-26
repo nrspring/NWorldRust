@@ -125,6 +125,16 @@ impl City {
         distances.fold(0.0, f32::max)
     }
 
+    /// How far a place is from the ground of the city, in map pixels. On it, that is 0 or below.
+    pub fn distance(&self, place: Vec2) -> f32 {
+        self.plan.distance(place, self.population)
+    }
+
+    /// The same for when it has grown as much as it can.
+    pub fn distance_when_grown(&self, place: Vec2) -> f32 {
+        self.plan.distance(place, u32::MAX)
+    }
+
     /// How many buildings of a kind there are.
     pub fn count(&self, kind: Kind) -> usize {
         let buildings = self.plan.buildings(self.population);
@@ -466,8 +476,12 @@ mod tests {
         assert!(city.middle().distance(Vec2::new(50.0, 40.0)) < 6.0);
         let expected = City::middle_near(&map, Vec2::new(50.0, 40.0));
         assert_eq!(expected, Some(city.middle()));
+        let edge = city.middle() + (city.reach() + 1.0) * Vec2::X;
+        assert!(city.distance(city.middle()) < 0.0 && city.distance(edge) > 0.0);
+        assert!(city.distance(edge) > city.distance_when_grown(edge));
         city.population = 100_000;
         assert_eq!(city.count(Kind::Cathedral), 1);
+        assert!(city.distance(edge) < 0.0);
         assert!(City::new(&map, Vec2::new(-5.0, 0.0), 0, 100).is_none());
     }
 }

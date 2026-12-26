@@ -6,8 +6,6 @@
 //! that. If something can't be there, it says why next to the button.
 
 use bevy::{
-    asset::RenderAssetUsages,
-    image::{CompressedImageFormats, ImageSampler, ImageType},
     input_focus::{FocusCause, InputFocus},
     prelude::*,
     text::LineBreak,
@@ -24,19 +22,19 @@ use world_view_bevy::{
 use crate::{
     aim::Aim,
     cards::{column, spawn_buttons},
-    day::Day,
+    day::{Day, MillSize},
     dialogs::{Close, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
     founding::{Founding, GoBack, Step},
     game::Game,
     roads::Problem,
+    sawmill_dialog, tiles,
 };
 
-/// How wide the dialog is, and how wide a tile in it at least, in window pixels.
+/// How wide the dialog is, how wide a tile in it at least, and what is between them, in window
+/// pixels.
 const WIDTH: f32 = 700.0;
 const NARROWEST: f32 = 180.0;
-
-/// How wide the pictures are, compared to how high.
-const SHAPE: f32 = 16.0 / 9.0;
+const GAP: f32 = 12.0;
 
 pub struct BuildDialogPlugin;
 
@@ -69,21 +67,24 @@ enum Item {
     Bridge,
     City,
     Individual,
+    Sawmill,
 }
 
 /// All of them, together with those that are like them.
-const GROUPS: [(&str, &[Item]); 2] = [
+const GROUPS: [(&str, &[Item]); 3] = [
     ("Transport", &[Item::Road, Item::Path, Item::Bridge]),
     ("Population", &[Item::City, Item::Individual]),
+    ("Industry", &[Item::Sawmill]),
 ];
 
 impl Item {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Road,
         Self::Path,
         Self::Bridge,
         Self::City,
         Self::Individual,
+        Self::Sawmill,
     ];
 
     fn name(self) -> &'static str {
@@ -93,6 +94,7 @@ impl Item {
             Self::Bridge => "Bridge",
             Self::City => "City",
             Self::Individual => "Individual",
+            Self::Sawmill => "Sawmill",
         }
     }
 
@@ -103,6 +105,7 @@ impl Item {
             Self::Bridge => "Takes roads and paths over rivers and lakes",
             Self::City => "Claims the region around it for your country",
             Self::Individual => "Somebody with a name and a title",
+            Self::Sawmill => "Small at first, one for each region with woods",
         }
     }
 
@@ -114,6 +117,7 @@ impl Item {
             Self::Bridge => include_bytes!("../assets/build/bridge.png"),
             Self::City => include_bytes!("../assets/build/city.png"),
             Self::Individual => include_bytes!("../assets/build/individual.png"),
+            Self::Sawmill => sawmill_dialog::picture(MillSize::Small),
         }
     }
 
@@ -125,6 +129,7 @@ impl Item {
             Self::Bridge => Step::Bridge,
             Self::City => Step::Site,
             Self::Individual => Step::Person,
+            Self::Sawmill => Step::Sawmill,
         }
     }
 }
@@ -135,24 +140,8 @@ struct Pictures([Handle<Image>; Item::ALL.len()]);
 
 impl FromWorld for Pictures {
     fn from_world(world: &mut World) -> Self {
-        // In tests, there may be no images.
-        let Some(mut images) = world.get_resource_mut::<Assets<Image>>() else {
-            return Self(default());
-        };
-        Self(Item::ALL.map(|item| images.add(read(item.picture()))))
+        Self(tiles::load(world, Item::ALL.map(Item::picture)))
     }
-}
-
-fn read(file: &[u8]) -> Image {
-    let image = Image::from_buffer(
-        file,
-        ImageType::Extension("png"),
-        CompressedImageFormats::NONE,
-        true,
-        ImageSampler::linear(),
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.expect("the pictures are part of the program")
 }
 
 /// The button in the footer.
@@ -166,7 +155,7 @@ struct Sign;
 #[derive(Component)]
 struct Caption;
 
-/// The text next to it that says what is wrong.
+/// The text next to it that says what is wrong, or what else there is to know.
 #[derive(Component)]
 struct Trouble;
 
@@ -211,6 +200,7 @@ fn busy_with(step: Option<Step>, day: &Day) -> Option<String> {
         Step::Bridge => "Building bridges".into(),
         Step::Site => "Founding a city".into(),
         Step::Place(id) => format!("Placing {}", day.person(id)?.name),
+        Step::Sawmill => "Building a sawmill".into(),
         Step::Country | Step::Person | Step::CityName => return None,
     })
 }
@@ -246,25 +236,31 @@ fn show_state(
     caption.set_if_neq(Text(busy_with.unwrap_or_else(|| "Build".into())));
 }
 
-/// Says why something can't be where the cursor is. At the beginning of a game, the card for that
-/// says so.
+/// Says why something can't be where the cursor is, or what there is to know about it there. At the
+/// beginning of a game, the card for that says so.
 fn show_problem(
     founding: Res<Founding>,
     game: Res<Game>,
     aim: Res<Aim>,
     problem: Res<Problem>,
-    mut trouble: Single<&mut Text, With<Trouble>>,
+    trouble: Single<(&mut Text, &mut TextColor), With<Trouble>>,
 ) {
     let why = match founding.step {
-        Some(Step::Site | Step::Place(_)) if game.day().missing().is_none() => {
+        Some(Step::Site | Step::Place(_) | Step::Sawmill) if game.day().missing().is_none() => {
             aim.place.as_ref().and_then(|it| it.as_ref().err())
         }
         _ => problem.0.as_ref(),
     };
-    let why = why.map_or("", String::as_str);
-    if trouble.0 != why {
-        trouble.0 = why.into();
+    let (content, wanted) = match (why, &aim.note) {
+        (Some(why), _) => (why.as_str(), WARNING),
+        (None, Some(note)) => (note.as_str(), MUTED),
+        (None, None) => ("", WARNING),
+    };
+    let (mut words, mut color) = trouble.into_inner();
+    if words.0 != content {
+        words.0 = content.into();
     }
+    color.set_if_neq(TextColor(wanted));
 }
 
 /// In other programs, the B key is for the lines between regions.
@@ -317,7 +313,12 @@ fn open(
             flex_shrink: 1.0,
             min_height: px(0),
             overflow: Overflow::scroll_y(),
-            ..column(16.0)
+            // Groups are next to each other if there is enough room for that.
+            flex_wrap: FlexWrap::Wrap,
+            align_content: AlignContent::FlexStart,
+            column_gap: px(GAP),
+            row_gap: px(16),
+            ..default()
         };
         card.spawn(scrolling(0.0))
             .insert(list)
@@ -336,59 +337,31 @@ fn spawn_group(
     items: &[Item],
     Pictures(pictures): &Pictures,
 ) {
+    // This way, all tiles are as wide, whether their groups share a row or not.
+    let count = items.len() as f32;
     let group = Node {
-        flex_shrink: 0.0,
+        flex_basis: px(count * (NARROWEST + GAP) - GAP),
+        flex_grow: count,
+        min_width: px(0),
         ..column(8.0)
-    };
-    // The tiles of all groups are below each other.
-    let tiles = Node {
-        display: Display::Grid,
-        grid_template_columns: vec![RepeatedGridTrack::minmax(
-            GridTrackRepetition::AutoFill,
-            MinTrackSizingFunction::Px(NARROWEST),
-            MaxTrackSizingFunction::Fraction(1.0),
-        )],
-        column_gap: px(12),
-        row_gap: px(12),
-        ..default()
     };
     list.spawn(group).with_children(|group| {
         group.spawn(bold(name, 15.0, PAPER));
-        group.spawn(tiles).with_children(|tiles| {
-            for item in items {
-                spawn_tile(tiles, *item, pictures[*item as usize].clone());
-            }
-        });
+        group
+            .spawn(tiles::grid(NARROWEST, GAP))
+            .with_children(|tiles| {
+                for item in items {
+                    spawn_tile(tiles, *item, pictures[*item as usize].clone());
+                }
+            });
     });
 }
 
 fn spawn_tile(tiles: &mut ChildSpawnerCommands, item: Item, picture: Handle<Image>) {
-    let tile = Node {
-        min_width: px(0),
-        border: UiRect::all(px(1)),
-        border_radius: BorderRadius::all(px(9)),
-        ..column(0.0)
-    };
-    let image = Node {
-        width: percent(100),
-        aspect_ratio: Some(SHAPE),
-        border_radius: BorderRadius::top(px(8)),
-        ..default()
-    };
-    let words = Node {
-        padding: UiRect::axes(px(11), px(9)),
-        ..column(2.0)
-    };
     tiles
         .spawn((item, button(Look::Quiet)))
-        .insert(tile)
-        .with_children(|tile| {
-            tile.spawn((ImageNode::new(picture), image));
-            tile.spawn(words).with_children(|words| {
-                words.spawn(bold(item.name(), 15.0, PAPER));
-                words.spawn(text(item.about(), 12.0, MUTED));
-            });
-        })
+        .insert(tiles::tile())
+        .with_children(|tile| tiles::fill(tile, (picture, ()), item.name(), (item.about(), ())))
         .observe(choose);
 }
 
@@ -452,9 +425,9 @@ mod tests {
         let has = |word: &str| words.iter().any(|it| it == word);
         for item in Item::ALL {
             assert!(has(item.name()), "{words:?}");
-            let picture = read(item.picture());
+            let picture = tiles::read(item.picture());
             let shape = picture.width() as f32 / picture.height() as f32;
-            assert!((shape - SHAPE).abs() < 0.01, "{item:?}");
+            assert!((shape - tiles::SHAPE).abs() < 0.01, "{item:?}");
         }
         let grouped: Vec<_> = GROUPS.iter().flat_map(|it| it.1).copied().collect();
         assert_eq!(grouped, Item::ALL);

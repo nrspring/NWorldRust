@@ -8,7 +8,7 @@ use world_view_bevy::roads::RoadKind;
 use crate::{
     calendar::Date,
     colors::CountryColor,
-    ids::{BridgeId, CityId, CountryId, PersonId, TitleTypeId},
+    ids::{BridgeId, CityId, CountryId, PersonId, SawmillId, TitleTypeId},
     names::{self, LONG, SHORT},
 };
 
@@ -39,6 +39,8 @@ pub struct Day {
     pub people: Vec<Person>,
     #[serde(default)]
     pub cities: Vec<City>,
+    #[serde(default)]
+    pub sawmills: Vec<Sawmill>,
     #[serde(default)]
     pub bridges: Vec<Bridge>,
     /// All pieces of roads and paths.
@@ -158,6 +160,57 @@ impl City {
     }
 }
 
+/// A sawmill. It doesn't say whose it is, because it always belongs to whoever owns its region, no
+/// matter who has built it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sawmill {
+    pub id: SawmillId,
+    pub size: MillSize,
+    /// Where it stands, as a map position.
+    pub x: f32,
+    pub y: f32,
+    /// Where its front faces, as an angle clockwise from north.
+    pub heading: f32,
+    /// The region there, as the map has it. There is never more than one in each.
+    pub region: u16,
+}
+
+impl Sawmill {
+    pub fn place(&self) -> Vec2 {
+        Vec2::new(self.x, self.y)
+    }
+}
+
+/// How large a sawmill is. All of them are small at first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MillSize {
+    Small,
+    Medium,
+    Large,
+}
+
+impl MillSize {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::Medium => "Medium",
+            Self::Large => "Large",
+        }
+    }
+
+    /// What it can become, unless it is as large as it gets.
+    pub fn next(self) -> Option<Self> {
+        match self {
+            Self::Small => Some(Self::Medium),
+            Self::Medium => Some(Self::Large),
+            Self::Large => None,
+        }
+    }
+}
+
 /// A bridge over a river or a lake.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bridge {
@@ -223,6 +276,7 @@ impl Day {
             title_types: Vec::new(),
             people: Vec::new(),
             cities: Vec::new(),
+            sawmills: Vec::new(),
             bridges: Vec::new(),
             roads: Vec::new(),
             division: None,
@@ -278,6 +332,10 @@ impl Day {
         self.cities.iter().find(|it| it.id == id)
     }
 
+    pub fn sawmill(&self, id: SawmillId) -> Option<&Sawmill> {
+        self.sawmills.iter().find(|it| it.id == id)
+    }
+
     /// The country that a region belongs to: the one with a city in it. If there are cities of two
     /// countries, because somebody has replaced the map, the older one counts.
     pub fn owner_of(&self, region: u16) -> Option<&Country> {
@@ -314,6 +372,15 @@ impl Day {
         match self.cities.iter().find(is_there) {
             Some(city) => Err(format!("{} is in this region already.", city.name)),
             None => Ok(()),
+        }
+    }
+
+    /// Says why there can't be another sawmill in a region, if that is so. It doesn't matter whose
+    /// region that is. Somebody else has to find out whether there are any woods.
+    pub fn check_sawmill(&self, region: u16) -> Result<(), String> {
+        match self.sawmills.iter().any(|it| it.region == region) {
+            true => Err("There is a sawmill in this region already.".into()),
+            false => Ok(()),
         }
     }
 
@@ -448,6 +515,37 @@ impl Day {
         Ok(id)
     }
 
+    /// Builds a small sawmill. It belongs to whoever owns the region.
+    pub fn build_sawmill(
+        &mut self,
+        place: Vec2,
+        heading: f32,
+        region: u16,
+    ) -> Result<SawmillId, String> {
+        self.check_sawmill(region)?;
+        let id = SawmillId::new();
+        self.sawmills.push(Sawmill {
+            id,
+            size: MillSize::Small,
+            x: place.x,
+            y: place.y,
+            heading,
+            region,
+        });
+        Ok(id)
+    }
+
+    /// Makes a sawmill as large as the next size, unless it belongs to another country.
+    pub fn upgrade_sawmill(&mut self, id: SawmillId) -> Result<(), String> {
+        let mill = self.sawmill(id).ok_or("There is no such sawmill.")?;
+        self.check_region(Some(mill.region))?;
+        let next = mill.size.next().ok_or("It is as large as it can get.")?;
+        for mill in self.sawmills.iter_mut().filter(|it| it.id == id) {
+            mill.size = next;
+        }
+        Ok(())
+    }
+
     /// Adds a bridge that doesn't lead to another country's region.
     pub fn build_bridge(&mut self, bridge: Bridge) -> Result<(), String> {
         for region in bridge.regions {
@@ -571,6 +669,54 @@ pub mod tests {
         }
         assert_eq!(day.owner_of(7).unwrap().id, aldoria);
         assert_eq!(day.regions_of(borduria).count(), 0);
+    }
+
+    #[test]
+    fn a_sawmill_belongs_to_whoever_owns_the_region() {
+        let mut day = founded();
+        let aldoria = day.player.unwrap();
+        day.found_country("Borduria", CountryColor::ALL[1]).unwrap();
+        let borduria = day.player.unwrap();
+        // They can build one in a region of others, but then it isn't theirs.
+        let region = GROUND.region.unwrap();
+        let mill = day.build_sawmill(SPOT, 3.0, region).unwrap();
+        let expected = (MillSize::Small, SPOT, region);
+        let built = day.sawmills[0];
+        assert_eq!((built.size, built.place(), built.region), expected);
+        let before = day.clone();
+        let error = day.build_sawmill(SPOT, 3.0, region).unwrap_err();
+        assert_eq!(error, "There is a sawmill in this region already.");
+        let error = day.upgrade_sawmill(mill).unwrap_err();
+        assert_eq!(error, "This region belongs to Aldoria.");
+        assert_eq!(day, before);
+
+        day.choose_country(aldoria).unwrap();
+        day.upgrade_sawmill(mill).unwrap();
+        assert_eq!(day.sawmill(mill).unwrap().size, MillSize::Medium);
+        // It goes with the region.
+        day.assign_city(day.cities[0].id, borduria).unwrap();
+        assert!(day.upgrade_sawmill(mill).is_err());
+        day.choose_country(borduria).unwrap();
+        day.upgrade_sawmill(mill).unwrap();
+        assert_eq!(day.sawmill(mill).unwrap().size, MillSize::Large);
+        assert!(day.upgrade_sawmill(mill).is_err());
+        assert!(day.upgrade_sawmill(SawmillId::new()).is_err());
+
+        // Where nobody lives, there can be one as well.
+        let other = day.build_sawmill(SPOT, 3.0, region + 1).unwrap();
+        day.upgrade_sawmill(other).unwrap();
+        assert_eq!(day.next().sawmills, day.sawmills);
+        let mut json = serde_json::to_value(&day).unwrap();
+        assert_eq!(json["sawmills"][0]["size"], "large");
+        assert_eq!(serde_json::from_value::<Day>(json.clone()).unwrap(), day);
+        // Older files have none.
+        json.as_object_mut().unwrap().remove("sawmills").unwrap();
+        assert!(
+            serde_json::from_value::<Day>(json)
+                .unwrap()
+                .sawmills
+                .is_empty()
+        );
     }
 
     #[test]

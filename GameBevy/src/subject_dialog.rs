@@ -1,5 +1,5 @@
 //! What there is to know about a city or a person. This is where the player gives them to another
-//! country.
+//! country. `sawmill_dialog.rs` is for sawmills.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -84,6 +84,7 @@ fn hint(subject: Subject, countries: usize) -> &'static str {
         }
         Subject::City(_) => "Choose who it belongs to. The region around it goes with it.",
         Subject::Person(_) => "Choose who they belong to.",
+        Subject::Sawmill(_) => "It belongs to whoever owns the region around it.",
     }
 }
 

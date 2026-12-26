@@ -19,7 +19,14 @@ macro_rules! ids {
     )+};
 }
 
-ids!(CountryId, TitleTypeId, PersonId, CityId, BridgeId);
+ids!(
+    CountryId,
+    TitleTypeId,
+    PersonId,
+    CityId,
+    BridgeId,
+    SawmillId
+);
 
 /// A number that is different every time.
 pub fn random() -> u32 {

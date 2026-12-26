@@ -82,7 +82,8 @@ pub struct Model {
     pub size: f32,
 }
 
-/// Marks a model that no trees grow around, because it stays where it is.
+/// Marks a model that no trees grow around, because it stays where it is. They come back while it
+/// is hidden.
 #[derive(Component, Default)]
 #[require(Room)]
 pub struct MakesRoom;
@@ -409,17 +410,25 @@ fn place_models(
 /// Keeps the ground around models free of trees.
 fn find_room(
     mut models: Query<
-        (&Model, &Shape, &mut Room),
+        (&Model, &Shape, &Visibility, &mut Room),
         (
             With<MakesRoom>,
-            Or<(Changed<Model>, Changed<Shape>, Added<MakesRoom>)>,
+            Or<(
+                Changed<Model>,
+                Changed<Shape>,
+                Changed<Visibility>,
+                Added<MakesRoom>,
+            )>,
         ),
     >,
 ) {
-    for (model, shape, mut room) in &mut models {
+    for (model, shape, visibility, mut room) in &mut models {
         let (center, reach) = model.circle(shape);
         let reach = reach + ROOM;
-        room.set_if_neq(Room(vec![Clearing { center, reach }]));
+        room.set_if_neq(Room(match *visibility {
+            Visibility::Hidden => Vec::new(),
+            _ => vec![Clearing { center, reach }],
+        }));
     }
 }
 
@@ -604,6 +613,11 @@ mod tests {
         assert!((6..=12).contains(&cleared), "{cleared}");
         assert_eq!(changes, 1);
         assert_eq!(trees(&mut world), (cleared, 0));
+        // They are back while nobody can see it.
+        for (visibility, expected) in [(Visibility::Hidden, 0), (Visibility::Inherited, cleared)] {
+            world.entity_mut(house).insert(visibility);
+            assert_eq!(trees(&mut world), (expected, 1));
+        }
 
         // The one that it leaves is far away from the new one.
         world.get_mut::<Model>(house).unwrap().place = Vec2::new(50.0, 10.0);

@@ -34,11 +34,14 @@ mod people;
 mod placing;
 mod radial;
 mod roads;
+mod sawmill_dialog;
+mod sawmills;
 mod settings;
 mod signs;
 mod site;
 mod subject;
 mod subject_dialog;
+mod tiles;
 mod towns;
 
 use bevy::prelude::*;

@@ -1,6 +1,6 @@
 //! Choosing a place on the map with the mouse. A ring on the ground shows where something would be,
 //! and a card at the bottom says why it can't be there. `site.rs` has what is special about cities,
-//! and `placing.rs` what is special about people.
+//! `placing.rs` what is special about people, and `sawmills.rs` what is special about sawmills.
 
 use bevy::prelude::*;
 use world_view_bevy::{
@@ -16,7 +16,9 @@ use crate::{
     day::Day,
     founding::{Founding, Step},
     game::Game,
-    ground, placing, site,
+    ground, placing,
+    sawmills::{self, Surroundings},
+    site,
 };
 
 /// The colors of the ring, where something can be and where it can't.
@@ -77,13 +79,26 @@ pub struct Aim {
     pub place: Option<Result<Vec2, String>>,
     /// The region that the player's country would get with it.
     pub region: Option<u16>,
+    /// What else there is to know about that place.
+    pub note: Option<String>,
 }
 
 impl Aim {
-    fn at(step: Step, cursor: Vec2, map: &WorldMap, day: &Day) -> Self {
+    fn at(
+        step: Step,
+        cursor: Vec2,
+        map: &WorldMap,
+        day: &Day,
+        surroundings: &Surroundings,
+    ) -> Self {
         let place = match step {
             Step::Site => Some(site::middle_near(map, day, cursor)),
             Step::Place(_) => Some(placing::spot_at(map, day, cursor)),
+            Step::Sawmill => Some(sawmills::spot_at(map, day, surroundings, cursor)),
+            _ => None,
+        };
+        let note = match &place {
+            Some(Ok(place)) if step == Step::Sawmill => sawmills::owner_note(map, day, *place),
             _ => None,
         };
         let region = match &place {
@@ -94,6 +109,7 @@ impl Aim {
             cursor: Some(cursor),
             place,
             region,
+            note,
         }
     }
 }
@@ -128,9 +144,13 @@ fn take_aim(
     pointer: Pointer,
     viewpoint: Res<Viewpoint>,
     map: Res<WorldMap>,
+    surroundings: Surroundings,
     mut aim: ResMut<Aim>,
 ) {
-    let is_wanted = matches!(founding.step, Some(Step::Site | Step::Place(_)));
+    let is_wanted = matches!(
+        founding.step,
+        Some(Step::Site | Step::Place(_) | Step::Sawmill)
+    );
     let is_wanted = is_wanted && pointer.is_on_map();
     let place = is_wanted.then(|| pointer.place(&viewpoint, &map)).flatten();
     let cursor = place.map(Vec3::xz);
@@ -139,7 +159,7 @@ fn take_aim(
         return;
     }
     aim.set_if_neq(match (founding.step, cursor) {
-        (Some(step), Some(cursor)) => Aim::at(step, cursor, &map, game.day()),
+        (Some(step), Some(cursor)) => Aim::at(step, cursor, &map, game.day(), &surroundings),
         _ => Aim::default(),
     });
 }
@@ -159,6 +179,7 @@ fn show_ring(
     };
     let good_ring = match founding.step {
         Some(Step::Site) => site::RING,
+        Some(Step::Sawmill) => sawmills::RING,
         _ => placing::RING,
     };
     mark.set_if_neq(Mark(match (&aim.place, aim.cursor) {

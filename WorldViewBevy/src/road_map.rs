@@ -170,6 +170,29 @@ pub enum NoBridge {
     TooClose,
 }
 
+/// The ground that something on the map needs for itself, such as a large building. Roads go around
+/// it.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct Footprint {
+    /// A map position.
+    pub center: Vec2,
+    /// How far it reaches from there, in map pixels.
+    pub reach: f32,
+}
+
+impl Footprint {
+    /// How far outside of it a place is. Inside, that is below 0.
+    pub fn distance(&self, place: Vec2) -> f32 {
+        self.center.distance(place) - self.reach
+    }
+
+    /// Whether it can make a difference for roads in this part of the map.
+    pub fn is_near(&self, area: IRect) -> bool {
+        let area = Rect::from_corners(area.min.as_vec2(), area.max.as_vec2());
+        area.inflate(self.reach + 1.0).contains(self.center)
+    }
+}
+
 /// What there is to know about a region.
 #[derive(Debug, Default)]
 pub struct District {
@@ -181,7 +204,8 @@ pub struct District {
     neighbors: Vec<RegionId>,
 }
 
-/// All joints on a map. They only depend on the map, and on the bridges that have been built.
+/// All joints on a map. They only depend on the map, and on the bridges that have been built. It
+/// also knows what else roads have to go around.
 pub struct RoadMap {
     pub land: RoadLand,
     regions: Arc<RegionMap>,
@@ -192,6 +216,7 @@ pub struct RoadMap {
     /// Those bridges, and the edges that only they lead over.
     built: Vec<Crossing>,
     built_gates: HashMap<Joint, Gate>,
+    pub footprints: Vec<Footprint>,
 }
 
 /// The pixels of a region: how many there are, all of them added up, and their area.
@@ -286,6 +311,7 @@ impl RoadMap {
             halfways,
             built: Vec::new(),
             built_gates: HashMap::new(),
+            footprints: Vec::new(),
         }
     }
 
@@ -333,6 +359,18 @@ impl RoadMap {
             }
         }
         self.built_gates = gates;
+        affected
+    }
+
+    /// Says what stands on the map. Returns the same as `set_bridges`.
+    pub fn set_footprints(&mut self, footprints: Vec<Footprint>) -> HashSet<RegionId> {
+        let new = footprints.iter().filter(|it| !self.footprints.contains(it));
+        let gone = self.footprints.iter().filter(|it| !footprints.contains(it));
+        let changed: Vec<&Footprint> = new.chain(gone).collect();
+        let is_near = |district: &District| changed.iter().any(|it| it.is_near(district.area));
+        let affected = self.districts.iter().filter(|(_, it)| is_near(it));
+        let affected = affected.map(|(region, _)| *region).collect();
+        self.footprints = footprints;
         affected
     }
 

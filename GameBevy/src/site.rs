@@ -2,6 +2,8 @@
 //! click puts the city there. It is only a draft until it has a name. For the first one, a card
 //! says what to do.
 
+use std::iter;
+
 use bevy::prelude::*;
 use world_view_bevy::{
     camera::{Shot, Viewpoint},
@@ -22,7 +24,7 @@ use crate::{
     founding::{ForStep, Founding, Step},
     game::Game,
     ground::{self, Obstacle},
-    ids,
+    ids, sawmills,
     towns::NameSign,
 };
 
@@ -37,6 +39,9 @@ const POLE: f32 = 46.0;
 const CLOTH: f32 = 21.0;
 
 const TOO_TIGHT: &str = "There isn't enough room for a city.";
+
+/// How many plans there are for a city until one of them leaves enough room for the sawmills.
+const PLANS: usize = 12;
 
 pub struct SitePlugin;
 
@@ -72,6 +77,10 @@ pub fn middle_near(map: &WorldMap, day: &Day, place: Vec2) -> Result<Vec2, Strin
     })?;
     day.check_site(ground::region_at(map, place))?;
     let middle = City::middle_near(map, place).ok_or(TOO_TIGHT)?;
+    let is_in_the_way = |mill: Vec2| mill.distance(middle) < RING.reach + sawmills::REACH;
+    if day.sawmills.iter().any(|it| is_in_the_way(it.place())) {
+        return Err("There is a sawmill in the way.".into());
+    }
     Ok(ground::rounded(middle))
 }
 
@@ -156,8 +165,17 @@ fn use_click(
         return;
     };
     let place = *place;
-    let seed = ids::random();
-    let Some(city) = City::new(&map, place, seed, SETTLERS) else {
+    let mut plans = iter::repeat_with(ids::random)
+        .take(PLANS)
+        .filter_map(|seed| {
+            let city = City::new(&map, place, seed, SETTLERS)?;
+            Some((seed, city))
+        });
+    let has_room = |city: &City| {
+        let mut mills = game.day().sawmills.iter();
+        mills.all(|it| city.distance(it.place()) > sawmills::REACH)
+    };
+    let Some((seed, city)) = plans.find(|it| has_room(&it.1)) else {
         aim.place = Some(Err(TOO_TIGHT.into()));
         aim.region = None;
         return;
@@ -213,6 +231,7 @@ mod tests {
         data_folder::tests::Folder,
         day::tests::founded,
         founding::tests::{app, click_at, day, map, step},
+        sawmills::tests::mill_app,
     };
 
     #[test]
@@ -264,5 +283,27 @@ mod tests {
         let same = City::new(&map(), place, seed, SETTLERS).unwrap();
         assert_eq!(same.middle(), city.middle());
         assert_eq!(city.population, SETTLERS);
+    }
+
+    #[test]
+    fn a_city_leaves_room_for_a_sawmill() {
+        let folder = Folder::new("site-mill");
+        let mut app = mill_app(&folder);
+        let mill = Vec2::new(75.0, 75.0);
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.change(|day| day.build_sawmill(mill, 3.0, 2)).unwrap();
+        app.world_mut().resource_mut::<Founding>().step = Some(Step::Site);
+        app.update();
+        click_at(&mut app, mill + Vec2::new(3.0, 0.0));
+        assert_eq!(step(&app), Some(Step::Site));
+        let why = app.world().resource::<Aim>().place.clone().unwrap();
+        assert!(why.unwrap_err().contains("sawmill"));
+
+        click_at(&mut app, mill + Vec2::new(8.0, 0.0));
+        assert_eq!(step(&app), Some(Step::CityName));
+        let world = app.world_mut();
+        let mut drafts = world.query_filtered::<&City, With<Draft>>();
+        let city = drafts.single(world).unwrap();
+        assert!(city.distance(mill) > sawmills::REACH);
     }
 }

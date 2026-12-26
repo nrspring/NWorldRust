@@ -1,6 +1,6 @@
-//! Labels around a city or a person that the player has clicked on. They say what matters most
-//! about it, and one of them opens a dialog with the rest. A click elsewhere on the map closes
-//! them, and so does the Escape key.
+//! Labels around a city, a person or a sawmill that the player has clicked on. They say what
+//! matters most about it, and one of them opens a dialog with the rest. A click elsewhere on the
+//! map closes them, and so does the Escape key.
 
 use std::f32::consts::TAU;
 
@@ -15,7 +15,7 @@ use world_view_bevy::{
     controls::{Clicks, Keys},
     figures::{Pose, figure_at},
     map::WorldMap,
-    models::{Model, Shape},
+    models::{Model, Shape, first_in_sight},
     sight::{height_at, is_behind_land, meet},
     widgets::{BRASS, CoversMap, INK, LINE, MUTED, PAPER, bold, pill_button, text},
 };
@@ -29,6 +29,8 @@ use crate::{
     game::Game,
     header,
     people::{self, Somebody},
+    sawmill_dialog::{self, SawmillDialogPlugin},
+    sawmills::{self, Mill},
     signs::{self, Plate},
     subject::{About, Subject},
     subject_dialog::{self, SubjectDialogPlugin},
@@ -36,8 +38,8 @@ use crate::{
 };
 
 /// How far it is at least from the middle of something to its edge, and at most, in window pixels.
-/// The labels are further out than that by a gap. The most is not much, so that the ring stays small.
-/// Part of a large city is behind the labels then.
+/// The labels are further out than that by a gap. The most is not much, so that the ring stays
+/// small. Part of a large city is behind the labels then.
 const NEAREST: Vec2 = Vec2::new(20.0, 22.0);
 const FARTHEST: Vec2 = Vec2::new(45.0, 35.0);
 const GAP: f32 = 20.0;
@@ -67,7 +69,7 @@ impl Plugin for RadialPlugin {
         app.init_resource::<Selected>()
             .init_resource::<Taken>()
             .init_resource::<Disc>()
-            .add_plugins(SubjectDialogPlugin)
+            .add_plugins((SubjectDialogPlugin, SawmillDialogPlugin))
             .add_systems(Startup, spawn_layer)
             .add_systems(
                 Update,
@@ -127,6 +129,7 @@ struct Subjects<'w, 's> {
     map: Res<'w, WorldMap>,
     figures: Query<'w, 's, (&'static Somebody, &'static Model, &'static Shape)>,
     cities: Query<'w, 's, (&'static Town, &'static City)>,
+    mills: Query<'w, 's, (&'static Mill, &'static Model, Option<&'static Shape>)>,
     /// The names over them.
     plates: Query<
         'w,
@@ -144,7 +147,7 @@ struct Subjects<'w, 's> {
 }
 
 impl Subjects<'_, '_> {
-    /// Somebody, a city, or whoever has their name there.
+    /// Somebody, a building, or whoever has their name there.
     fn at(&self, cursor: Vec2) -> Option<Subject> {
         let figures = self.figures.iter();
         let figures = figures.map(|(who, model, shape)| (who.0, model, shape));
@@ -152,7 +155,16 @@ impl Subjects<'_, '_> {
         person
             .map(|(id, _)| Subject::Person(id))
             .or_else(|| self.named_at(cursor))
-            .or_else(|| self.city_at(cursor))
+            .or_else(|| self.mill_at(cursor))
+            .or_else(|| self.nearest_to(cursor))
+    }
+
+    /// The sawmill that is right under the cursor.
+    fn mill_at(&self, cursor: Vec2) -> Option<Subject> {
+        let mills = self.mills.iter();
+        let mills = mills.filter_map(|(mill, model, shape)| Some((mill.0, model, shape?)));
+        let sight = self.viewpoint.sight(cursor);
+        first_in_sight(mills, sight, &self.map, 0.0).map(Subject::Sawmill)
     }
 
     fn named_at(&self, cursor: Vec2) -> Option<Subject> {
@@ -175,16 +187,24 @@ impl Subjects<'_, '_> {
         Some(Subject::City(self.cities.get(city).ok()?.0.0))
     }
 
-    fn city_at(&self, cursor: Vec2) -> Option<Subject> {
+    /// The city or the sawmill that is on the ground there, or close enough to it.
+    fn nearest_to(&self, cursor: Vec2) -> Option<Subject> {
         let place = meet(&self.map, self.viewpoint.sight(cursor))?;
         let easy = EASY / self.viewpoint.scale_at(place);
-        let near = self.cities.iter().filter_map(|(town, city)| {
-            let distance = city.middle().distance(place.xz());
-            let is_near = distance < easy || distance < city.reach() + BESIDE;
-            is_near.then_some((town, distance))
+        let cities = self.cities.iter().map(|(town, city)| {
+            let reach = city.reach() + BESIDE;
+            (Subject::City(town.0), city.middle(), reach)
         });
-        let nearest = near.min_by(|a, b| a.1.total_cmp(&b.1))?;
-        Some(Subject::City(nearest.0.0))
+        let mills = self.mills.iter().map(|(mill, model, _)| {
+            let subject = Subject::Sawmill(mill.0);
+            (subject, model.place, sawmills::REACH)
+        });
+        let near = cities.chain(mills).filter_map(|(subject, middle, reach)| {
+            let distance = middle.distance(place.xz());
+            let is_near = distance < easy.max(reach);
+            is_near.then_some((subject, distance - reach))
+        });
+        Some(near.min_by(|a, b| a.1.total_cmp(&b.1))?.0)
     }
 
     /// Where something is in the window, if it can be seen.
@@ -193,18 +213,24 @@ impl Subjects<'_, '_> {
         let is_seen = |place: &Vec3| {
             viewpoint.is_ahead(*place) && !is_behind_land(map, viewpoint.eye(), *place)
         };
+        let around = |middle: Vec2, reach: f32| {
+            let place = middle.extend(height_at(map, middle)).xzy();
+            let place = Some(place).filter(is_seen)?;
+            let reach = reach * viewpoint.scale_at(place);
+            Some(Outline {
+                middle: viewpoint.cursor_at(place),
+                // Seen from the side, it is flat.
+                reach: Vec2::new(reach, reach * viewpoint.tilt().cos()),
+            })
+        };
         match subject {
             Subject::City(id) => {
                 let (_, city) = self.cities.iter().find(|it| it.0.0 == id)?;
-                let middle = city.middle();
-                let place = middle.extend(height_at(map, middle)).xzy();
-                let place = Some(place).filter(is_seen)?;
-                let reach = city.reach() * viewpoint.scale_at(place);
-                Some(Outline {
-                    middle: viewpoint.cursor_at(place),
-                    // Seen from the side, it is flat.
-                    reach: Vec2::new(reach, reach * viewpoint.tilt().cos()),
-                })
+                around(city.middle(), city.reach())
+            }
+            Subject::Sawmill(id) => {
+                let (_, model, _) = self.mills.iter().find(|it| it.0.0 == id)?;
+                around(model.place, sawmills::REACH)
             }
             Subject::Person(id) => {
                 let (_, model, shape) = self.figures.iter().find(|it| it.0.0 == id)?;
@@ -372,8 +398,10 @@ fn spawn_label(
 }
 
 fn open_dialog(_: On<Activate>, game: Res<Game>, selected: Res<Selected>, mut commands: Commands) {
-    if let Some(subject) = selected.0 {
-        subject_dialog::open(&mut commands, game.day(), subject);
+    match selected.0 {
+        Some(Subject::Sawmill(id)) => commands.run_system_cached_with(sawmill_dialog::open, id),
+        Some(subject) => subject_dialog::open(&mut commands, game.day(), subject),
+        None => {}
     }
 }
 
@@ -498,8 +526,8 @@ struct Fanned {
 }
 
 /// Where labels of these sizes go around something, clockwise from the top, with their middles on a
-/// circle. If one of them would be outside of the free part of the window, all of them move. `share`
-/// is how far out they are at the moment, from 0 to 1.
+/// circle. If one of them would be outside of the free part of the window, all of them move.
+/// `share` is how far out they are at the moment, from 0 to 1.
 fn arrange(outline: Outline, share: f32, sizes: &[Vec2], free: Rect) -> Fanned {
     let ring = outline.reach.clamp(NEAREST, FARTHEST) + GAP;
     let way = |number: usize| {
@@ -561,6 +589,7 @@ mod tests {
             tests::{app, click_at, day, press_on_map},
         },
         game::tests::founded_game,
+        sawmills::tests::mill_app,
     };
 
     fn radial_app(folder: &Folder) -> App {
@@ -645,6 +674,43 @@ mod tests {
         assert!(!is_open(&mut app) && selected(&app).is_some());
         press_on_map(&mut app, KeyCode::Escape);
         assert_eq!(selected(&app), None);
+    }
+
+    #[test]
+    fn a_sawmill_has_labels_too() {
+        let folder = Folder::new("radial-mill");
+        let mut app = mill_app(&folder);
+        let place = Vec2::new(30.0, 100.0);
+        let mut game = app.world_mut().resource_mut::<Game>();
+        let region = game.day().cities[0].region.unwrap();
+        let build = |day: &mut Day| day.build_sawmill(place, 3.0, region);
+        let id = game.change(build).unwrap();
+        app.update();
+        // A click next to it is good enough.
+        click_at(&mut app, place + Vec2::new(1.5, 0.0));
+        assert_eq!(selected(&app), Some(Subject::Sawmill(id)));
+        let expected = [
+            vec!["Sawmill"],
+            vec!["Size", "Small"],
+            vec!["More ..."],
+            vec!["Aldoria"],
+        ];
+        assert_eq!(shown(&mut app), expected);
+
+        let world = app.world_mut();
+        let mut labels = world.query::<(Entity, &Label)>();
+        let more = labels.iter(world).find(|it| it.1.0 == 2).unwrap().0;
+        click(&mut app, more);
+        assert!(is_open(&mut app));
+        // The labels say what it is now.
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.change(|day| {
+            day.choose_country(day.countries[0].id)?;
+            day.upgrade_sawmill(id)
+        })
+        .unwrap();
+        app.update();
+        assert_eq!(shown(&mut app)[1], ["Size", "Medium"]);
     }
 
     #[test]
