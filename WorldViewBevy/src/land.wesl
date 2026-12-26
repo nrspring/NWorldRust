@@ -51,6 +51,8 @@ struct Look {
     region_colors: array<vec4<f32>, 4>,
     /// How wide the regions of each kind are on average, in map pixels.
     region_widths: vec4<f32>,
+    /// How far apart the lines on a topographic map are in height, or 0 for the usual look.
+    contours: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> look: Look;

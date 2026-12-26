@@ -58,6 +58,7 @@ pub mod sight;
 pub mod sky;
 pub mod sunlight;
 pub mod surface;
+pub mod topography;
 pub mod trees;
 pub mod widgets;
 
@@ -83,7 +84,11 @@ impl Plugin for WorldViewPlugin {
                     roads::RoadsPlugin,
                 ),
                 (room::RoomPlugin, sunlight::SunlightPlugin),
-                (markers::MarkersPlugin, region_view::RegionViewPlugin),
+                (
+                    markers::MarkersPlugin,
+                    region_view::RegionViewPlugin,
+                    topography::TopographyPlugin,
+                ),
                 minimap::MinimapPlugin,
                 widgets::WidgetsPlugin,
             ));

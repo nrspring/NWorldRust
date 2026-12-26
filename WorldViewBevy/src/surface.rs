@@ -36,6 +36,7 @@ use crate::{
     region::{RegionKind, RegionMap},
     region_view::RegionView,
     sky::{Air, linear, linear_color, shader_path},
+    topography::Topography,
 };
 
 /// How many squares a tile has from one side to the other. `surface.wesl` has the same number.
@@ -118,6 +119,7 @@ struct Look {
     marked_region: u32,
     region_colors: [Vec4; RegionKind::ALL.len()],
     region_widths: Vec4,
+    contours: f32,
 }
 
 impl Look {
@@ -126,6 +128,7 @@ impl Look {
         mark: Mark,
         window_scale: f32,
         (regions, view): (&RegionMap, &RegionView),
+        topography: &Topography,
     ) -> Self {
         let has_colors = view.has_colors && !regions.is_empty();
         let has_borders = has_colors || view.has_borders && !regions.is_empty();
@@ -138,7 +141,7 @@ impl Look {
             linear(Color::srgb_u8(red, green, blue)).extend(TINT)
         };
         Self {
-            air: Air::new(map, viewpoint.tilt(), viewpoint.distance()),
+            air: topography.air(viewpoint),
             sun: SUN,
             shade: SHADE,
             size: map,
@@ -185,6 +188,7 @@ impl Look {
                 linear(Color::srgb_u8(red, green, blue)).extend(share)
             }),
             region_widths: RegionKind::ALL.map(|kind| regions.width(kind)).into(),
+            contours: topography.contours(map),
         }
     }
 }
@@ -317,11 +321,18 @@ pub fn show_look<T: OnMap>(
     window: Single<&Window, With<PrimaryWindow>>,
     mark: Res<Mark>,
     region_view: Res<RegionView>,
+    topography: Res<Topography>,
     mut current: ResMut<MaterialFor<T>>,
     mut materials: ResMut<Assets<LandMaterial<T>>>,
 ) {
     let regions = (pictures.drawn_regions(), &*region_view);
-    let look = Look::new(&viewpoint, *mark, window.scale_factor(), regions);
+    let look = Look::new(
+        &viewpoint,
+        *mark,
+        window.scale_factor(),
+        regions,
+        &topography,
+    );
     let is_up_to_date = materials.get(&current.0).is_some_and(|material| {
         material.look == look
             && material.colors == pictures.colors

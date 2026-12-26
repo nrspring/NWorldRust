@@ -3,7 +3,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::view_transformations::position_ndc_to_world;
-import package::air::{Air, sky, through_air, mirror};
+import package::air::{Air, sky, through_air, mirror, toned};
 import package::noise::waves;
 
 struct Surroundings {
@@ -42,5 +42,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let sea = mirror(around.sea, way, up, around.sun, around.air);
         color = through_air(sea, way, around.sun, around.air);
     }
-    return vec4(mix(around.backdrop, color, around.air.amount), 1.0);
+    let shown = mix(around.backdrop, color, around.air.amount);
+    return vec4(toned(shown, around.air), 1.0);
 }

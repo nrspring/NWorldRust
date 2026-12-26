@@ -150,7 +150,8 @@ fn with_regions(
     let width = max(LINE, LINE_IN_WINDOW * pixel);
     let sharp = 1.0 - smoothstep(width - 0.5 * pixel, width + 0.5 * pixel, place.inside);
     let glow = 0.5 * pow(1.0 - smoothstep(0.0, GLOW, place.inside), 1.5);
-    let closeness = 1.0 - smoothstep(0.06, 0.35, footprint);
+    // On a topographic map, nobody would take it for a road.
+    let closeness = select(1.0 - smoothstep(0.06, 0.35, footprint), 0.0, look.contours > 0.0);
     let line = mix(sharp, max(LEFT_OF_LINE * sharp, glow), closeness);
     let shade = (1.0 - closeness) * (1.0 - smoothstep(0.0, 3.5 * width, place.inside));
     let is_same_kind = place.region >> NUMBER_BITS == place.other >> NUMBER_BITS;

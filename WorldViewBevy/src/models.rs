@@ -27,6 +27,7 @@ use crate::{
     room::{Room, make_room},
     sight::{Sight, height_at, meet},
     sky::{Air, linear_color, shader_path},
+    topography::Topography,
 };
 
 /// Up to which share of its height a model counts as standing on the ground, and up to how many
@@ -208,10 +209,10 @@ struct Outdoors {
 }
 
 impl Outdoors {
-    fn new(viewpoint: &Viewpoint, snow: f32) -> Self {
+    fn new(air: Air, snow: f32) -> Self {
         Self {
             snow,
-            air: Air::new(viewpoint.map(), viewpoint.tilt(), viewpoint.distance()),
+            air,
             sun: SUN,
             shade: SHADE,
             ground: GROUND * linear_color(Terrain::Lowland),
@@ -220,9 +221,10 @@ impl Outdoors {
 }
 
 impl Outside {
+    /// `show_light` keeps it up to date from then on.
     pub(crate) fn new(viewpoint: &Viewpoint, snow: f32) -> Self {
         Self {
-            outdoors: Outdoors::new(viewpoint, snow),
+            outdoors: Outdoors::new(Topography::default().air(viewpoint), snow),
         }
     }
 }
@@ -341,8 +343,12 @@ fn follow_files(
 }
 
 /// Everything that is lit like models disappears in the same haze as the land.
-fn show_light(viewpoint: Res<Viewpoint>, mut materials: ResMut<Assets<ModelMaterial>>) {
-    let outdoors = Outdoors::new(&viewpoint, 0.0);
+fn show_light(
+    viewpoint: Res<Viewpoint>,
+    topography: Res<Topography>,
+    mut materials: ResMut<Assets<ModelMaterial>>,
+) {
+    let outdoors = Outdoors::new(topography.air(&viewpoint), 0.0);
     let outdated: Vec<_> = materials
         .iter()
         .map(|(id, material)| {

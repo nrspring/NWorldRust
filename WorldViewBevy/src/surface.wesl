@@ -15,6 +15,7 @@ import package::land::{
 import package::noise::{noise, detail, visible, waves};
 import package::regions::with_regions;
 import package::sunlight::sunlight_at;
+import package::topography::{is_topographic, on_topographic_map};
 
 /// How many squares a tile has from one side to the other. `surface.rs` has the same number.
 const SQUARES: f32 = 32.0;
@@ -255,6 +256,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let position = in.world.xz + look.size / 2.0;
     let footprint = max(length(dpdx(position)), length(dpdy(position)));
     let way = in.world - view.world_position;
+    let steps = mat2x2(dpdx(position), dpdy(position));
+
+    if is_topographic() {
+        let ground = on_topographic_map(position, footprint, steps);
+        var color = ground.rgb * shadow_on(in, position, ground.a);
+        color = with_regions(color, position, footprint, steps);
+        color = through_air(color, way, look.sun, look.air);
+        return vec4(under_brush(color, position), 1.0);
+    }
 
     let is_sea = code_at(vec2<i32>(floor(position))) < (1u << HEIGHT_BITS);
     // From too far away, the shores would flicker.
@@ -274,7 +284,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let up = waves(in.world.xz, footprint, globals.time);
         color = mix(color, mirror(color, way, up, look.sun, look.air), ground_color.a);
     }
-    color = with_regions(color, position, footprint, mat2x2(dpdx(position), dpdy(position)));
+    color = with_regions(color, position, footprint, steps);
     color = through_air(color, way, look.sun, look.air);
     return vec4(under_brush(color, position), 1.0);
 }

@@ -12,6 +12,7 @@ use bevy::{
 use world_view_bevy::{
     controls::Keys,
     region_view::RegionView,
+    topography::Topography,
     widgets::{GREEN, Lit, MUTED, PAPER, chevron_up, light, pill_button, popup, switch, text},
 };
 
@@ -22,6 +23,7 @@ impl Plugin for OverlaysPlugin {
         app.init_resource::<OverlayMenu>().add_systems(
             Update,
             (
+                use_key,
                 close_menu,
                 show_menu.run_if(resource_changed::<OverlayMenu>),
                 show_overlays,
@@ -35,22 +37,25 @@ impl Plugin for OverlaysPlugin {
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum Overlay {
     RegionBoundaries,
+    TopographicMap,
 }
 
 impl Overlay {
     /// In the order in which they are in the menu.
-    const ALL: [Self; 1] = [Self::RegionBoundaries];
+    const ALL: [Self; 2] = [Self::RegionBoundaries, Self::TopographicMap];
 
     fn name(self) -> &'static str {
         match self {
             Self::RegionBoundaries => "Region boundaries",
+            Self::TopographicMap => "Topographic map",
         }
     }
 
-    /// The key that turns it on and off without the menu. `world_view_bevy` takes care of that.
+    /// The key that turns it on and off without the menu.
     fn key(self) -> &'static str {
         match self {
             Self::RegionBoundaries => "B",
+            Self::TopographicMap => "C",
         }
     }
 }
@@ -59,18 +64,21 @@ impl Overlay {
 #[derive(SystemParam)]
 struct Overlays<'w> {
     regions: ResMut<'w, RegionView>,
+    topography: ResMut<'w, Topography>,
 }
 
 impl Overlays<'_> {
     fn has(&self, overlay: Overlay) -> bool {
         match overlay {
             Overlay::RegionBoundaries => self.regions.has_borders,
+            Overlay::TopographicMap => self.topography.is_shown,
         }
     }
 
     fn set(&mut self, overlay: Overlay, is_shown: bool) {
         match overlay {
             Overlay::RegionBoundaries => self.regions.has_borders = is_shown,
+            Overlay::TopographicMap => self.topography.is_shown = is_shown,
         }
     }
 }
@@ -125,6 +133,14 @@ pub fn spawn_overlay_menu(footer: &mut ChildSpawnerCommands) {
                 }
             });
         });
+}
+
+/// The key for region boundaries works in every program, so `world_view_bevy` takes care of it.
+fn use_key(keys: Keys, mut overlays: Overlays) {
+    if keys.just_pressed(KeyCode::KeyC) {
+        let is_shown = overlays.has(Overlay::TopographicMap);
+        overlays.set(Overlay::TopographicMap, !is_shown);
+    }
 }
 
 /// A click next to the menu closes it, and so does the Escape key.
@@ -194,6 +210,7 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<InputFocus>()
             .init_resource::<RegionView>()
+            .init_resource::<Topography>()
             .add_plugins(OverlaysPlugin)
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn_empty().with_children(spawn_overlay_menu);
@@ -267,31 +284,58 @@ mod tests {
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(other));
     }
 
+    /// Whether the switch of an overlay is on.
+    fn is_on(app: &mut App, overlay: Overlay) -> bool {
+        let world = app.world_mut();
+        let mut switches = world.query::<(&Overlay, Has<Checked>)>();
+        let found = switches.iter(world).find(|(it, _)| **it == overlay);
+        found.unwrap().1
+    }
+
+    fn shown(app: &mut App) -> [bool; 2] {
+        app.update();
+        let shown = Overlay::ALL.map(|overlay| is_on(app, overlay));
+        let light = find::<Light>(app);
+        let world = app.world();
+        let color = world.get::<BackgroundColor>(light).unwrap().0;
+        assert_eq!(color, if shown.contains(&true) { GREEN } else { MUTED });
+        let has_borders = world.resource::<RegionView>().has_borders;
+        assert_eq!(
+            shown,
+            [has_borders, world.resource::<Topography>().is_shown]
+        );
+        shown
+    }
+
+    fn switch_to(app: &mut App, overlay: Overlay, value: bool) {
+        let world = app.world_mut();
+        let mut switches = world.query::<(Entity, &Overlay)>();
+        let found = switches.iter(world).find(|(_, it)| **it == overlay);
+        let source = found.unwrap().0;
+        world.trigger(ValueChange {
+            source,
+            value,
+            is_final: true,
+        });
+    }
+
     #[test]
-    fn a_switch_turns_region_boundaries_on_and_off() {
+    fn switches_turn_overlays_on_and_off() {
         let mut app = app();
-        let shown = |app: &mut App| {
-            app.update();
-            let [switch, light] = [find::<Overlay>(app), find::<Light>(app)];
-            let world = app.world();
-            let is_on = world.get::<Checked>(switch).is_some();
-            let color = world.get::<BackgroundColor>(light).unwrap().0;
-            assert_eq!(color, if is_on { GREEN } else { MUTED });
-            assert_eq!(world.resource::<RegionView>().has_borders, is_on);
-            is_on
-        };
-        assert!(shown(&mut app));
-        for value in [false, true] {
-            let source = find::<Overlay>(&mut app);
-            app.world_mut().trigger(ValueChange {
-                source,
-                value,
-                is_final: true,
-            });
-            assert_eq!(shown(&mut app), value);
-        }
-        // The same goes for the key, which is not part of this.
-        app.world_mut().resource_mut::<RegionView>().has_borders = false;
-        assert!(!shown(&mut app));
+        assert_eq!(shown(&mut app), [true, false]);
+        switch_to(&mut app, Overlay::TopographicMap, true);
+        assert_eq!(shown(&mut app), [true, true]);
+        switch_to(&mut app, Overlay::RegionBoundaries, false);
+        assert_eq!(shown(&mut app), [false, true]);
+        switch_to(&mut app, Overlay::TopographicMap, false);
+        assert_eq!(shown(&mut app), [false, false]);
+
+        // Keys do the same. The one for region boundaries isn't part of this.
+        app.world_mut().resource_mut::<RegionView>().has_borders = true;
+        assert_eq!(shown(&mut app), [true, false]);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyC);
+        assert_eq!(shown(&mut app), [true, true]);
     }
 }

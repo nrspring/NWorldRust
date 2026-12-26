@@ -17,6 +17,7 @@ use crate::{
     grid::smooth_step,
     map::Terrain,
     picture::{SUN, color},
+    topography::Topography,
 };
 
 /// What surrounds the map, and fills the window until there is one.
@@ -62,6 +63,7 @@ pub struct Air {
     haze: Vec3,
     clear: f32,
     sight: f32,
+    gray: f32,
 }
 
 impl Air {
@@ -74,7 +76,13 @@ impl Air {
             haze: linear(HAZE),
             clear: distance,
             sight: SIGHT * map.element_product().sqrt(),
+            gray: 0.0,
         }
+    }
+
+    /// The same, but everything that is seen through it is gray.
+    pub fn gray(self) -> Self {
+        Self { gray: 1.0, ..self }
     }
 }
 
@@ -155,8 +163,12 @@ fn spawn_sky(
     ));
 }
 
-fn show_air(viewpoint: Res<Viewpoint>, mut materials: ResMut<Assets<SkyMaterial>>) {
-    let air = Air::new(viewpoint.map(), viewpoint.tilt(), viewpoint.distance());
+fn show_air(
+    viewpoint: Res<Viewpoint>,
+    topography: Res<Topography>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    let air = topography.air(&viewpoint);
     let outdated: Vec<_> = materials
         .iter()
         .filter(|(_, material)| material.around.air != air)

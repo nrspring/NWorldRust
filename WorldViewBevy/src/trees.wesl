@@ -11,6 +11,7 @@ import package::land::{
 import package::noise::{random, noise};
 import package::regions::{region_at, with_region_color, with_glow};
 import package::sunlight::sunlight_at;
+import package::topography::is_topographic;
 
 /// How many places for a tree there are along one side of a map pixel. `trees.rs` has the same
 /// number.
@@ -65,6 +66,10 @@ fn vertex(
     out.world = vec3(0.0);
     out.up = vec3(0.0, 1.0, 0.0);
     out.color = vec3(0.0);
+    if is_topographic() {
+        // They would hide the lines.
+        return out;
+    }
 
     // Every place on the map has its own numbers, whichever tile it is on.
     let half_map = look.size / 2.0;

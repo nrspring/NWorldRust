@@ -3,7 +3,14 @@
 
 use bevy::{prelude::*, ui::RelativeCursorPosition};
 
-use crate::{Step, camera::Viewpoint, map::WorldMap, picture::MapPictures, widgets::Footer};
+use crate::{
+    Step,
+    camera::Viewpoint,
+    map::WorldMap,
+    picture::MapPictures,
+    topography::{self, Topography},
+    widgets::Footer,
+};
 
 /// Length of the longer side of the minimap, in window pixels.
 const LONG_SIDE: f32 = 220.0;
@@ -35,7 +42,9 @@ impl Plugin for MinimapPlugin {
                 show_map
                     .in_set(Step::Show)
                     .run_if(resource_exists::<WorldMap>)
-                    .run_if(resource_changed::<MapPictures>),
+                    .run_if(
+                        resource_changed::<MapPictures>.or_else(resource_changed::<Topography>),
+                    ),
             );
     }
 }
@@ -94,6 +103,8 @@ fn stay_above_footer(
 fn show_map(
     map: Res<WorldMap>,
     pictures: Res<MapPictures>,
+    topography: Res<Topography>,
+    mut images: ResMut<Assets<Image>>,
     mut frame: Single<&mut Node, (With<Frame>, Without<Minimap>)>,
     minimap: Single<(&mut Node, &mut ImageNode), With<Minimap>>,
 ) {
@@ -101,7 +112,11 @@ fn show_map(
     let (mut node, mut picture) = minimap.into_inner();
     node.width = px(size.x);
     node.height = px(size.y);
-    picture.image = pictures.colors.clone();
+    picture.image = match topography.is_shown {
+        // Sharp enough for windows that have two pixels of the screen for each of theirs.
+        true => images.add(topography::small_picture(&map, (2.0 * size).as_uvec2())),
+        false => pictures.colors.clone(),
+    };
     frame.display = Display::Flex;
 }
 

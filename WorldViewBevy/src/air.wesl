@@ -11,6 +11,16 @@ struct Air {
     clear: f32,
     /// How much further away things are when about two thirds of what is seen there is haze.
     sight: f32,
+    /// 1 if everything is gray, as on a topographic map, and 0 otherwise.
+    gray: f32,
+}
+
+/// How bright red, green and blue are for the eye.
+const BRIGHTNESS: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
+
+/// The color as it has to be shown, which can mean without any color.
+fn toned(color: vec3<f32>, air: Air) -> vec3<f32> {
+    return mix(color, vec3(dot(color, BRIGHTNESS)), air.gray);
 }
 
 /// The color of the sky around the sun, and how much of it there is.
@@ -29,11 +39,15 @@ fn through_air(color: vec3<f32>, way: vec3<f32>, sun: vec3<f32>, air: Air) -> ve
     let distance = max(length(way) - air.clear, 0.0);
     let share = 1.0 - exp(-pow(distance / air.sight, 1.5));
     let flat = normalize(vec3(way.x, 0.0, way.z) + vec3(1e-5));
-    return mix(color, sky(flat, sun, air), share * air.amount);
+    return toned(mix(color, sky(flat, sun, air), share * air.amount), air);
 }
 
 /// The color of water that mirrors the sky. The flatter one looks at it, the more it does.
 fn mirror(color: vec3<f32>, way: vec3<f32>, up: vec3<f32>, sun: vec3<f32>, air: Air) -> vec3<f32> {
+    if air.gray > 0.0 {
+        // It would be as bright as land in some places.
+        return color;
+    }
     let direction = normalize(way);
     let facing = max(dot(-direction, up), 0.0);
     let share = 0.02 + 0.75 * pow(1.0 - facing, 5.0);

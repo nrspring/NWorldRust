@@ -3,6 +3,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
+import package::air::toned;
 import package::land::{look, height_at};
 
 /// How large the discs are for small, medium and large deposits, as a radius in window pixels.
@@ -117,5 +118,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     color = mix(color, INK, clamp(0.5 + (outside + 0.02) / pixel, 0.0, 1.0));
     let body = clamp(0.5 - (outside - 0.06) / pixel, 0.0, 1.0);
     let shadow = 0.35 * (1.0 - smoothstep(0.0, 0.3, outside));
-    return vec4(color, max(body, shadow));
+    return vec4(toned(color, look.air), max(body, shadow));
 }
