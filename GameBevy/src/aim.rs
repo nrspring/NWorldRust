@@ -1,13 +1,14 @@
 //! Choosing a place on the map with the mouse. A ring on the ground shows where something would be,
 //! and a card at the bottom says why it can't be there. `site.rs` has what is special about cities,
-//! `placing.rs` what is special about people, and `sawmills.rs` what is special about sawmills.
+//! `placing.rs` what is special about people, and `extractors.rs` what is special about buildings
+//! such as mines.
 
 use bevy::prelude::*;
 use world_view_bevy::{
     Step as Phase,
     camera::Viewpoint,
     controls::Pointer,
-    map::WorldMap,
+    map::{Deposit, WorldMap},
     mark::{Mark, Marked, Shape},
     widgets::{MUTED, WARNING, text},
 };
@@ -15,13 +16,13 @@ use world_view_bevy::{
 use crate::{
     day::Day,
     destroying::Destroying,
+    extractors::{self, Surroundings},
     founding::{Founding, Step},
     game::Game,
     ground,
     moves::Travel,
     placing,
     roadblocks::{self, Blocking},
-    sawmills::{self, Surroundings},
     site,
 };
 
@@ -88,9 +89,11 @@ pub struct Aim {
 }
 
 impl Aim {
+    /// What a step has to do with a place. There may also be a deposit that the player points at.
     fn at(
         step: Step,
         cursor: Vec2,
+        deposit: Option<Deposit>,
         map: &WorldMap,
         day: &Day,
         surroundings: &Surroundings,
@@ -98,11 +101,14 @@ impl Aim {
         let place = match step {
             Step::Site => Some(site::middle_near(map, day, cursor)),
             Step::Place(_) => Some(placing::spot_at(map, day, cursor)),
-            Step::Sawmill => Some(sawmills::spot_at(map, day, surroundings, cursor)),
+            Step::Extractor(kind) => {
+                let spot = extractors::spot_at(map, day, surroundings, kind, cursor, deposit);
+                Some(spot)
+            }
             _ => None,
         };
-        let note = match &place {
-            Some(Ok(place)) if step == Step::Sawmill => sawmills::owner_note(map, day, *place),
+        let note = match (step, &place) {
+            (Step::Extractor(_), Some(Ok(place))) => extractors::owner_note(map, day, *place),
             _ => None,
         };
         let region = match &place {
@@ -153,7 +159,7 @@ fn take_aim(
 ) {
     let is_wanted = matches!(
         founding.step,
-        Some(Step::Site | Step::Place(_) | Step::Sawmill)
+        Some(Step::Site | Step::Place(_) | Step::Extractor(_))
     );
     let is_wanted = is_wanted && pointer.is_on_map();
     let place = is_wanted.then(|| pointer.place(&viewpoint, &map)).flatten();
@@ -162,8 +168,16 @@ fn take_aim(
     if aim.cursor == cursor && !founding.is_changed() {
         return;
     }
+    let deposit = match (founding.step, pointer.position(), place) {
+        (Some(Step::Extractor(kind)), Some(in_window), Some(place)) => {
+            surroundings.deposit_at(kind, in_window, place, &viewpoint, &map)
+        }
+        _ => None,
+    };
     aim.set_if_neq(match (founding.step, cursor) {
-        (Some(step), Some(cursor)) => Aim::at(step, cursor, &map, game.day(), &surroundings),
+        (Some(step), Some(cursor)) => {
+            Aim::at(step, cursor, deposit, &map, game.day(), &surroundings)
+        }
         _ => Aim::default(),
     });
 }
@@ -185,7 +199,7 @@ fn show_ring(
     };
     let good_ring = match founding.step {
         Some(Step::Site) => site::RING,
-        Some(Step::Sawmill) => sawmills::RING,
+        Some(Step::Extractor(kind)) => extractors::ring(kind),
         _ => placing::RING,
     };
     mark.set_if_neq(Mark(match (&aim.place, aim.cursor) {

@@ -18,7 +18,7 @@ use crate::{
     calendar::Date,
     data_folder,
     day::{self, Bridge, Day, RoadEnd},
-    ground, json,
+    extractors, ground, json,
 };
 
 /// The file with the current day, and the folder with the files of all days.
@@ -127,10 +127,11 @@ impl Game {
         Ok(result)
     }
 
-    /// Finds out which regions the cities and sawmills are in on this map. Somebody may have
+    /// Finds out which regions the cities and mines are in on this map. Somebody may have
     /// replaced it since the last time, and regions have other numbers on every map. Those who
     /// would be in the sea now have to be placed again, and nobody can say anymore where the roads
-    /// were, or which regions somebody has claimed. Sawmills are gone where there can't be any now.
+    /// were, or which regions somebody has claimed. Buildings such as mines are gone where there
+    /// can't be any now.
     pub fn survey(&mut self, map: &WorldMap) -> Result<(), String> {
         let division = Some(ground::division(map));
         let find_places = |day: &mut Day| {
@@ -142,11 +143,13 @@ impl Game {
                 person.place = person.place.filter(|it| can_stand((*it).into()));
             }
             let mut taken = HashSet::new();
-            day.sawmills.retain_mut(|mill| {
-                let is_dry = ground::check(map, mill.place()).is_ok();
-                let region = ground::region_at(map, mill.place()).filter(|_| is_dry);
-                mill.region = region.unwrap_or(mill.region);
-                region.is_some_and(|region| taken.insert(region))
+            day.extractors.retain_mut(|extractor| {
+                let (kind, place) = (extractor.kind, extractor.place());
+                let is_good =
+                    ground::check(map, place).is_ok() && extractors::has_supply(map, extractor);
+                let region = ground::region_at(map, place).filter(|_| is_good);
+                extractor.region = region.unwrap_or(extractor.region);
+                region.is_some_and(|region| taken.insert((kind, region)))
             });
             if day.division != division {
                 day.bridges.clear();
@@ -212,7 +215,11 @@ pub mod tests {
     use world_view_bevy::region::RegionKind;
 
     use super::*;
-    use crate::{data_folder::tests::Folder, day::tests::founded, founding::tests::map};
+    use crate::{
+        data_folder::tests::Folder,
+        day::{ExtractorKind, tests::founded},
+        founding::tests::map,
+    };
 
     /// A game that is saved in a folder, with everything that the player has to begin with.
     pub fn founded_game(folder: &Folder) -> Game {
@@ -308,17 +315,21 @@ pub mod tests {
             assert_eq!(game.day.people[0].place.is_some(), stays);
         }
 
-        // Neither can a sawmill, and there is only one in each region.
+        // Neither can a sawmill, and there is only one in each region. A mine needs a deposit.
         game.change(|day| {
             for (region, x) in [20.0, 180.0, 40.0].into_iter().enumerate() {
-                day.build_sawmill(Vec2::new(x, 60.0), 3.0, region as u16)?;
+                let place = Vec2::new(x, 60.0);
+                day.build_extractor(ExtractorKind::Sawmill, place, 3.0, region as u16)?;
+                day.build_extractor(ExtractorKind::IronMine, place, 3.0, region as u16)?;
             }
             Ok(())
         })
         .unwrap();
         game.survey(&map()).unwrap();
-        let mills = game.day.sawmills.iter().map(|it| (it.x, it.region));
-        assert_eq!(mills.collect::<Vec<_>>(), [(20.0, land.raw())]);
+        let left = game.day.extractors.iter();
+        let left = left.map(|it| (it.kind, it.x, it.region));
+        let sawmill = (ExtractorKind::Sawmill, 20.0, land.raw());
+        assert_eq!(left.collect::<Vec<_>>(), [sawmill]);
 
         // Claims are only for the regions of the same map.
         game.change(|day| day.claim_region(5)).unwrap();

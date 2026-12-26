@@ -4,6 +4,7 @@ import bevy_pbr::render::mesh_functions::get_world_from_local;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import package::air::{through_air, mirror};
+import package::brush::under_brush;
 import package::land::{
     look, HEIGHT_BITS, code_at, height_at, slope_at, cover_near, weather_in, light_on,
 };
@@ -163,7 +164,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // At sea, it is only a thin layer that some of the water shows through.
         amount = select(0.8 * pool, max(pool, 0.9 * amount), is_land);
     }
-    color = through_air(color, way, look.sun, look.air);
+    color = under_brush(through_air(color, way, look.sun, look.air), position);
     // The shadows of the rocks also fall on the bare ground between the patches.
     let shadow = 0.7 * in.up.x * f32(!is_oil);
     let hidden = 1.0 - (1.0 - amount) * (1.0 - shadow);

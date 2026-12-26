@@ -14,13 +14,13 @@ use world_view_bevy::{
 
 use crate::{
     day::Day,
+    extractors::Industry,
     game::Game,
     ids::PersonId,
     people::Somebody,
     radial::Selected,
     reach::{Goal, Reach, Works},
     roads::SavedRoad,
-    sawmills::Mill,
     subject::Subject,
     walks::{Walk, WalksPlugin},
 };
@@ -70,7 +70,7 @@ struct Built<'w, 's> {
     roads: Query<'w, 's, (&'static Road, Option<&'static SavedRoad>)>,
     bridges: Query<'w, 's, &'static Bridge>,
     cities: Query<'w, 's, &'static City>,
-    mills: Query<'w, 's, (&'static Model, &'static Shape), With<Mill>>,
+    industry: Query<'w, 's, (&'static Model, &'static Shape), With<Industry>>,
 }
 
 impl Built<'_, '_> {
@@ -82,14 +82,14 @@ impl Built<'_, '_> {
             roads.filter(|(road, saved)| road.look == RoadLook::Built && !is_blocked(*saved));
         let bridges = self.bridges.iter();
         let bridges = bridges.filter(|it| it.look == RoadLook::Built);
-        let mills = self.mills.iter();
+        let industry = self.industry.iter();
         Works {
             roads: roads
                 .filter_map(|(it, _)| Some((it.kind, self.plans.line(it.segment)?)))
                 .collect(),
             bridges: bridges.map(|it| it.crossing).collect(),
             cities: self.cities.iter().cloned().collect(),
-            buildings: mills.map(|(model, shape)| model.circle(shape)).collect(),
+            buildings: industry.map(|(model, shape)| model.circle(shape)).collect(),
         }
     }
 }

@@ -3,12 +3,12 @@
 
 use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
-use world_view_bevy::roads::RoadKind;
+use world_view_bevy::{map::Mineral, roads::RoadKind};
 
 use crate::{
     calendar::Date,
     colors::CountryColor,
-    ids::{BridgeId, CityId, CountryId, PersonId, SawmillId, TitleTypeId},
+    ids::{BridgeId, CityId, CountryId, ExtractorId, PersonId, TitleTypeId},
     names::{self, LONG, SHORT},
 };
 
@@ -27,7 +27,7 @@ pub const MOVES: f32 = 150.0;
 
 const NO_COUNTRY: &str = "There is no such country.";
 const NO_CITY: &str = "There is no such city.";
-const NO_SAWMILL: &str = "There is no such sawmill.";
+const NO_EXTRACTOR: &str = "There is no such building.";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Day {
@@ -47,8 +47,9 @@ pub struct Day {
     /// The regions that countries have without a city there.
     #[serde(default)]
     pub claims: Vec<Claim>,
-    #[serde(default)]
-    pub sawmills: Vec<Sawmill>,
+    /// Files from before there were others only have sawmills.
+    #[serde(default, alias = "sawmills")]
+    pub extractors: Vec<Extractor>,
     #[serde(default)]
     pub bridges: Vec<Bridge>,
     /// All pieces of roads and paths.
@@ -182,37 +183,108 @@ pub struct Claim {
     pub country: CountryId,
 }
 
-/// A sawmill. It doesn't say whose it is, because it always belongs to whoever owns its region, no
-/// matter who has built it.
+/// A building that takes a resource from the land, such as a sawmill or a mine. It doesn't say
+/// whose it is, because it always belongs to whoever owns its region, no matter who has built it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Sawmill {
-    pub id: SawmillId,
-    pub size: MillSize,
+pub struct Extractor {
+    pub id: ExtractorId,
+    #[serde(default)]
+    pub kind: ExtractorKind,
+    pub size: ExtractorSize,
     /// Where it stands, as a map position.
     pub x: f32,
     pub y: f32,
     /// Where its front faces, as an angle clockwise from north.
     pub heading: f32,
-    /// The region there, as the map has it. There is never more than one in each.
+    /// The region there, as the map has it. There is never more than one of each kind in it.
     pub region: u16,
 }
 
-impl Sawmill {
+impl Extractor {
     pub fn place(&self) -> Vec2 {
         Vec2::new(self.x, self.y)
     }
 }
 
-/// How large a sawmill is. All of them are small at first.
+/// There is one for each resource that the land has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractorKind {
+    /// For a while, there were only these.
+    #[default]
+    Sawmill,
+    Quarry,
+    IronMine,
+    SulphurMine,
+    OilWell,
+}
+
+impl ExtractorKind {
+    pub const ALL: [Self; 5] = [
+        Self::Sawmill,
+        Self::Quarry,
+        Self::IronMine,
+        Self::SulphurMine,
+        Self::OilWell,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sawmill => "Sawmill",
+            Self::Quarry => "Quarry",
+            Self::IronMine => "Iron mine",
+            Self::SulphurMine => "Sulphur mine",
+            Self::OilWell => "Oil well",
+        }
+    }
+
+    /// What it is called in the middle of a sentence.
+    pub fn noun(self) -> String {
+        self.name().to_lowercase()
+    }
+
+    /// The same for one of them, whichever that is.
+    pub fn one(self) -> String {
+        let article = match self {
+            Self::Sawmill | Self::Quarry | Self::SulphurMine => "a",
+            Self::IronMine | Self::OilWell => "an",
+        };
+        format!("{article} {}", self.noun())
+    }
+
+    /// All of them, at the beginning of a sentence.
+    pub fn many(self) -> &'static str {
+        match self {
+            Self::Sawmill => "Sawmills",
+            Self::Quarry => "Quarries",
+            Self::IronMine => "Iron mines",
+            Self::SulphurMine => "Sulphur mines",
+            Self::OilWell => "Oil wells",
+        }
+    }
+
+    /// What it takes from the ground. Wood doesn't come from there.
+    pub fn mineral(self) -> Option<Mineral> {
+        match self {
+            Self::Sawmill => None,
+            Self::Quarry => Some(Mineral::Stone),
+            Self::IronMine => Some(Mineral::Iron),
+            Self::SulphurMine => Some(Mineral::Sulphur),
+            Self::OilWell => Some(Mineral::Oil),
+        }
+    }
+}
+
+/// How large an extractor is. All of them are small at first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MillSize {
+pub enum ExtractorSize {
     Small,
     Medium,
     Large,
 }
 
-impl MillSize {
+impl ExtractorSize {
     pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
 
     pub fn name(self) -> &'static str {
@@ -335,7 +407,7 @@ impl Day {
             people: Vec::new(),
             cities: Vec::new(),
             claims: Vec::new(),
-            sawmills: Vec::new(),
+            extractors: Vec::new(),
             bridges: Vec::new(),
             roads: Vec::new(),
             division: None,
@@ -394,8 +466,8 @@ impl Day {
         self.cities.iter().find(|it| it.id == id)
     }
 
-    pub fn sawmill(&self, id: SawmillId) -> Option<&Sawmill> {
-        self.sawmills.iter().find(|it| it.id == id)
+    pub fn extractor(&self, id: ExtractorId) -> Option<&Extractor> {
+        self.extractors.iter().find(|it| it.id == id)
     }
 
     /// The country that a region belongs to: the one with a city in it, or otherwise the one that
@@ -441,11 +513,12 @@ impl Day {
         }
     }
 
-    /// Says why there can't be another sawmill in a region, if that is so. It doesn't matter whose
-    /// region that is. Somebody else has to find out whether there are any woods.
-    pub fn check_sawmill(&self, region: u16) -> Result<(), String> {
-        match self.sawmills.iter().any(|it| it.region == region) {
-            true => Err("There is a sawmill in this region already.".into()),
+    /// Says why there can't be another extractor of a kind in a region, if that is so. It doesn't
+    /// matter whose region that is. Somebody else has to find out whether there is anything for it.
+    pub fn check_extractor(&self, kind: ExtractorKind, region: u16) -> Result<(), String> {
+        let is_there = |it: &Extractor| it.kind == kind && it.region == region;
+        match self.extractors.iter().any(is_there) {
+            true => Err(format!("There is {} in this region already.", kind.one())),
             false => Ok(()),
         }
     }
@@ -624,18 +697,20 @@ impl Day {
         Ok(())
     }
 
-    /// Builds a small sawmill. It belongs to whoever owns the region.
-    pub fn build_sawmill(
+    /// Builds a small extractor. It belongs to whoever owns the region.
+    pub fn build_extractor(
         &mut self,
+        kind: ExtractorKind,
         place: Vec2,
         heading: f32,
         region: u16,
-    ) -> Result<SawmillId, String> {
-        self.check_sawmill(region)?;
-        let id = SawmillId::new();
-        self.sawmills.push(Sawmill {
+    ) -> Result<ExtractorId, String> {
+        self.check_extractor(kind, region)?;
+        let id = ExtractorId::new();
+        self.extractors.push(Extractor {
             id,
-            size: MillSize::Small,
+            kind,
+            size: ExtractorSize::Small,
             x: place.x,
             y: place.y,
             heading,
@@ -644,13 +719,14 @@ impl Day {
         Ok(id)
     }
 
-    /// Makes a sawmill as large as the next size, unless it belongs to another country.
-    pub fn upgrade_sawmill(&mut self, id: SawmillId) -> Result<(), String> {
-        let mill = self.sawmill(id).ok_or(NO_SAWMILL)?;
-        self.check_region(Some(mill.region))?;
-        let next = mill.size.next().ok_or("It is as large as it can get.")?;
-        for mill in self.sawmills.iter_mut().filter(|it| it.id == id) {
-            mill.size = next;
+    /// Makes an extractor as large as the next size, unless it belongs to another country.
+    pub fn upgrade_extractor(&mut self, id: ExtractorId) -> Result<(), String> {
+        let extractor = self.extractor(id).ok_or(NO_EXTRACTOR)?;
+        self.check_region(Some(extractor.region))?;
+        let next = extractor.size.next();
+        let next = next.ok_or("It is as large as it can get.")?;
+        for extractor in self.extractors.iter_mut().filter(|it| it.id == id) {
+            extractor.size = next;
         }
         Ok(())
     }
@@ -695,11 +771,11 @@ impl Day {
         Ok(())
     }
 
-    /// Destroys a sawmill, unless it belongs to another country.
-    pub fn destroy_sawmill(&mut self, id: SawmillId) -> Result<(), String> {
-        let mill = self.sawmill(id).ok_or(NO_SAWMILL)?;
-        self.check_region(Some(mill.region))?;
-        self.sawmills.retain(|it| it.id != id);
+    /// Destroys an extractor, unless it belongs to another country.
+    pub fn destroy_extractor(&mut self, id: ExtractorId) -> Result<(), String> {
+        let extractor = self.extractor(id).ok_or(NO_EXTRACTOR)?;
+        self.check_region(Some(extractor.region))?;
+        self.extractors.retain(|it| it.id != id);
         Ok(())
     }
 
@@ -902,11 +978,12 @@ pub mod tests {
             ..GROUND
         };
         let second = day.found_city("Aldhaven", ground).unwrap();
-        let mill = day.build_sawmill(SPOT, 3.0, 5).unwrap();
+        let quarry = day.build_extractor(ExtractorKind::Quarry, SPOT, 3.0, 5);
+        let quarry = quarry.unwrap();
         day.destroy_city(second).unwrap();
         assert_eq!((day.cities.len(), day.population_of(aldoria)), (1, 10_000));
         assert_eq!(day.owner_of(5).unwrap().id, aldoria);
-        assert_eq!(day.sawmills.len(), 1);
+        assert_eq!(day.extractors.len(), 1);
         assert!(day.destroy_city(second).is_err());
 
         // Others can't do any of that.
@@ -914,14 +991,14 @@ pub mod tests {
         let before = day.clone();
         let error = day.destroy_city(first).unwrap_err();
         assert_eq!(error, "Port Aldor belongs to Aldoria.");
-        let error = day.destroy_sawmill(mill).unwrap_err();
+        let error = day.destroy_extractor(quarry).unwrap_err();
         assert_eq!(error, "This region belongs to Aldoria.");
         assert_eq!(day, before);
         // From now on, there is no need for a city.
         day.choose_country(aldoria).unwrap();
-        day.destroy_sawmill(mill).unwrap();
+        day.destroy_extractor(quarry).unwrap();
         day.destroy_city(first).unwrap();
-        assert!(day.cities.is_empty() && day.sawmills.is_empty());
+        assert!(day.cities.is_empty() && day.extractors.is_empty());
         assert_eq!(day.regions_of(aldoria).count(), 2);
         assert_eq!(day.missing(), None);
     }
@@ -997,51 +1074,73 @@ pub mod tests {
     }
 
     #[test]
-    fn a_sawmill_belongs_to_whoever_owns_the_region() {
+    fn an_extractor_belongs_to_whoever_owns_the_region() {
+        const KIND: ExtractorKind = ExtractorKind::IronMine;
+
         let mut day = founded();
         let aldoria = day.player.unwrap();
         day.found_country("Borduria", CountryColor::ALL[1]).unwrap();
         let borduria = day.player.unwrap();
         // They can build one in a region of others, but then it isn't theirs.
         let region = GROUND.region.unwrap();
-        let mill = day.build_sawmill(SPOT, 3.0, region).unwrap();
-        let expected = (MillSize::Small, SPOT, region);
-        let built = day.sawmills[0];
-        assert_eq!((built.size, built.place(), built.region), expected);
+        let mine = day.build_extractor(KIND, SPOT, 3.0, region).unwrap();
+        let expected = (KIND, ExtractorSize::Small, SPOT, region);
+        let built = day.extractors[0];
+        assert_eq!(
+            (built.kind, built.size, built.place(), built.region),
+            expected
+        );
         let before = day.clone();
-        let error = day.build_sawmill(SPOT, 3.0, region).unwrap_err();
-        assert_eq!(error, "There is a sawmill in this region already.");
-        let error = day.upgrade_sawmill(mill).unwrap_err();
+        let error = day.build_extractor(KIND, SPOT, 3.0, region).unwrap_err();
+        assert_eq!(error, "There is an iron mine in this region already.");
+        let error = day.upgrade_extractor(mine).unwrap_err();
         assert_eq!(error, "This region belongs to Aldoria.");
         assert_eq!(day, before);
 
         day.choose_country(aldoria).unwrap();
-        day.upgrade_sawmill(mill).unwrap();
-        assert_eq!(day.sawmill(mill).unwrap().size, MillSize::Medium);
+        day.upgrade_extractor(mine).unwrap();
+        assert_eq!(day.extractor(mine).unwrap().size, ExtractorSize::Medium);
         // It goes with the region.
         day.assign_city(day.cities[0].id, borduria).unwrap();
-        assert!(day.upgrade_sawmill(mill).is_err());
+        assert!(day.upgrade_extractor(mine).is_err());
         day.choose_country(borduria).unwrap();
-        day.upgrade_sawmill(mill).unwrap();
-        assert_eq!(day.sawmill(mill).unwrap().size, MillSize::Large);
-        assert!(day.upgrade_sawmill(mill).is_err());
-        assert!(day.upgrade_sawmill(SawmillId::new()).is_err());
+        day.upgrade_extractor(mine).unwrap();
+        assert_eq!(day.extractor(mine).unwrap().size, ExtractorSize::Large);
+        assert!(day.upgrade_extractor(mine).is_err());
+        assert!(day.upgrade_extractor(ExtractorId::new()).is_err());
 
         // Where nobody lives, there can be one as well.
-        let other = day.build_sawmill(SPOT, 3.0, region + 1).unwrap();
-        day.upgrade_sawmill(other).unwrap();
-        assert_eq!(day.next().sawmills, day.sawmills);
+        let other = day.build_extractor(KIND, SPOT, 3.0, region + 1).unwrap();
+        day.upgrade_extractor(other).unwrap();
+        // One of another kind isn't in the way.
+        for kind in ExtractorKind::ALL.into_iter().filter(|it| *it != KIND) {
+            day.build_extractor(kind, SPOT, 3.0, region).unwrap();
+            assert!(day.check_extractor(kind, region).is_err());
+        }
+        assert_eq!(day.next().extractors, day.extractors);
+    }
+
+    #[test]
+    fn older_files_only_have_sawmills() {
+        let mut day = founded();
+        for kind in [ExtractorKind::Sawmill, ExtractorKind::OilWell] {
+            day.build_extractor(kind, SPOT, 3.0, 5).unwrap();
+        }
         let mut json = serde_json::to_value(&day).unwrap();
-        assert_eq!(json["sawmills"][0]["size"], "large");
-        assert_eq!(serde_json::from_value::<Day>(json.clone()).unwrap(), day);
-        // Older files have none.
-        json.as_object_mut().unwrap().remove("sawmills").unwrap();
-        assert!(
-            serde_json::from_value::<Day>(json)
-                .unwrap()
-                .sawmills
-                .is_empty()
-        );
+        let kinds = [0, 1].map(|it| json["extractors"][it]["kind"].clone());
+        assert_eq!(kinds, ["sawmill", "oil_well"]);
+        let read = |json: &serde_json::Value| serde_json::from_value::<Day>(json.clone()).unwrap();
+        assert_eq!(read(&json), day);
+
+        let content = json.as_object_mut().unwrap();
+        let mut sawmills = content.remove("extractors").unwrap();
+        // The oldest ones don't even have these.
+        assert!(read(&json).extractors.is_empty());
+        let sawmills_then = sawmills.as_array_mut().unwrap();
+        sawmills_then.truncate(1);
+        sawmills_then[0].as_object_mut().unwrap().remove("kind");
+        json["sawmills"] = sawmills;
+        assert_eq!(read(&json).extractors, day.extractors[..1]);
     }
 
     #[test]

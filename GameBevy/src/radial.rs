@@ -1,4 +1,4 @@
-//! Labels around a city, a person or a sawmill that the player has clicked on. They say what
+//! Labels around a city, a person or a mine that the player has clicked on. They say what
 //! matters most about it, and one of them opens a dialog with the rest. A click elsewhere on the
 //! map closes them, and so does the Escape key. When somebody can go to where that click is, it
 //! sends them there.
@@ -17,6 +17,7 @@ use world_view_bevy::{
     figures::{Pose, figure_at},
     map::WorldMap,
     models::{Model, Shape, first_in_sight},
+    roads::Footprint,
     sight::{height_at, is_behind_land, meet},
     widgets::{BRASS, CoversMap, INK, LINE, MUTED, PAPER, WARNING, bold, pill_button, text},
 };
@@ -25,6 +26,8 @@ use crate::{
     aim::Aiming,
     blur::Disc,
     dialogs::DialogKeys,
+    extractor_dialog::{self, ExtractorDialogPlugin},
+    extractors::Industry,
     flag::small_flag,
     footer,
     founding::Founding,
@@ -33,8 +36,6 @@ use crate::{
     moves::{self, MovesPlugin, Travel, Travels},
     people::{self, Somebody},
     reach::Goal,
-    sawmill_dialog::{self, SawmillDialogPlugin},
-    sawmills::{self, Mill},
     signs::{self, Plate},
     subject::{About, Subject},
     subject_dialog::{self, SubjectDialogPlugin},
@@ -79,7 +80,7 @@ impl Plugin for RadialPlugin {
         app.init_resource::<Selected>()
             .init_resource::<Taken>()
             .init_resource::<Disc>()
-            .add_plugins((SubjectDialogPlugin, SawmillDialogPlugin, MovesPlugin))
+            .add_plugins((SubjectDialogPlugin, ExtractorDialogPlugin, MovesPlugin))
             .add_systems(Startup, spawn_layer)
             .add_systems(
                 Update,
@@ -141,7 +142,16 @@ pub struct Subjects<'w, 's> {
     map: Res<'w, WorldMap>,
     figures: Query<'w, 's, (&'static Somebody, &'static Model, &'static Shape)>,
     cities: Query<'w, 's, (&'static Town, &'static City)>,
-    mills: Query<'w, 's, (&'static Mill, &'static Model, Option<&'static Shape>)>,
+    industry: Query<
+        'w,
+        's,
+        (
+            &'static Industry,
+            &'static Model,
+            &'static Footprint,
+            Option<&'static Shape>,
+        ),
+    >,
     /// The names over them.
     plates: Query<
         'w,
@@ -156,7 +166,7 @@ pub struct Subjects<'w, 's> {
     >,
     people_names: Query<'w, 's, &'static people::Anchor>,
     city_names: Query<'w, 's, &'static towns::Anchor>,
-    mill_signs: Query<'w, 's, &'static supply::Anchor>,
+    alerts: Query<'w, 's, &'static supply::Anchor>,
 }
 
 impl Subjects<'_, '_> {
@@ -168,14 +178,14 @@ impl Subjects<'_, '_> {
         person
             .map(|(id, _)| Subject::Person(id))
             .or_else(|| self.named_at(cursor))
-            .or_else(|| self.mill_at(cursor))
+            .or_else(|| self.extractor_at(cursor))
     }
 
-    /// A city or a sawmill, if the cursor is on it or on the sign over it.
+    /// A city or a building such as a mine, if the cursor is on it or on the sign over it.
     pub fn building_at(&self, cursor: Vec2) -> Option<Subject> {
         let named = self.named_at(cursor);
         let named = named.filter(|it| !matches!(it, Subject::Person(_)));
-        named.or_else(|| self.mill_at(cursor)).or_else(|| {
+        named.or_else(|| self.extractor_at(cursor)).or_else(|| {
             let place = meet(&self.map, self.viewpoint.sight(cursor))?.xz();
             let mut cities = self.cities.iter();
             let city = cities.find(|(_, city)| city.distance(place) <= 0.0)?;
@@ -191,12 +201,12 @@ impl Subjects<'_, '_> {
         reach.goal_near(&self.map, place.xz(), close)
     }
 
-    /// The sawmill that is right under the cursor.
-    fn mill_at(&self, cursor: Vec2) -> Option<Subject> {
-        let mills = self.mills.iter();
-        let mills = mills.filter_map(|(mill, model, shape)| Some((mill.0, model, shape?)));
+    /// The mine or whatever else is right under the cursor.
+    fn extractor_at(&self, cursor: Vec2) -> Option<Subject> {
+        let industry = self.industry.iter();
+        let models = industry.filter_map(|(it, model, _, shape)| Some((it.0, model, shape?)));
         let sight = self.viewpoint.sight(cursor);
-        first_in_sight(mills, sight, &self.map, 0.0).map(Subject::Sawmill)
+        first_in_sight(models, sight, &self.map, 0.0).map(Subject::Extractor)
     }
 
     fn named_at(&self, cursor: Vec2) -> Option<Subject> {
@@ -219,11 +229,11 @@ impl Subjects<'_, '_> {
         if let Some((town, _)) = city.and_then(|it| self.cities.get(it.0).ok()) {
             return Some(Subject::City(town.0));
         }
-        let mill = anchors.find_map(|it| self.mill_signs.get(*it).ok())?;
-        Some(Subject::Sawmill(mill.0))
+        let alert = anchors.find_map(|it| self.alerts.get(*it).ok())?;
+        Some(Subject::Extractor(alert.0))
     }
 
-    /// The city or the sawmill that is on the ground there, or close enough to it.
+    /// The city or the building that is on the ground there, or close enough to it.
     pub fn nearest_to(&self, cursor: Vec2) -> Option<Subject> {
         let place = meet(&self.map, self.viewpoint.sight(cursor))?;
         let easy = EASY / self.viewpoint.scale_at(place);
@@ -231,15 +241,17 @@ impl Subjects<'_, '_> {
             let reach = city.reach() + BESIDE;
             (Subject::City(town.0), city.middle(), reach)
         });
-        let mills = self.mills.iter().map(|(mill, model, _)| {
-            let subject = Subject::Sawmill(mill.0);
-            (subject, model.place, sawmills::REACH)
+        let industry = self.industry.iter().map(|(it, _, ground, _)| {
+            let subject = Subject::Extractor(it.0);
+            (subject, ground.center, ground.reach)
         });
-        let near = cities.chain(mills).filter_map(|(subject, middle, reach)| {
-            let distance = middle.distance(place.xz());
-            let is_near = distance < easy.max(reach);
-            is_near.then_some((subject, distance - reach))
-        });
+        let near = cities
+            .chain(industry)
+            .filter_map(|(subject, middle, reach)| {
+                let distance = middle.distance(place.xz());
+                let is_near = distance < easy.max(reach);
+                is_near.then_some((subject, distance - reach))
+            });
         Some(near.min_by(|a, b| a.1.total_cmp(&b.1))?.0)
     }
 
@@ -264,9 +276,9 @@ impl Subjects<'_, '_> {
                 let (_, city) = self.cities.iter().find(|it| it.0.0 == id)?;
                 around(city.middle(), city.reach())
             }
-            Subject::Sawmill(id) => {
-                let (_, model, _) = self.mills.iter().find(|it| it.0.0 == id)?;
-                around(model.place, sawmills::REACH)
+            Subject::Extractor(id) => {
+                let (_, _, ground, _) = self.industry.iter().find(|it| it.0.0 == id)?;
+                around(ground.center, ground.reach)
             }
             Subject::Person(id) => {
                 let (_, model, shape) = self.figures.iter().find(|it| it.0.0 == id)?;
@@ -464,7 +476,7 @@ fn spawn_label(
 
 fn open_dialog(_: On<Activate>, game: Res<Game>, selected: Res<Selected>, mut commands: Commands) {
     match selected.0 {
-        Some(Subject::Sawmill(id)) => commands.run_system_cached_with(sawmill_dialog::open, id),
+        Some(Subject::Extractor(id)) => commands.run_system_cached_with(extractor_dialog::open, id),
         Some(subject) => subject_dialog::open(&mut commands, game.day(), subject),
         None => {}
     }
@@ -664,17 +676,17 @@ mod tests {
     use crate::{
         data_folder::tests::Folder,
         day::{
-            Day,
+            Day, ExtractorKind,
             tests::{GROUND, SPOT},
         },
         dialogs::tests::{click, find, is_open, words_in},
+        extractors::tests::industry_app,
         founding::{
             self,
             tests::{app, click_at, day, press_on_map},
         },
         game::tests::founded_game,
         people::tests::load_figures,
-        sawmills::tests::mill_app,
     };
 
     fn radial_app(folder: &Folder) -> App {
@@ -758,20 +770,21 @@ mod tests {
     }
 
     #[test]
-    fn a_sawmill_has_labels_too() {
-        let folder = Folder::new("radial-mill");
-        let mut app = mill_app(&folder);
+    fn a_mine_has_labels_too() {
+        let folder = Folder::new("radial-mine");
+        let mut app = industry_app(&folder);
         let place = Vec2::new(30.0, 100.0);
         let mut game = app.world_mut().resource_mut::<Game>();
         let region = game.day().cities[0].region.unwrap();
-        let build = |day: &mut Day| day.build_sawmill(place, 3.0, region);
+        let build =
+            |day: &mut Day| day.build_extractor(ExtractorKind::IronMine, place, 3.0, region);
         let id = game.change(build).unwrap();
         app.update();
         // A click next to it is good enough.
         click_at(&mut app, place + Vec2::new(1.5, 0.0));
-        assert_eq!(selected(&app), Some(Subject::Sawmill(id)));
+        assert_eq!(selected(&app), Some(Subject::Extractor(id)));
         let expected = [
-            vec!["Sawmill"],
+            vec!["Iron mine"],
             vec!["Size", "Small"],
             vec!["More ..."],
             vec!["Aldoria"],
@@ -787,7 +800,7 @@ mod tests {
         let mut game = app.world_mut().resource_mut::<Game>();
         game.change(|day| {
             day.choose_country(day.countries[0].id)?;
-            day.upgrade_sawmill(id)
+            day.upgrade_extractor(id)
         })
         .unwrap();
         app.update();

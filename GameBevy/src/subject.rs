@@ -3,7 +3,7 @@
 use crate::{
     day::{Country, Day, MOVES},
     dialogs::{Fact, grouped},
-    ids::{CityId, CountryId, PersonId, SawmillId},
+    ids::{CityId, CountryId, ExtractorId, PersonId},
     supply,
 };
 
@@ -11,7 +11,8 @@ use crate::{
 pub enum Subject {
     City(CityId),
     Person(PersonId),
-    Sawmill(SawmillId),
+    /// A building that takes something from the land.
+    Extractor(ExtractorId),
 }
 
 /// What there is to say about it.
@@ -55,13 +56,14 @@ impl Subject {
                     trouble: None,
                 }
             }
-            Self::Sawmill(id) => {
-                let mill = day.sawmill(id)?;
+            Self::Extractor(id) => {
+                let extractor = day.extractor(id)?;
+                let is_offline = supply::check(day, extractor.region).is_err();
                 About {
-                    name: "Sawmill",
-                    country: day.owner_of(mill.region),
-                    facts: vec![("Size", mill.size.name().into())],
-                    trouble: supply::check(day, mill.region).err().map(|_| "Offline"),
+                    name: extractor.kind.name(),
+                    country: day.owner_of(extractor.region),
+                    facts: vec![("Size", extractor.size.name().into())],
+                    trouble: is_offline.then_some("Offline"),
                 }
             }
         })
@@ -72,7 +74,7 @@ impl Subject {
         match self {
             Self::City(id) => day.city(id).is_some(),
             Self::Person(id) => day.person(id).is_some_and(|it| it.place.is_some()),
-            Self::Sawmill(id) => day.sawmill(id).is_some(),
+            Self::Extractor(id) => day.extractor(id).is_some(),
         }
     }
 
@@ -81,7 +83,7 @@ impl Subject {
         match self {
             Self::City(id) => day.assign_city(id, country),
             Self::Person(id) => day.assign_person(id, country),
-            Self::Sawmill(_) => Err("It belongs to whoever owns the region.".into()),
+            Self::Extractor(_) => Err("It belongs to whoever owns the region.".into()),
         }
     }
 }

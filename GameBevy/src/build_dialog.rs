@@ -24,20 +24,21 @@ use world_view_bevy::{
 use crate::{
     aim::Aim,
     cards::{column, spawn_buttons},
-    day::{Day, MillSize},
+    day::{Day, ExtractorKind},
     destroying::Destroying,
     dialogs::{Close, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
+    extractor_dialog,
     founding::{Founding, GoBack, Step},
     game::Game,
     moves::Travel,
     roadblocks::Blocking,
     roads::Problem,
-    sawmill_dialog, tiles,
+    tiles,
 };
 
 /// How wide the dialog is, how wide a tile in it at least, and what is between them, in window
 /// pixels.
-const WIDTH: f32 = 700.0;
+const WIDTH: f32 = 1000.0;
 const NARROWEST: f32 = 180.0;
 const GAP: f32 = 12.0;
 
@@ -72,24 +73,37 @@ enum Item {
     Bridge,
     City,
     Individual,
-    Sawmill,
+    Extractor(ExtractorKind),
 }
 
 /// All of them, together with those that are like them.
 const GROUPS: [(&str, &[Item]); 3] = [
     ("Transport", &[Item::Road, Item::Path, Item::Bridge]),
     ("Population", &[Item::City, Item::Individual]),
-    ("Industry", &[Item::Sawmill]),
+    (
+        "Industry",
+        &[
+            Item::Extractor(ExtractorKind::Sawmill),
+            Item::Extractor(ExtractorKind::Quarry),
+            Item::Extractor(ExtractorKind::IronMine),
+            Item::Extractor(ExtractorKind::SulphurMine),
+            Item::Extractor(ExtractorKind::OilWell),
+        ],
+    ),
 ];
 
 impl Item {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 10] = [
         Self::Road,
         Self::Path,
         Self::Bridge,
         Self::City,
         Self::Individual,
-        Self::Sawmill,
+        Self::Extractor(ExtractorKind::Sawmill),
+        Self::Extractor(ExtractorKind::Quarry),
+        Self::Extractor(ExtractorKind::IronMine),
+        Self::Extractor(ExtractorKind::SulphurMine),
+        Self::Extractor(ExtractorKind::OilWell),
     ];
 
     fn name(self) -> &'static str {
@@ -99,7 +113,7 @@ impl Item {
             Self::Bridge => "Bridge",
             Self::City => "City",
             Self::Individual => "Individual",
-            Self::Sawmill => "Sawmill",
+            Self::Extractor(kind) => kind.name(),
         }
     }
 
@@ -110,7 +124,13 @@ impl Item {
             Self::Bridge => "Takes roads and paths over rivers and lakes",
             Self::City => "Claims the region around it for your country",
             Self::Individual => "Somebody with a name and a title",
-            Self::Sawmill => "Small at first, one for each region with woods",
+            Self::Extractor(kind) => match kind {
+                ExtractorKind::Sawmill => "Goes in any region with woods",
+                ExtractorKind::Quarry => "Goes where there is stone in the ground",
+                ExtractorKind::IronMine => "Goes where there is iron in the ground",
+                ExtractorKind::SulphurMine => "Goes where there is sulphur in the ground",
+                ExtractorKind::OilWell => "Goes where there is oil, but not at sea",
+            },
         }
     }
 
@@ -122,7 +142,8 @@ impl Item {
             Self::Bridge => include_bytes!("../assets/build/bridge.png"),
             Self::City => include_bytes!("../assets/build/city.png"),
             Self::Individual => include_bytes!("../assets/build/individual.png"),
-            Self::Sawmill => sawmill_dialog::picture(MillSize::Small),
+            // They are all small at first.
+            Self::Extractor(kind) => extractor_dialog::pictures(kind)[0],
         }
     }
 
@@ -134,7 +155,7 @@ impl Item {
             Self::Bridge => Step::Bridge,
             Self::City => Step::Site,
             Self::Individual => Step::Person,
-            Self::Sawmill => Step::Sawmill,
+            Self::Extractor(kind) => Step::Extractor(kind),
         }
     }
 }
@@ -209,7 +230,7 @@ fn busy_with(step: Option<Step>, day: &Day) -> Option<String> {
         Step::Bridge => "Building bridges".into(),
         Step::Site => "Founding a city".into(),
         Step::Place(id) => format!("Placing {}", day.person(id)?.name),
-        Step::Sawmill => "Building a sawmill".into(),
+        Step::Extractor(kind) => format!("Building {}", kind.one()),
         Step::Roadblock => "Blocking roads".into(),
         Step::Destroy => "Destroying".into(),
         Step::Country | Step::Person | Step::CityName => return None,
@@ -260,7 +281,9 @@ fn show_problem(
     trouble: Single<(&mut Text, &mut TextColor), With<Trouble>>,
 ) {
     let why = match founding.step {
-        Some(Step::Site | Step::Place(_) | Step::Sawmill) if game.day().missing().is_none() => {
+        Some(Step::Site | Step::Place(_) | Step::Extractor(_))
+            if game.day().missing().is_none() =>
+        {
             aim.place.as_ref().and_then(|it| it.as_ref().err())
         }
         Some(Step::Destroy) => destroying.trouble(),
@@ -389,8 +412,10 @@ fn spawn_group(
         group
             .spawn(tiles::grid(NARROWEST, GAP))
             .with_children(|tiles| {
-                for item in items {
-                    spawn_tile(tiles, *item, pictures[*item as usize].clone());
+                for (item, picture) in Item::ALL.into_iter().zip(pictures) {
+                    if items.contains(&item) {
+                        spawn_tile(tiles, item, picture.clone());
+                    }
                 }
             });
     });

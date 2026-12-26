@@ -177,7 +177,9 @@ fn show_labels(
         window: window.size(),
         window_scale: window.scale_factor(),
     };
-    let good = view.choose(places, shown, &markers.cursors(&viewpoint, &map));
+    let discs = markers.discs(&viewpoint, &map).into_iter();
+    let discs: Vec<Vec2> = discs.map(|(_, disc)| disc).collect();
+    let good = view.choose(places, shown, &discs);
 
     let change = time.delta_secs() / FADING;
     shown.retain(|index, label| {

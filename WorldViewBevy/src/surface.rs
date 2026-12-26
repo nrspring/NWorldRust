@@ -67,6 +67,7 @@ impl Plugin for SurfacePlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "land.wesl");
         load_shader_library!(app, "regions.wesl");
+        load_shader_library!(app, "brush.wesl");
         load_shader_library!(app, "range.wesl");
         embedded_asset!(app, "surface.wesl");
         app.add_plugins(MaterialPlugin::<LandMaterial<Surface>>::default())

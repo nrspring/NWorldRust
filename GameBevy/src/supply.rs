@@ -1,4 +1,4 @@
-//! Whether what is taken from the ground gets to a city. Whatever does that, such as a sawmill, is
+//! Whether what is taken from the land gets to a city. Whatever does that, such as a mine, is
 //! offline unless there is a way from its region to a city of the country that owns it. Roads,
 //! paths and bridges make up such a way, no matter who has built them, and it ends at a roadblock.
 //! A way that gets into a region has reached everything there, so it doesn't have to go on to the
@@ -21,11 +21,11 @@ use world_view_bevy::{
 use crate::{
     alert::{self, Alert},
     day::{Day, Road, RoadEnd},
+    extractors::Industry,
     game::Game,
-    ids::{BridgeId, CountryId, SawmillId},
+    ids::{BridgeId, CountryId, ExtractorId},
     people::PeopleSigns,
     radial::Selected,
-    sawmills::Mill,
     signs::{self, Plate, Stem, free_bottom},
     subject::Subject,
     towns::Names,
@@ -147,24 +147,24 @@ pub fn check(day: &Day, region: u16) -> Result<(), String> {
     })
 }
 
-/// The sawmills that are offline.
+/// The buildings that are offline.
 #[derive(Resource, Default)]
-struct Offline(Vec<SawmillId>);
+struct Offline(Vec<ExtractorId>);
 
 fn find_offline(game: Res<Game>, mut offline: ResMut<Offline>) {
     let day = game.day();
-    let mills = day.sawmills.iter();
-    let mills = mills.filter(|it| check(day, it.region).is_err());
-    offline.0 = mills.map(|it| it.id).collect();
+    let extractors = day.extractors.iter();
+    let cut_off = extractors.filter(|it| check(day, it.region).is_err());
+    offline.0 = cut_off.map(|it| it.id).collect();
 }
 
 /// What all of these signs are in, with the way that they are drawn.
 #[derive(Component)]
 struct Layer(Handle<Alert>);
 
-/// The place of a sign in the window, with the sawmill that it is for.
+/// The place of a sign in the window, with the building that it is for.
 #[derive(Component)]
-pub struct Anchor(pub SawmillId);
+pub struct Anchor(pub ExtractorId);
 
 /// In tests, nothing is drawn.
 fn spawn_layer(alerts: Option<ResMut<Assets<Alert>>>, mut commands: Commands) {
@@ -174,7 +174,7 @@ fn spawn_layer(alerts: Option<ResMut<Assets<Alert>>>, mut commands: Commands) {
     commands.spawn((name, layer, WithTheMap, signs::layer(1)));
 }
 
-fn spawn_sign(layer: &mut ChildSpawnerCommands, id: SawmillId, alert: Handle<Alert>) {
+fn spawn_sign(layer: &mut ChildSpawnerCommands, id: ExtractorId, alert: Handle<Alert>) {
     let stem = Node {
         flex_shrink: 0.0,
         width: px(1.5),
@@ -197,7 +197,7 @@ fn show_signs(
     map: Res<WorldMap>,
     selected: Res<Selected>,
     people: Res<PeopleSigns>,
-    mills: Query<(&Mill, &Model, Option<&Shape>)>,
+    industry: Query<(&Industry, &Model, Option<&Shape>)>,
     layer: Single<(Entity, &Layer)>,
     mut anchors: Query<
         (
@@ -218,9 +218,9 @@ fn show_signs(
             continue;
         }
         // The labels around it say so too.
-        let is_selected = selected.0 == Some(Subject::Sawmill(*id));
-        let mill = mills.iter().find(|it| it.0.0 == *id && !is_selected);
-        let place = mill.and_then(|(_, model, shape)| {
+        let is_selected = selected.0 == Some(Subject::Extractor(*id));
+        let model = industry.iter().find(|it| it.0.0 == *id && !is_selected);
+        let place = model.and_then(|(_, model, shape)| {
             let top = shape.map_or(TOP, |it| it.max.y);
             let height = height_at(&map, model.place) + top;
             place_in_window(&viewpoint, &map, model.place.extend(height).xzy())
@@ -272,11 +272,11 @@ mod tests {
         colors::CountryColor,
         data_folder::tests::Folder,
         day::{
-            Bridge, Ground,
+            Bridge, ExtractorKind, Ground,
             tests::{GROUND, SPOT, founded},
         },
+        extractors::tests::industry_app,
         founding::tests::day,
-        sawmills::tests::mill_app,
     };
 
     const NO_WAY: &str = "No road or path leads from this region to a city of Aldoria.";
@@ -404,7 +404,7 @@ mod tests {
     #[test]
     fn signs_say_what_is_offline() {
         let folder = Folder::new("offline");
-        let mut app = mill_app(&folder);
+        let mut app = industry_app(&folder);
         let home = day(&app).cities[0].region.unwrap();
         let there = home + 1;
         let mut signs_after = |change: &dyn Fn(&mut Day) -> Result<(), String>| -> Vec<u16> {
@@ -419,14 +419,14 @@ mod tests {
             let mut anchors = world.query::<&Anchor>();
             let signs: Vec<_> = anchors.iter(world).map(|it| it.0).collect();
             let day = world.resource::<Game>().day();
-            let regions = signs.into_iter().filter_map(|it| day.sawmill(it));
+            let regions = signs.into_iter().filter_map(|it| day.extractor(it));
             regions.map(|it| it.region).collect()
         };
         let signs = signs_after(&|day| {
             // The player leads another country.
             day.choose_country(day.countries[0].id)?;
-            day.build_sawmill(Vec2::new(30.0, 100.0), 3.0, home)?;
-            day.build_sawmill(Vec2::new(75.0, 100.0), 3.0, there)?;
+            day.build_extractor(ExtractorKind::Sawmill, Vec2::new(30.0, 100.0), 3.0, home)?;
+            day.build_extractor(ExtractorKind::Quarry, Vec2::new(75.0, 100.0), 3.0, there)?;
             Ok(())
         });
         assert_eq!(signs, [there]);
@@ -440,8 +440,8 @@ mod tests {
         let signs = signs_after(&|day| day.block_road(day.roads[0], Some(SPOT)));
         assert_eq!(signs, [there]);
         let signs = signs_after(&|day| {
-            let mill = day.sawmills.iter().find(|it| it.region == there);
-            day.destroy_sawmill(mill.unwrap().id)
+            let quarry = day.extractors.iter().find(|it| it.region == there);
+            day.destroy_extractor(quarry.unwrap().id)
         });
         assert!(signs.is_empty());
     }

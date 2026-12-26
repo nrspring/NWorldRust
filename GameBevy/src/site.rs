@@ -18,13 +18,14 @@ use crate::{
     aim::{Aim, Aiming, CLOSE, Ring, spawn_hint},
     cards::{spawn_low_card, spawn_low_title},
     colors::CountryColor,
-    day::{Day, Ground, SETTLERS},
+    day::{Day, Extractor, Ground, SETTLERS},
     dialogs::grouped,
+    extractors,
     flag::small_flag,
     founding::{ForStep, Founding, Step},
     game::Game,
     ground::{self, Obstacle},
-    ids, sawmills,
+    ids,
     towns::NameSign,
 };
 
@@ -40,7 +41,7 @@ const CLOTH: f32 = 21.0;
 
 const TOO_TIGHT: &str = "There isn't enough room for a city.";
 
-/// How many plans there are for a city until one of them leaves enough room for the sawmills.
+/// How many plans there are for a city until one of them leaves enough room for mines and the like.
 const PLANS: usize = 12;
 
 pub struct SitePlugin;
@@ -77,9 +78,10 @@ pub fn middle_near(map: &WorldMap, day: &Day, place: Vec2) -> Result<Vec2, Strin
     })?;
     day.check_site(ground::region_at(map, place))?;
     let middle = City::middle_near(map, place).ok_or(TOO_TIGHT)?;
-    let is_in_the_way = |mill: Vec2| mill.distance(middle) < RING.reach + sawmills::REACH;
-    if day.sawmills.iter().any(|it| is_in_the_way(it.place())) {
-        return Err("There is a sawmill in the way.".into());
+    let is_in_the_way =
+        |it: &&Extractor| it.place().distance(middle) < RING.reach + extractors::reach(it.kind);
+    if let Some(extractor) = day.extractors.iter().find(is_in_the_way) {
+        return Err(format!("There is {} in the way.", extractor.kind.one()));
     }
     Ok(ground::rounded(middle))
 }
@@ -172,8 +174,8 @@ fn use_click(
             Some((seed, city))
         });
     let has_room = |city: &City| {
-        let mut mills = game.day().sawmills.iter();
-        mills.all(|it| city.distance(it.place()) > sawmills::REACH)
+        let mut extractors = game.day().extractors.iter();
+        extractors.all(|it| city.distance(it.place()) > extractors::reach(it.kind))
     };
     let Some((seed, city)) = plans.find(|it| has_room(&it.1)) else {
         aim.place = Some(Err(TOO_TIGHT.into()));
@@ -229,9 +231,9 @@ mod tests {
     use crate::{
         aim::tests::shown,
         data_folder::tests::Folder,
-        day::tests::founded,
+        day::{ExtractorKind, tests::founded},
+        extractors::tests::industry_app,
         founding::tests::{app, click_at, day, map, step},
-        sawmills::tests::mill_app,
     };
 
     #[test]
@@ -286,24 +288,27 @@ mod tests {
     }
 
     #[test]
-    fn a_city_leaves_room_for_a_sawmill() {
-        let folder = Folder::new("site-mill");
-        let mut app = mill_app(&folder);
-        let mill = Vec2::new(75.0, 75.0);
+    fn a_city_leaves_room_for_an_oil_well() {
+        const KIND: ExtractorKind = ExtractorKind::OilWell;
+
+        let folder = Folder::new("site-well");
+        let mut app = industry_app(&folder);
+        let well = Vec2::new(75.0, 75.0);
         let mut game = app.world_mut().resource_mut::<Game>();
-        game.change(|day| day.build_sawmill(mill, 3.0, 2)).unwrap();
+        let build = |day: &mut Day| day.build_extractor(KIND, well, 3.0, 2);
+        game.change(build).unwrap();
         app.world_mut().resource_mut::<Founding>().step = Some(Step::Site);
         app.update();
-        click_at(&mut app, mill + Vec2::new(3.0, 0.0));
+        click_at(&mut app, well + Vec2::new(3.0, 0.0));
         assert_eq!(step(&app), Some(Step::Site));
         let why = app.world().resource::<Aim>().place.clone().unwrap();
-        assert!(why.unwrap_err().contains("sawmill"));
+        assert!(why.unwrap_err().contains("an oil well"));
 
-        click_at(&mut app, mill + Vec2::new(8.0, 0.0));
+        click_at(&mut app, well + Vec2::new(8.0, 0.0));
         assert_eq!(step(&app), Some(Step::CityName));
         let world = app.world_mut();
         let mut drafts = world.query_filtered::<&City, With<Draft>>();
         let city = drafts.single(world).unwrap();
-        assert!(city.distance(mill) > sawmills::REACH);
+        assert!(city.distance(well) > extractors::reach(KIND));
     }
 }

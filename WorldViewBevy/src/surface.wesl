@@ -8,6 +8,7 @@ import bevy_pbr::render::mesh_functions::get_world_from_local;
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import package::air::{through_air, mirror};
+import package::brush::under_brush;
 import package::land::{
     look, colors, colors_sampler, HEIGHT_BITS, code_at, height_at, slope_at, inside_fresh,
     inside_desert, cover_near, weather_in, forest_color, light_on,
@@ -233,23 +234,6 @@ fn shadow_on(in: VertexOutput, position: vec2<f32>, water: f32) -> f32 {
     let share = light_on(up, sunlight) / light_on(up, 1.0);
     // Much of the light on water comes from below.
     return mix(share, 1.0, 0.5 * water);
-}
-
-/// The brush, drawn onto the ground: a tint and a ring around it.
-fn under_brush(color: vec3<f32>, position: vec2<f32>) -> vec3<f32> {
-    let offset = abs(position - look.brush_center);
-    let distance = mix(length(offset), max(offset.x, offset.y), look.brush_square);
-    let outside = distance - look.brush_reach;
-    let pixel = max(length(vec2(dpdx(outside), dpdy(outside))), 1e-4);
-    if look.brush_reach <= 0.0 {
-        return color;
-    }
-    let inside = clamp(0.5 - outside / pixel, 0.0, 1.0);
-    let tinted = mix(color, look.brush_color.rgb, look.brush_color.a * inside);
-    // Bright, with dark lines on both sides that make it stand out from bright land as well.
-    let dark = clamp(2.6 - abs(outside / pixel + 0.75), 0.0, 1.0);
-    let bright = clamp(1.3 - abs(outside / pixel + 0.75), 0.0, 1.0);
-    return mix(mix(tinted, vec3(0.0), 0.45 * dark), vec3(0.85, 0.81, 0.71), bright);
 }
 
 @fragment

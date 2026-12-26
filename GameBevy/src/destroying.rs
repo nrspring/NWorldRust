@@ -1,4 +1,4 @@
-//! Destroying what is on the map: roads, paths, bridges, sawmills and cities. `build_dialog.rs`
+//! Destroying what is on the map: roads, paths, bridges, mines and cities. `build_dialog.rs`
 //! begins with it. What the cursor is on turns red, or gets a red ring around it, and a click
 //! destroys that. It goes on until the player ends it.
 //!
@@ -21,14 +21,14 @@ use crate::{
     aim::{Aiming, Ring},
     cards::{Arriving, Notice, column, spawn_end},
     colors::CountryColor,
-    day::{self, Day, MillSize, noun},
+    day::{self, Day, ExtractorSize, noun},
     dialogs::{Close, grouped, spawn_dialog, spawn_heading},
+    extractors,
     founding::{Founding, Step},
     game::Game,
-    ids::{BridgeId, CityId, SawmillId},
+    ids::{BridgeId, CityId, ExtractorId},
     radial::Subjects,
     roads::{SavedBridge, SavedRoads},
-    sawmills,
     subject::Subject,
     towns::Town,
 };
@@ -61,7 +61,7 @@ impl Plugin for DestroyingPlugin {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
     City(CityId),
-    Sawmill(SawmillId),
+    Extractor(ExtractorId),
     Bridge(BridgeId),
     Road(day::Road),
 }
@@ -70,13 +70,13 @@ impl Target {
     fn from(subject: Subject) -> Option<Self> {
         match subject {
             Subject::City(id) => Some(Self::City(id)),
-            Subject::Sawmill(id) => Some(Self::Sawmill(id)),
+            Subject::Extractor(id) => Some(Self::Extractor(id)),
             Subject::Person(_) => None,
         }
     }
 
     fn is_building(self) -> bool {
-        matches!(self, Self::City(_) | Self::Sawmill(_))
+        matches!(self, Self::City(_) | Self::Extractor(_))
     }
 }
 
@@ -96,7 +96,7 @@ impl Doomed {
     fn destroy(&self, day: &mut Day) -> Result<(), String> {
         match self.target {
             Target::City(id) => day.destroy_city(id),
-            Target::Sawmill(id) => day.destroy_sawmill(id),
+            Target::Extractor(id) => day.destroy_extractor(id),
             Target::Bridge(id) => day.destroy_bridge(id, &self.lost),
             Target::Road(road) => day.destroy_road(road),
         }
@@ -106,7 +106,9 @@ impl Doomed {
     fn note(&self, day: &Day) -> Option<String> {
         Some(match self.target {
             Target::City(id) => format!("Destroys {}", day.city(id)?.name),
-            Target::Sawmill(_) => "Destroys this sawmill".into(),
+            Target::Extractor(id) => {
+                format!("Destroys this {}", day.extractor(id)?.kind.noun())
+            }
             Target::Road(road) => format!("Destroys this {}", noun(&[road])),
             Target::Bridge(_) => match self.lost.len() {
                 0 => "Destroys this bridge".into(),
@@ -208,7 +210,11 @@ impl Built<'_, '_> {
                 let (_, city) = self.cities.iter().find(|it| it.0.0 == id)?;
                 Some((city.middle(), ring(city.reach() + AROUND)))
             }
-            Target::Sawmill(id) => Some((day.sawmill(id)?.place(), ring(sawmills::REACH))),
+            Target::Extractor(id) => {
+                let extractor = day.extractor(id)?;
+                let reach = extractors::reach(extractor.kind);
+                Some((extractor.place(), ring(reach)))
+            }
             Target::Bridge(_) | Target::Road(_) => None,
         }
     }
@@ -325,18 +331,19 @@ fn question_about(target: Target, day: &Day) -> Option<(String, String, Option<C
                 Some(country.color),
             ))
         }
-        Target::Sawmill(id) => {
-            let mill = day.sawmill(id)?;
-            let words = match mill.size {
-                MillSize::Small => "You can build another one in this region later.".into(),
+        Target::Extractor(id) => {
+            let extractor = day.extractor(id)?;
+            let words = match extractor.size {
+                ExtractorSize::Small => "You can build another one in this region later.".into(),
                 size => {
                     let size = size.name().to_lowercase();
                     format!("It is a {size} one. Another one would be small again.")
                 }
             };
-            let owner = day.owner_of(mill.region);
+            let owner = day.owner_of(extractor.region);
             let color = owner.map(|it| it.color);
-            Some(("Destroy this sawmill?".into(), words, color))
+            let question = format!("Destroy this {}?", extractor.kind.noun());
+            Some((question, words, color))
         }
         Target::Bridge(_) | Target::Road(_) => None,
     }
@@ -403,14 +410,14 @@ mod tests {
     use super::*;
     use crate::{
         data_folder::{self, tests::Folder},
-        day::RoadEnd,
+        day::{ExtractorKind, RoadEnd},
         dialogs::tests::{click, find, words_in},
+        extractors::tests::industry_app,
         founding::tests::{app_on, click_at, day, move_to, press_on_map, step},
         roads::{
             SavedRoad,
             tests::{game, map, region},
         },
-        sawmills::tests::mill_app,
     };
 
     const CROSSING: Crossing = Crossing {
@@ -614,31 +621,33 @@ mod tests {
     }
 
     #[test]
-    fn a_dialog_asks_about_sawmills() {
-        let folder = Folder::new("destroy-mill");
-        let mut app = mill_app(&folder);
+    fn a_dialog_asks_about_mines() {
+        const KIND: ExtractorKind = ExtractorKind::SulphurMine;
+
+        let folder = Folder::new("destroy-mine");
+        let mut app = industry_app(&folder);
         let place = Vec2::new(75.0, 100.0);
         let mut game = app.world_mut().resource_mut::<Game>();
         game.change(|day| {
-            let mill = day.build_sawmill(place, 3.0, region(2).raw())?;
-            day.upgrade_sawmill(mill)
+            let mine = day.build_extractor(KIND, place, 3.0, region(2).raw())?;
+            day.upgrade_extractor(mine)
         })
         .unwrap();
         begin(&mut app);
         click_at(&mut app, place);
-        assert_eq!(said(&app).0, "Destroys this sawmill");
+        assert_eq!(said(&app).0, "Destroys this sulphur mine");
         let dialog = find::<Question>(&mut app);
         assert!(words_in(&mut app, dialog)[1].contains("medium"));
         arrive(&mut app);
         press(&mut app, "Destroy it");
         app.update();
-        assert!(day(&app).sawmills.is_empty());
+        assert!(day(&app).extractors.is_empty());
         let world = app.world_mut();
-        let mut mills = world.query::<&sawmills::Mill>();
-        assert_eq!(mills.iter(world).count(), 0);
+        let mut industry = world.query::<&extractors::Industry>();
+        assert_eq!(industry.iter(world).count(), 0);
         // There can be another one.
         let mut game = app.world_mut().resource_mut::<Game>();
-        let again = game.change(|day| day.build_sawmill(place, 3.0, region(2).raw()));
+        let again = game.change(|day| day.build_extractor(KIND, place, 3.0, region(2).raw()));
         assert!(again.is_ok());
     }
 

@@ -25,7 +25,7 @@ ids!(
     PersonId,
     CityId,
     BridgeId,
-    SawmillId
+    ExtractorId,
 );
 
 /// A number that is different every time.

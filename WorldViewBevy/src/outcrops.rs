@@ -2,7 +2,8 @@
 //! sulphur. Further away, only their markers show where they are (see `markers.rs`).
 //!
 //! There are a few meshes for each kind of deposit. Like for the trees, the graphics card looks
-//! up how high the ground is below them.
+//! up how high the ground is below them. Where something else needs room, such as a mine, there
+//! are no rocks, so a deposit with that on it has a mesh of its own.
 
 use std::{collections::HashMap, f32::consts::TAU};
 
@@ -17,7 +18,7 @@ use bevy::{
 use crate::{
     Step,
     camera::{Viewpoint, to_world},
-    map::{Amount, Deposit, Mineral, WorldMap},
+    map::{Amount, Clearing, Deposit, Mineral, WorldMap},
     noise::Rng,
     picture::{MapPictures, SUN},
     surface::{LandMaterial, MaterialFor, OnMap, show_look},
@@ -35,6 +36,9 @@ const STAINED: f32 = 1.35;
 
 /// Nothing on a deposit is higher than this, in map pixels.
 const TALLEST: f32 = 1.5;
+
+/// How much further a rock can reach into a clearing than a tree, in map pixels.
+const CLOSER: f32 = 0.5;
 
 pub struct OutcropsPlugin;
 
@@ -110,9 +114,15 @@ impl Kind {
 struct Outcrops {
     /// The rocks and the soil.
     meshes: HashMap<Kind, [Handle<Mesh>; 2]>,
-    drawn: HashMap<Deposit, Entity>,
+    drawn: HashMap<Deposit, Drawn>,
     /// The size and the highest place of the map that they were made for.
     map: (Vec2, f32),
+}
+
+struct Drawn {
+    entity: Entity,
+    /// The places on it where something else needs room.
+    clearings: Vec<Clearing>,
 }
 
 impl FromWorld for Outcrops {
@@ -121,10 +131,8 @@ impl FromWorld for Outcrops {
         Self {
             meshes: Kind::all()
                 .map(|kind| {
-                    (
-                        kind,
-                        shapes(kind).map(|shape| meshes.add(shape.into_mesh())),
-                    )
+                    let shapes = shapes(kind, |_| true);
+                    (kind, shapes.map(|shape| meshes.add(shape.into_mesh())))
                 })
                 .collect(),
             drawn: HashMap::new(),
@@ -133,12 +141,29 @@ impl FromWorld for Outcrops {
     }
 }
 
+/// The places on a deposit where something else needs room.
+fn clearings_on(map: &WorldMap, deposit: &Deposit) -> Vec<Clearing> {
+    let (center, reach) = (deposit.center(), deposit.amount.reach());
+    let is_on_it = |it: &&Clearing| it.center.distance(center) < it.reach + reach;
+    map.clearings().iter().filter(is_on_it).copied().collect()
+}
+
+/// Whether there is room for a rock of a deposit.
+fn has_room(rock: &Rock, deposit: &Deposit, clearings: &[Clearing]) -> bool {
+    let place = deposit.center() + rock.middle;
+    let reach = rock.size.xz().max_element() - CLOSER;
+    clearings
+        .iter()
+        .all(|it| it.center.distance(place) > it.reach + reach)
+}
+
 fn show_outcrops(
     map: Res<WorldMap>,
     viewpoint: Res<Viewpoint>,
     pictures: Res<MapPictures>,
     (rock_material, soil_material): (Res<MaterialFor<Rocks>>, Res<MaterialFor<Soil>>),
     mut outcrops: ResMut<Outcrops>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
     let (size, highest) = (viewpoint.map(), pictures.highest);
@@ -151,10 +176,16 @@ fn show_outcrops(
         eye.distance(Vec3::new(x, 0.0, y)) < FARTHEST
     };
     for deposit in map.deposits().filter(is_near) {
-        if let Some(entity) = before.remove(deposit).filter(|_| !is_new) {
-            outcrops.drawn.insert(*deposit, entity);
-            continue;
+        if let Some(drawn) = before.remove(deposit) {
+            // Looking for clearings takes a moment, so it only happens when there can be others.
+            let is_same = || !map.is_changed() || drawn.clearings == clearings_on(&map, deposit);
+            if !is_new && is_same() {
+                outcrops.drawn.insert(*deposit, drawn);
+                continue;
+            }
+            commands.entity(drawn.entity).despawn();
         }
+        let clearings = clearings_on(&map, deposit);
         let Vec2 { x, y } = deposit.center();
         // It stands on the ground, and that can be anywhere below the highest place.
         let reach = STAINED * deposit.amount.reach();
@@ -162,26 +193,33 @@ fn show_outcrops(
             Vec3::new(-reach, 0.0, -reach),
             Vec3::new(reach, highest + TALLEST, reach),
         );
-        let [rocks, soil] = outcrops.meshes[&Kind::of(deposit)].clone();
-        let entity = commands
-            .spawn((
-                Mesh3d(rocks),
-                MeshMaterial3d(rock_material.0.clone()),
-                Transform::from_translation(to_world(Vec3::new(x, 0.0, y), size)),
-                bounds,
-                NoAutoAabb,
-                children![(
-                    Mesh3d(soil),
-                    MeshMaterial3d(soil_material.0.clone()),
-                    bounds,
-                    NoAutoAabb,
-                )],
-            ))
-            .id();
-        outcrops.drawn.insert(*deposit, entity);
+        let kind = Kind::of(deposit);
+        let [rocks, soil] = match clearings.is_empty() {
+            true => outcrops.meshes[&kind].clone().map(Some),
+            false => {
+                let shapes = shapes(kind, |rock| has_room(rock, deposit, &clearings));
+                // Maybe there isn't any rock left.
+                shapes.map(|shape| {
+                    let is_there = !shape.indices.is_empty();
+                    is_there.then(|| meshes.add(shape.into_mesh()))
+                })
+            }
+        };
+        let place = Transform::from_translation(to_world(Vec3::new(x, 0.0, y), size));
+        let entity = commands.spawn((place, Visibility::default())).id();
+        let mut parts = commands.entity(entity);
+        if let Some(rocks) = rocks {
+            let material = MeshMaterial3d(rock_material.0.clone());
+            parts.with_child((Mesh3d(rocks), material, bounds, NoAutoAabb));
+        }
+        if let Some(soil) = soil {
+            let material = MeshMaterial3d(soil_material.0.clone());
+            parts.with_child((Mesh3d(soil), material, bounds, NoAutoAabb));
+        }
+        outcrops.drawn.insert(*deposit, Drawn { entity, clearings });
     }
-    for entity in before.into_values() {
-        commands.entity(entity).despawn();
+    for drawn in before.into_values() {
+        commands.entity(drawn.entity).despawn();
     }
 }
 
@@ -270,15 +308,20 @@ fn rocks(kind: Kind, random: &mut Rng) -> Vec<Rock> {
     rocks
 }
 
-/// The rocks and the soil of a deposit.
-fn shapes(kind: Kind) -> [Corners; 2] {
+/// The rocks of a deposit that are there, and the soil.
+fn shapes(kind: Kind, is_there: impl Fn(&Rock) -> bool) -> [Corners; 2] {
     let number = Kind::all().position(|other| other == kind);
     let mut random = Rng::new(2026).fork(number.unwrap_or(0));
-    let rocks = rocks(kind, &mut random);
+    let mut rocks = rocks(kind, &mut random);
     let [mut above, mut below] = <[Corners; 2]>::default();
-    for rock in &rocks {
-        above.add_rock(rock, kind.mineral, &mut random);
-    }
+    rocks.retain(|rock| {
+        // The others look the same without it.
+        let mut missing = Corners::default();
+        let is_there = is_there(rock);
+        let corners = if is_there { &mut above } else { &mut missing };
+        corners.add_rock(rock, kind.mineral, &mut random);
+        is_there
+    });
     below.add_ground(kind, &rocks);
     [above, below]
 }
@@ -412,7 +455,7 @@ mod tests {
     fn rocks_and_soil_can_be_seen_from_outside() {
         for kind in Kind::all() {
             let reach = kind.amount.reach();
-            let [rocks, soil] = shapes(kind);
+            let [rocks, soil] = shapes(kind, |_| true);
             for (corners, is_soil) in [(&rocks, false), (&soil, true)] {
                 assert!(!corners.indices.is_empty());
                 assert_eq!(corners.indices.len() % 3, 0);
@@ -437,5 +480,32 @@ mod tests {
             assert!(soil.positions.iter().all(is_near), "{kind:?}");
             assert!(rocks.positions.iter().all(is_near), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn there_are_no_rocks_where_something_needs_room() {
+        let deposit = Deposit {
+            mineral: Mineral::Stone,
+            amount: Amount::Large,
+            x: 20,
+            y: 30,
+        };
+        let kind = Kind::of(&deposit);
+        let clearing = Clearing {
+            center: deposit.center() + Vec2::new(1.5, 0.0),
+            reach: 2.0,
+        };
+        let [all, _] = shapes(kind, |_| true);
+        let [rocks, soil] = shapes(kind, |rock| has_room(rock, &deposit, &[clearing]));
+        assert!(!rocks.positions.is_empty() && !soil.positions.is_empty());
+        let distance = |corner: &[f32; 3]| {
+            let place = deposit.center() + Vec2::new(corner[0], corner[2]);
+            place.distance(clearing.center)
+        };
+        let is_free = |corner: &[f32; 3]| distance(corner) > clearing.reach - 2.0 * CLOSER;
+        assert!(!all.positions.iter().all(is_free));
+        assert!(rocks.positions.iter().all(is_free));
+        // Those that are left look the same as before.
+        assert!(rocks.positions.iter().all(|it| all.positions.contains(it)));
     }
 }

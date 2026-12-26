@@ -258,12 +258,12 @@ mod tests {
     use crate::{
         data_folder::tests::Folder,
         dialogs::tests::{click, find, words_in},
+        extractors::tests::wooded_map,
         founding::{
             self,
             tests::{app_on, click_at, day, press_on_map},
         },
         game::tests::founded_game,
-        sawmills::tests::wooded_map,
     };
 
     /// The regions in these tests are next to each other, from west to east, and this wide.
