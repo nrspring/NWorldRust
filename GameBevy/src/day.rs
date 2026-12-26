@@ -153,8 +153,12 @@ impl Day {
         self.people.iter().find(|it| it.country == id)
     }
 
-    /// What there has to be next.
+    /// What there has to be next. This is only about the beginning of a game: countries that are
+    /// founded later don't need any of it.
     pub fn missing(&self) -> Option<Missing> {
+        if self.countries.len() > 1 {
+            return None;
+        }
         let Some(country) = self.country() else {
             return Some(Missing::Country);
         };
@@ -184,6 +188,12 @@ impl Day {
         regions.filter(move |it| self.owner_of(*it).is_some_and(|it| it.id == country))
     }
 
+    /// How many people live in all cities of a country.
+    pub fn population_of(&self, country: CountryId) -> u64 {
+        let cities = self.cities.iter().filter(|it| it.country == country);
+        cities.map(|it| u64::from(it.population)).sum()
+    }
+
     /// Says why the player's country can't use a region, if that is so.
     pub fn check_region(&self, region: Option<u16>) -> Result<(), String> {
         let owner = region.and_then(|it| self.owner_of(it));
@@ -195,14 +205,34 @@ impl Day {
 
     /// Founds a country for the player to lead.
     pub fn found_country(&mut self, name: &str, color: CountryColor) -> Result<(), String> {
-        let country = Country {
-            id: CountryId::new(),
-            name: names::tidy(name, SHORT, "a name for your country")?,
-            color,
-        };
-        self.player = Some(country.id);
-        self.countries.push(country);
+        let name = names::tidy(name, SHORT, "a name for your country")?;
+        let is_same = |it: &&Country| it.name.to_lowercase() == name.to_lowercase();
+        if let Some(other) = self.countries.iter().find(is_same) {
+            return Err(format!("There is already a country called {}.", other.name));
+        }
+        let id = CountryId::new();
+        self.countries.push(Country { id, name, color });
+        self.player = Some(id);
         Ok(())
+    }
+
+    /// Lets the player lead another country from now on.
+    pub fn choose_country(&mut self, id: CountryId) -> Result<(), String> {
+        if !self.countries.iter().any(|it| it.id == id) {
+            return Err("There is no such country.".into());
+        }
+        self.player = Some(id);
+        Ok(())
+    }
+
+    /// The colors that no country has yet, or all of them if there are none left.
+    pub fn free_colors(&self) -> Vec<CountryColor> {
+        let is_free = |color: &CountryColor| self.countries.iter().all(|it| it.color != *color);
+        let free: Vec<_> = CountryColor::ALL.into_iter().filter(is_free).collect();
+        match free.is_empty() {
+            true => CountryColor::ALL.to_vec(),
+            false => free,
+        }
     }
 
     /// Adds somebody to the player's country. Their title is of a type that others can have too.
@@ -374,6 +404,52 @@ pub mod tests {
         }
         assert_eq!(day.owner_of(7).unwrap().id, aldoria);
         assert_eq!(day.regions_of(borduria).count(), 0);
+    }
+
+    #[test]
+    fn the_player_can_lead_any_country() {
+        let mut day = founded();
+        let aldoria = day.player.unwrap();
+        let [first, second] = [CountryColor::ALL[0], CountryColor::ALL[1]];
+        let error = day.found_country(" aldoria", first).unwrap_err();
+        assert_eq!(error, "There is already a country called Aldoria.");
+        assert_eq!(day.countries.len(), 1);
+        assert_eq!(day.free_colors()[0], first);
+        day.found_country("Borduria", first).unwrap();
+        assert_eq!(day.free_colors()[0], second);
+        assert_eq!(day.missing(), None);
+
+        day.found_city(
+            "Szohod",
+            Ground {
+                region: None,
+                ..GROUND
+            },
+        )
+        .unwrap();
+        day.cities[1].population = u32::MAX;
+        let borduria = day.player.unwrap();
+        day.choose_country(aldoria).unwrap();
+        assert_eq!(day.leader().unwrap().name, "Mara Voss");
+        assert_eq!(day.missing(), None);
+        assert!(day.choose_country(CountryId::new()).is_err());
+        assert_eq!(day.player, Some(aldoria));
+
+        day.found_city(
+            "Aldhaven",
+            Ground {
+                region: None,
+                ..GROUND
+            },
+        )
+        .unwrap();
+        assert_eq!(day.population_of(aldoria), 200);
+        assert_eq!(day.population_of(borduria), u64::from(u32::MAX));
+
+        for (number, color) in CountryColor::ALL.into_iter().enumerate() {
+            _ = day.found_country(&format!("Number {number}"), color);
+        }
+        assert_eq!(day.free_colors(), CountryColor::ALL);
     }
 
     #[test]

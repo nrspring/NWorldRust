@@ -4,7 +4,7 @@
 //!
 //! This has the cards that ask for names. `site.rs` is for choosing the place of the city, and
 //! `placing.rs` for that of the leader. Later on, the player introduces and places others in the
-//! same way.
+//! same way. Another country that they found later only needs a name and a color.
 
 use bevy::{
     ecs::system::SystemParam,
@@ -132,7 +132,7 @@ impl Answers<'_, '_> {
 #[derive(Event)]
 struct Submit;
 
-/// The player wants another place for the city, or nobody new after all.
+/// The player wants another place for the city, or no new person or country after all.
 #[derive(Event)]
 struct GoBack;
 
@@ -154,8 +154,9 @@ fn show_step(
     let country = game.day().country();
     let form = match (founding.step, country) {
         (Some(Step::Country), _) => {
-            let color = CountryColor::numbered(ids::random());
-            spawn_country_card(&mut commands, color)
+            let colors = game.day().free_colors();
+            let color = colors[ids::random() as usize % colors.len()];
+            spawn_country_card(&mut commands, color, country.is_none())
         }
         (Some(Step::Person), Some(country)) => {
             let is_leader = game.day().leader().is_none();
@@ -237,7 +238,7 @@ fn submit(
 }
 
 /// Lets the player choose another place for the city, or do something else than introducing
-/// somebody. Only the leader has to be there.
+/// somebody or founding a country. Only the first ones have to be there.
 fn go_back(
     _: On<GoBack>,
     draft: Option<Single<(Entity, &Draft)>>,
@@ -251,7 +252,9 @@ fn go_back(
         commands.entity(city).despawn();
         viewpoint.fly_to(draft.before);
         founding.step = Some(Step::Site);
-    } else if founding.step == Some(Step::Person) && game.day().missing().is_none() {
+    } else if matches!(founding.step, Some(Step::Country | Step::Person))
+        && game.day().missing().is_none()
+    {
         founding.step = None;
     }
 }
@@ -289,7 +292,7 @@ fn spawn_glow(picture: &mut ChildSpawnerCommands, color: CountryColor) {
     picture.spawn((Glow, node, glow(color)));
 }
 
-fn spawn_country_card(commands: &mut Commands, color: CountryColor) -> Entity {
+fn spawn_country_card(commands: &mut Commands, color: CountryColor, is_first: bool) -> Entity {
     let row = Node {
         margin: UiRect::top(px(16)),
         ..default()
@@ -302,7 +305,11 @@ fn spawn_country_card(commands: &mut Commands, color: CountryColor) -> Entity {
             spawn_large_flag(picture, color, CardFlag);
         },
         |card| {
-            spawn_title(card, Some(1), "Found your nation");
+            let title = match is_first {
+                true => "Found your nation",
+                false => "Found another nation",
+            };
+            spawn_title(card, is_first.then_some(1), title);
             card.spawn(row.clone()).with_children(|row| {
                 spawn_field(row, "Name", "Aldoria", SHORT, Field::CountryName);
             });
@@ -321,7 +328,12 @@ fn spawn_country_card(commands: &mut Commands, color: CountryColor) -> Entity {
                     });
                 });
             });
-            spawn_end(card, |row| spawn_submit(row, "Found nation"));
+            spawn_end(card, |row| {
+                if !is_first {
+                    spawn_go_back(row, "Cancel");
+                }
+                spawn_submit(row, "Found nation");
+            });
         },
     )
 }
@@ -839,6 +851,33 @@ pub mod tests {
         let app = app(&folder);
         assert_eq!(step(&app), None);
         assert_eq!(day(&app), game.day());
+    }
+
+    #[test]
+    fn another_country_only_needs_a_name_and_a_color() {
+        let folder = Folder::new("second-country");
+        drop(crate::game::tests::founded_game(&folder));
+        let mut app = app(&folder);
+        let begin = |app: &mut App| {
+            app.world_mut().resource_mut::<Founding>().step = Some(Step::Country);
+            settle(app);
+        };
+        begin(&mut app);
+        press(&mut app, KeyCode::Escape);
+        assert_eq!(step(&app), None);
+        assert_eq!(day(&app).countries.len(), 1);
+
+        begin(&mut app);
+        fill_in(&mut app, Field::CountryName, "Aldoria");
+        press(&mut app, KeyCode::Enter);
+        assert!(notice(&mut app).contains("already"));
+        fill_in(&mut app, Field::CountryName, "Borduria");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(step(&app), None);
+        assert_eq!(day(&app).country().unwrap().name, "Borduria");
+        let countries = &day(&app).countries;
+        assert_ne!(countries[0].color, countries[1].color);
+        assert_eq!((day(&app).people.len(), day(&app).cities.len()), (1, 1));
     }
 
     #[test]

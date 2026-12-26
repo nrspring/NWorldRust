@@ -329,7 +329,7 @@ pub enum Look {
     Quiet,
     /// One of the options in a row of `options`.
     Option,
-    /// A row in a small menu.
+    /// A row in a small menu or in a list.
     Row,
 }
 
@@ -475,6 +475,7 @@ fn color_buttons(
             Look::Option if lit => (MUTED.with_alpha(0.28), LINE, PAPER),
             Look::Option if hovered => (MUTED.with_alpha(0.1), Color::NONE, PAPER),
             Look::Option => (Color::NONE, Color::NONE, MUTED),
+            Look::Row if lit => (MUTED.with_alpha(0.24), LINE, PAPER),
             Look::Row if hovered => (MUTED.with_alpha(0.14), Color::NONE, PAPER),
             Look::Row => (Color::NONE, Color::NONE, PAPER),
             Look::Menu if lit => (INK, BRASS, BRASS),

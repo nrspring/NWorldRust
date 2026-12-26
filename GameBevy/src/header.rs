@@ -1,11 +1,13 @@
 //! The bar along the top of the window. It has the player's country and its people on the left, and
-//! the day in the middle. If there is something wrong, it says so on the right.
+//! the day in the middle. If there is something wrong, it says so on the right. A click on the
+//! country says more about it, and about the others.
 
 use bevy::{prelude::*, text::LineBreak};
 use world_view_bevy::widgets::{PAPER, WARNING, bold, header, text};
 
 use crate::{
     colors::CountryColor,
+    country_dialog::{CountryDialogPlugin, spawn_opener},
     day_menu::{DayMenuPlugin, spawn_day_menu},
     flag::{Cloth, small_flag},
     game::Game,
@@ -20,7 +22,7 @@ pub struct HeaderPlugin;
 
 impl Plugin for HeaderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((DayMenuPlugin, PeopleMenuPlugin))
+        app.add_plugins((CountryDialogPlugin, DayMenuPlugin, PeopleMenuPlugin))
             .add_systems(Startup, spawn_header)
             .add_systems(
                 Update,
@@ -59,8 +61,7 @@ fn spawn_header(mut commands: Commands) {
         max_width: widest,
         height: percent(100),
         align_items: AlignItems::Center,
-        column_gap: px(9),
-        padding: UiRect::left(px(8)),
+        column_gap: px(8),
         ..default()
     };
     // As wide as the bar, so that the day is in the middle of it.
@@ -87,14 +88,11 @@ fn spawn_header(mut commands: Commands) {
     };
     commands.spawn(header(HEIGHT)).with_children(|header| {
         header.spawn((Nation, nation)).with_children(|nation| {
-            nation.spawn((NationFlag, small_flag(CountryColor::numbered(0), 14.0)));
-            let name = (NationName, bold("", 13.0, PAPER), line());
-            // This is the last one that gets cut off.
-            let whole = Node {
-                flex_shrink: 0.05,
-                ..cut
-            };
-            nation.spawn(whole).with_child(name);
+            spawn_opener(nation, |pill| {
+                pill.spawn((NationFlag, small_flag(CountryColor::numbered(0), 13.0)));
+                let name = (NationName, bold("", 13.0, PAPER), line());
+                pill.spawn(cut).with_child(name);
+            });
             spawn_people_menu(nation);
         });
         header

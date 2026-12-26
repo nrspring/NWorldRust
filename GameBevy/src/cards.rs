@@ -54,12 +54,12 @@ struct Arriving(f32);
 #[derive(Component, Default)]
 struct Shade(f32);
 
-/// Spawns a form in the middle of the window. Everything else is darker as long as it is there.
-/// It has a picture on the left, and what `fill` spawns next to that.
-pub fn spawn_card(
+/// Spawns a card of this size in the middle of the window. Everything else is darker as long as it
+/// is there. The `tag` is for what covers the window.
+pub fn spawn_middle_card(
     commands: &mut Commands,
-    tag: impl Component,
-    spawn_picture: impl FnOnce(&mut ChildSpawnerCommands),
+    tag: impl Bundle,
+    size: Node,
     fill: impl FnOnce(&mut ChildSpawnerCommands),
 ) -> Entity {
     let everything = Node {
@@ -71,10 +71,42 @@ pub fn spawn_card(
         ..default()
     };
     let card = Node {
-        width: px(WIDTH),
         max_width: percent(94),
         border: UiRect::all(px(1)),
         border_radius: BorderRadius::all(px(13)),
+        ..size
+    };
+    let mut cover = commands.spawn((
+        tag,
+        TabGroup::modal(),
+        GlobalZIndex(1),
+        everything,
+        Shade::default(),
+        BackgroundColor(Color::NONE),
+    ));
+    cover.observe(keep_inside).with_children(|everything| {
+        everything
+            .spawn((
+                card,
+                Arriving::default(),
+                BackgroundColor(INK.with_alpha(0.98)),
+                BorderColor::all(LINE),
+                shadow(),
+            ))
+            .with_children(fill);
+    });
+    cover.id()
+}
+
+/// Spawns a form there. It has a picture on the left, and what `fill` spawns next to that.
+pub fn spawn_card(
+    commands: &mut Commands,
+    tag: impl Component,
+    spawn_picture: impl FnOnce(&mut ChildSpawnerCommands),
+    fill: impl FnOnce(&mut ChildSpawnerCommands),
+) -> Entity {
+    let size = Node {
+        width: px(WIDTH),
         ..default()
     };
     let picture = Node {
@@ -92,35 +124,15 @@ pub fn spawn_card(
         padding: UiRect::all(px(24)),
         ..column(0.0)
     };
-    let mut form = commands.spawn((
-        tag,
-        Form,
-        TabGroup::modal(),
-        GlobalZIndex(1),
-        everything,
-        Shade::default(),
-        BackgroundColor(Color::NONE),
-    ));
-    form.observe(keep_inside).with_children(|everything| {
-        everything
-            .spawn((
-                card,
-                Arriving::default(),
-                BackgroundColor(INK.with_alpha(0.98)),
-                BorderColor::all(LINE),
-                shadow(),
-            ))
-            .with_children(|card| {
-                card.spawn((
-                    picture,
-                    BackgroundColor(Color::BLACK.with_alpha(0.22)),
-                    BorderColor::all(LINE.with_alpha(0.07)),
-                ))
-                .with_children(spawn_picture);
-                card.spawn(contents).with_children(fill);
-            });
-    });
-    form.id()
+    spawn_middle_card(commands, (tag, Form), size, |card| {
+        card.spawn((
+            picture,
+            BackgroundColor(Color::BLACK.with_alpha(0.22)),
+            BorderColor::all(LINE.with_alpha(0.07)),
+        ))
+        .with_children(spawn_picture);
+        card.spawn(contents).with_children(fill);
+    })
 }
 
 /// Spawns a card at the bottom of the window. The map stays in view behind it.

@@ -10,6 +10,7 @@ mod calendar;
 mod cards;
 mod colors;
 mod country_areas;
+mod country_dialog;
 mod data_folder;
 mod day;
 mod day_menu;
