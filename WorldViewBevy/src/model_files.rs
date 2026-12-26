@@ -2,17 +2,22 @@
 //! Blender and other programs can export.
 //!
 //! What is in the folder can change at any time. New files show up by themselves, and a model
-//! that is exported again changes wherever it is on the map.
+//! that is exported again changes wherever it is on the map. A program can also use a folder of
+//! its own, which it may only know about later.
 
 use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
     path::{Path, PathBuf},
+    sync::{Arc, PoisonError, RwLock},
     time::{Duration, SystemTime},
 };
 
 use bevy::{
-    asset::{AssetLoadError, AssetLoadFailedEvent, AssetPath, io::AssetSourceBuilder},
+    asset::{
+        AssetLoadError, AssetLoadFailedEvent, AssetPath,
+        io::{AssetReader, AssetReaderError, AssetSourceBuilder, PathStream, Reader, VecReader},
+    },
     gltf::{GltfError, GltfLoaderSettings},
     prelude::*,
     tasks::{IoTaskPool, Task, futures::check_ready},
@@ -22,8 +27,8 @@ use bevy::{
 /// What the names of the files end with.
 const EXTENSION: &str = "glb";
 
-/// What the folder is called. It is next to the program, or next to this library as long as the
-/// program is being worked on.
+/// What the folder is called, unless the program uses another one. It is next to the program, or
+/// next to this library as long as the program is being worked on.
 const FOLDER: &str = "Models";
 
 /// What the paths of the files start with, for Bevy.
@@ -38,10 +43,11 @@ pub struct ModelFilesPlugin;
 
 impl Plugin for ModelFilesPlugin {
     fn build(&self, app: &mut App) {
-        let folder = folder();
-        let source = AssetSourceBuilder::platform_default(&folder.to_string_lossy(), None);
-        app.register_asset_source(SOURCE, source)
-            .insert_resource(ModelFiles::new(folder))
+        let files = ModelFiles::new(folder());
+        let shared = files.shared.clone();
+        let reader = move || Box::new(FolderReader(shared.clone())) as Box<_>;
+        app.register_asset_source(SOURCE, AssetSourceBuilder::new(reader))
+            .insert_resource(files)
             .add_systems(
                 Update,
                 (
@@ -63,6 +69,43 @@ fn folder() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name(FOLDER)
 }
 
+/// The folder that Bevy reads the files from. It can be another one later.
+type Shared = Arc<RwLock<PathBuf>>;
+
+/// Reads files for Bevy. Its own reader always stays with the same folder.
+struct FolderReader(Shared);
+
+impl AssetReader for FolderReader {
+    async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+        let folder = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let file = folder.join(path);
+        drop(folder);
+        match fs::read(&file) {
+            Ok(content) => Ok(VecReader::new(content)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Err(AssetReaderError::NotFound(file))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    // There is nothing but the models themselves.
+    async fn read_meta<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+        Err::<VecReader, _>(AssetReaderError::NotFound(path.into()))
+    }
+
+    async fn read_directory<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> Result<Box<PathStream>, AssetReaderError> {
+        Err(AssetReaderError::NotFound(path.into()))
+    }
+
+    async fn is_directory<'a>(&'a self, _: &'a Path) -> Result<bool, AssetReaderError> {
+        Ok(false)
+    }
+}
+
 /// When a file was last written, and how long it is.
 type Version = (SystemTime, u64);
 
@@ -73,6 +116,8 @@ type Found = BTreeMap<String, Version>;
 #[derive(Resource)]
 pub struct ModelFiles {
     folder: PathBuf,
+    /// The same folder.
+    shared: Shared,
     found: Found,
     /// Finds out what there is now.
     looking: Option<Task<Found>>,
@@ -87,11 +132,25 @@ impl ModelFiles {
     pub fn new(folder: PathBuf) -> Self {
         Self {
             found: look_into(&folder).unwrap_or_default(),
+            shared: Arc::new(RwLock::new(folder.clone())),
             folder,
             looking: None,
             loaded: HashMap::new(),
             problems: HashMap::new(),
         }
+    }
+
+    /// Uses the models in another folder from now on. That is only possible until the first one of
+    /// them is shown.
+    pub fn use_folder(&mut self, folder: PathBuf) {
+        let mut shared = self.shared.write().unwrap_or_else(PoisonError::into_inner);
+        shared.clone_from(&folder);
+        drop(shared);
+        let shared = self.shared.clone();
+        *self = Self {
+            shared,
+            ..Self::new(folder)
+        };
     }
 
     /// Where the files are.
@@ -239,6 +298,8 @@ fn explain(error: &AssetLoadError) -> String {
 
 #[cfg(test)]
 mod tests {
+    use bevy::tasks::block_on;
+
     use super::*;
 
     #[test]
@@ -264,6 +325,38 @@ mod tests {
         let after = look_into(&folder).unwrap();
         assert_ne!(before["House"], after["House"]);
         assert_eq!(before["oil_derrick"], after["oil_derrick"]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn reads_from_the_folder_that_is_in_use() {
+        let folder = std::env::temp_dir().join(format!("other-models-{}", std::process::id()));
+        let folders = ["one", "other"].map(|name| folder.join(name));
+        for (folder, name) in folders.iter().zip(["house", "mill"]) {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join(format!("{name}.glb")), name).unwrap();
+        }
+        let [one, other] = folders;
+        let mut files = ModelFiles::new(one);
+        // Bevy got its reader long before.
+        let reader = FolderReader(files.shared.clone());
+        let read = |name: &str| {
+            block_on(async {
+                let mut content = Vec::new();
+                let mut file = reader.read(Path::new(name)).await?;
+                file.read_to_end(&mut content).await?;
+                Ok::<_, AssetReaderError>(String::from_utf8(content).unwrap())
+            })
+        };
+        assert_eq!(read("house.glb").unwrap(), "house");
+        files.use_folder(other.clone());
+        assert_eq!(files.folder(), other);
+        assert_eq!(files.names().collect::<Vec<_>>(), ["mill"]);
+        assert_eq!(read("mill.glb").unwrap(), "mill");
+        assert!(matches!(
+            read("house.glb"),
+            Err(AssetReaderError::NotFound(_))
+        ));
         fs::remove_dir_all(&folder).unwrap();
     }
 }

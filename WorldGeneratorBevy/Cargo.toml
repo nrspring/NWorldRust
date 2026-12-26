@@ -3,10 +3,10 @@ name = "world_generator_bevy"
 version = "0.1.0"
 edition = "2024"
 
-# These three belong together, so that Bevy is only built once for all of them. They aren't part
+# These four belong together, so that Bevy is only built once for all of them. They aren't part
 # of the NWorld workspace around them: they have their own compiler, lock file and build settings.
 [workspace]
-members = ["../WorldViewBevy", "../WorldPlaygroundBevy"]
+members = ["../WorldViewBevy", "../WorldPlaygroundBevy", "../GameBevy"]
 
 [workspace.dependencies]
 bevy = { version = "0.20.1", default-features = false, features = [

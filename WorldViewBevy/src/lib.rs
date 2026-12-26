@@ -1,5 +1,5 @@
 //! Shows the world, and lets the user move around in it. All programs that show a map have this
-//! in common: the one that makes maps, the one to try things out on them, and later the game.
+//! in common: the one that makes maps, the one to try things out on them, and the game.
 //!
 //! There are four parts. The first is the map itself, which knows nothing about how it is
 //! drawn: `map.rs`, the modules that it needs, and `saved_map.rs`, which reads it from a file. The
