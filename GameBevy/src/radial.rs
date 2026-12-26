@@ -618,7 +618,7 @@ mod tests {
         assert_eq!(selected(&app), Some(city));
         let expected = [
             vec!["Port Aldor"],
-            vec!["Population", "100"],
+            vec!["Population", "10,000"],
             vec!["More ..."],
             vec!["Aldoria"],
         ];

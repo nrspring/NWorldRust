@@ -15,7 +15,7 @@ use crate::{
     day::{Country, Day},
     dialogs::{
         Close, CountryRow, Fact, grouped, light_row, scrolling, spawn_close, spawn_country_row,
-        spawn_dialog, spawn_facts, spawn_heading,
+        spawn_dialog, spawn_facts, spawn_heading, spawn_tiles,
     },
     founding::{Founding, Step},
     game::Game,
@@ -209,6 +209,11 @@ fn show_active(
         commands.entity(*details).with_children(|details| {
             spawn_heading(details, Some(country.color), &country.name);
             spawn_facts(details, facts(day, country));
+            details.spawn(bold("Resources", 15.0, PAPER));
+            let amounts = country.stock.amounts().into_iter();
+            let amounts = amounts.map(|(what, amount)| (what, grouped(amount)));
+            // Three in a row.
+            spawn_tiles(details, 130.0, amounts.collect());
         });
     }
 }
@@ -268,10 +273,14 @@ mod tests {
         click(app, opener);
     }
 
-    /// The countries whose rows are lit, and all that it says on the right.
+    /// The countries whose rows are lit, and what it says on the right about the country, without
+    /// its resources.
     fn shown(app: &mut App) -> (Vec<CountryId>, Vec<String>) {
         let details = find::<Details>(app);
-        (lit_rows(app), words_in(app, details))
+        let mut words = words_in(app, details);
+        let resources = words.iter().position(|it| it == "Resources").unwrap();
+        words.truncate(resources);
+        (lit_rows(app), words)
     }
 
     #[test]
@@ -284,7 +293,7 @@ mod tests {
         click_opener(&mut app);
         let ids: Vec<_> = day(&app).countries.iter().map(|it| it.id).collect();
         let words = |words: [&str; 3]| words.map(String::from).to_vec();
-        let expected = words(["Aldoria", "Total population", "100"]);
+        let expected = words(["Aldoria", "Total population", "10,000"]);
         assert_eq!(shown(&mut app), (vec![ids[0]], expected));
 
         click_row(&mut app, ids[1]);
@@ -310,6 +319,38 @@ mod tests {
         assert!(is_open(&mut app));
         assert_eq!(step(&app), None);
         assert_eq!(shown(&mut app).1, ["Syldavia", "Total population", "0"]);
+    }
+
+    #[test]
+    fn says_what_a_country_has() {
+        let folder = Folder::new("stock");
+        let mut app = dialog_app(&folder);
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.change(|day| {
+            day.countries[0].stock.wood = 2_500;
+            day.countries[0].stock.sulphur = 7;
+            Ok(())
+        })
+        .unwrap();
+        click_opener(&mut app);
+        let details = find::<Details>(&mut app);
+        let words = words_in(&mut app, details);
+        let expected = [
+            "Resources",
+            "Coin",
+            "100,000",
+            "Wood",
+            "2,500",
+            "Stone",
+            "100,000",
+            "Iron",
+            "100,000",
+            "Oil",
+            "100,000",
+            "Sulphur",
+            "7",
+        ];
+        assert_eq!(words[3..], expected);
     }
 
     #[test]

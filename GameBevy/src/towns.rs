@@ -276,7 +276,7 @@ mod tests {
         let mut towns = world.query::<(Entity, &Town, &cities::City, &NameSign)>();
         let (city, town, on_map, sign) = towns.single(world).unwrap();
         assert_eq!(town.0, game.day().cities[0].id);
-        assert_eq!(on_map.population, 100);
+        assert_eq!(on_map.population, 10_000);
         assert_eq!(sign.name, "Port Aldor");
         assert!(world.resource::<Homeless>().0.is_empty());
 

@@ -176,6 +176,11 @@ pub type Fact = (&'static str, String);
 
 /// Tiles with facts, next to each other as long as there is room.
 pub fn spawn_facts(dialog: &mut ChildSpawnerCommands, facts: Vec<Fact>) {
+    spawn_tiles(dialog, 190.0, facts);
+}
+
+/// The same, with tiles that are at least this wide, and share what is left.
+pub fn spawn_tiles(dialog: &mut ChildSpawnerCommands, narrowest: f32, facts: Vec<Fact>) {
     let grid = Node {
         flex_shrink: 0.0,
         flex_wrap: FlexWrap::Wrap,
@@ -184,7 +189,8 @@ pub fn spawn_facts(dialog: &mut ChildSpawnerCommands, facts: Vec<Fact>) {
         ..default()
     };
     let tile = Node {
-        min_width: px(190),
+        min_width: px(narrowest),
+        flex_grow: if narrowest < 190.0 { 1.0 } else { 0.0 },
         padding: UiRect::axes(px(15), px(12)),
         border: UiRect::all(px(1)),
         border_radius: BorderRadius::all(px(9)),

@@ -175,7 +175,7 @@ mod tests {
         let folder = Folder::new("city-dialog");
         let mut app = dialog_app(&folder, |day| Subject::City(day.cities[0].id));
         let ids: Vec<_> = day(&app).countries.iter().map(|it| it.id).collect();
-        assert_eq!(shown(&mut app), ["Port Aldor", "Population", "100"]);
+        assert_eq!(shown(&mut app), ["Port Aldor", "Population", "10,000"]);
         assert_eq!(lit_rows(&mut app), [ids[0]]);
 
         click_row(&mut app, ids[1]);

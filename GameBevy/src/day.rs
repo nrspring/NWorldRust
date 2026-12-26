@@ -14,8 +14,12 @@ use crate::{
 /// The version of these files. The game before this one had the first two.
 pub const VERSION: u32 = 3;
 
-/// How many people live in a new city.
-pub const SETTLERS: u32 = 100;
+/// How many people live in a new city. Like the next one, this is large while the game is being
+/// made.
+pub const SETTLERS: u32 = 10_000;
+
+/// How much a new country has of each resource.
+const START: u64 = 100_000;
 
 const NO_COUNTRY: &str = "There is no such country.";
 
@@ -41,6 +45,48 @@ pub struct Country {
     pub id: CountryId,
     pub name: String,
     pub color: CountryColor,
+    /// Files from before there were resources don't have this.
+    #[serde(default)]
+    pub stock: Stock,
+}
+
+/// How much a country has of each resource, in whole units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stock {
+    pub coin: u64,
+    /// From the forests.
+    pub wood: u64,
+    pub stone: u64,
+    pub iron: u64,
+    pub oil: u64,
+    pub sulphur: u64,
+}
+
+impl Stock {
+    /// The same amount of everything.
+    fn filled(amount: u64) -> Self {
+        Self {
+            coin: amount,
+            wood: amount,
+            stone: amount,
+            iron: amount,
+            oil: amount,
+            sulphur: amount,
+        }
+    }
+
+    /// All of them, with what they are called.
+    pub fn amounts(&self) -> [(&'static str, u64); 6] {
+        [
+            ("Coin", self.coin),
+            ("Wood", self.wood),
+            ("Stone", self.stone),
+            ("Iron", self.iron),
+            ("Oil", self.oil),
+            ("Sulphur", self.sulphur),
+        ]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -220,7 +266,13 @@ impl Day {
             return Err(format!("There is already a country called {}.", other.name));
         }
         let id = CountryId::new();
-        self.countries.push(Country { id, name, color });
+        let stock = Stock::filled(START);
+        self.countries.push(Country {
+            id,
+            name,
+            color,
+            stock,
+        });
         self.player = Some(id);
         Ok(())
     }
@@ -378,7 +430,7 @@ pub mod tests {
         assert!(day.found_city("", GROUND).is_err());
         assert!(day.cities.is_empty());
         day.found_city("Port Aldor", GROUND).unwrap();
-        assert_eq!(day.cities[0].population, 100);
+        assert_eq!(day.cities[0].population, 10_000);
         assert_eq!(day.missing(), Some(Missing::Place(leader)));
         day.place_person(leader, SPOT, None).unwrap();
         assert_eq!(day.missing(), None);
@@ -472,7 +524,7 @@ pub mod tests {
             },
         )
         .unwrap();
-        assert_eq!(day.population_of(aldoria), 200);
+        assert_eq!(day.population_of(aldoria), 20_000);
         assert_eq!(day.population_of(borduria), u64::from(u32::MAX));
 
         for (number, color) in CountryColor::ALL.into_iter().enumerate() {
@@ -494,7 +546,7 @@ pub mod tests {
         day.assign_city(city, borduria).unwrap();
         assert_eq!(day.owner_of(region).unwrap().id, borduria);
         assert_eq!(day.population_of(aldoria), 0);
-        assert_eq!(day.population_of(borduria), 100);
+        assert_eq!(day.population_of(borduria), 10_000);
 
         // Whoever is there first leads the country.
         let leaders = |day: &mut Day| {
@@ -519,6 +571,21 @@ pub mod tests {
         assert!(day.assign_person(tom, CountryId::new()).is_err());
         assert!(day.assign_person(PersonId::new(), aldoria).is_err());
         assert_eq!(day, before);
+    }
+
+    #[test]
+    fn every_country_has_a_stock_that_stays() {
+        let mut day = founded();
+        assert_eq!(day.countries[0].stock, Stock::filled(100_000));
+        day.countries[0].stock.iron = 40;
+        assert_eq!(day.next().countries[0].stock.iron, 40);
+        let text = serde_json::to_string(&day).unwrap();
+        assert_eq!(serde_json::from_str::<Day>(&text).unwrap(), day);
+        // Older files have none.
+        let mut old = serde_json::to_value(&day).unwrap();
+        old["countries"][0].as_object_mut().unwrap().remove("stock");
+        let old: Day = serde_json::from_value(old).unwrap();
+        assert_eq!(old.countries[0].stock, Stock::default());
     }
 
     #[test]

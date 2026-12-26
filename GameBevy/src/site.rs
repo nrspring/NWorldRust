@@ -16,6 +16,7 @@ use crate::{
     cards::{spawn_low_card, spawn_low_title},
     colors::CountryColor,
     day::{Day, Ground, SETTLERS},
+    dialogs::grouped,
     flag::small_flag,
     founding::{ForStep, Founding, Step},
     game::Game,
@@ -75,8 +76,9 @@ pub fn middle_near(map: &WorldMap, day: &Day, place: Vec2) -> Result<Vec2, Strin
 
 fn what_to_do(day: &Day) -> String {
     let country = day.country().map_or("you", |it| &it.name);
+    let settlers = grouped(u64::from(SETTLERS));
     format!(
-        "Click on dry land to place it. It starts with {SETTLERS} people, and the region around it \
+        "Click on dry land to place it. It starts with {settlers} people, and the region around it \
          will belong to {country}."
     )
 }
