@@ -6,7 +6,10 @@
 //! that works, `city_models.rs` where the buildings come from, and `city_ground.rs` draws what is
 //! between them.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use bevy::{
     camera::{primitives::Aabb, visibility::NoAutoAabb},
@@ -77,7 +80,7 @@ impl Plugin for CitiesPlugin {
 pub struct City {
     /// How many people live there.
     pub population: u32,
-    plan: CityPlan,
+    plan: Arc<CityPlan>,
     biome: Biome,
 }
 
@@ -90,7 +93,7 @@ impl City {
         Some(Self {
             population,
             biome: map.cover_at(map.index(middle.x, middle.y)).biome(),
-            plan,
+            plan: Arc::new(plan),
         })
     }
 
@@ -111,6 +114,10 @@ impl City {
     pub fn count(&self, kind: Kind) -> usize {
         let buildings = self.plan.buildings(self.population);
         buildings.iter().filter(|it| it.kind == kind).count()
+    }
+
+    pub(crate) fn plan(&self) -> &Arc<CityPlan> {
+        &self.plan
     }
 
     /// The places that no trees grow at.

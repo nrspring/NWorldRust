@@ -6,19 +6,14 @@
 //! different colors. For that, the materials in the files have to be called `Walls` and `Roof`.
 //! From afar, there is only a simple shape for each house, which this works out from its model.
 
-use std::{
-    collections::{HashMap, HashSet},
-    hash::{DefaultHasher, Hash, Hasher},
-};
+use std::collections::{HashMap, HashSet};
 
 use bevy::{
     asset::RenderAssetUsages,
     camera::primitives::Aabb,
-    ecs::system::SystemParam,
-    gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
+    gltf::Gltf,
     math::Affine3A,
-    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
-    pbr::gltf::standard_material_from_gltf_material,
+    mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
 
@@ -26,8 +21,8 @@ use crate::{
     camera::Viewpoint,
     city_plan::{Building, Kind},
     map::Biome,
-    mipmaps::with_mipmaps,
     model_files::ModelFiles,
+    model_parts::{Contents, Corner, Finish, Part, Pictures, Piece, read},
     models::{ModelMaterial, Outside, Shape},
     noise::Rng,
 };
@@ -101,14 +96,6 @@ pub fn missing(files: &ModelFiles) -> impl Iterator<Item = Kind> {
     Kind::ALL.into_iter().filter(move |kind| !has_model(kind))
 }
 
-/// What a part of a building is made of, as far as that matters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Part {
-    Walls,
-    Roof,
-    Other,
-}
-
 /// How a building differs from others with the same model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Dress {
@@ -146,37 +133,28 @@ impl Dress {
     }
 }
 
-/// A corner of a building, as it is in the file.
-#[derive(Clone, Copy, Debug)]
-struct Corner {
-    position: Vec3,
-    up: Vec3,
-    uv: Vec2,
-    color: Vec3,
-    part: Part,
-}
-
-/// Everything in a building that has the same surface.
-struct Piece {
-    material: StandardMaterial,
-    finish: Finish,
-    corners: Vec<Corner>,
-    indices: Vec<u32>,
-}
-
-/// What tells materials apart. Their colors don't count, because those are in the meshes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Finish {
-    picture: Option<AssetId<Image>>,
-    roughness: u32,
-    metallic: u32,
-}
-
 /// A building from a file.
 struct Original {
     shape: Shape,
     pieces: Vec<Piece>,
     simple: Simple,
+}
+
+impl Original {
+    fn read(file: &Handle<Gltf>, contents: &mut Contents, known: &mut Pictures) -> Option<Self> {
+        let (shape, pieces) = read(file, contents, known)?;
+        let mut surface = Surface::default();
+        for piece in &pieces {
+            let picture = piece.material.base_color_texture.as_ref();
+            let picture = picture.and_then(|picture| contents.pictures.get(picture));
+            surface.add(&piece.corners, &piece.indices, picture);
+        }
+        Some(Self {
+            shape,
+            pieces,
+            simple: surface.simplify(&shape),
+        })
+    }
 }
 
 /// The meshes that a building consists of, with their materials.
@@ -192,24 +170,11 @@ pub struct CityModels {
     dressed: HashMap<(String, Dress), Dressed>,
     /// With and without snow.
     materials: HashMap<(Finish, bool), Handle<ModelMaterial>>,
-    /// The pictures by what they show. Many files bring the same one along.
-    pictures: HashMap<u64, Handle<Image>>,
+    pictures: Pictures,
     /// The one for simple shapes.
     plain: Option<Handle<ModelMaterial>>,
     /// Changes when buildings look different from before. It is 0 until all models are loaded.
     pub version: u32,
-}
-
-/// Everything that is in the files.
-#[derive(SystemParam)]
-pub struct Contents<'w> {
-    server: Res<'w, AssetServer>,
-    files: Res<'w, Assets<Gltf>>,
-    nodes: Res<'w, Assets<GltfNode>>,
-    parts: Res<'w, Assets<GltfMesh>>,
-    materials: Res<'w, Assets<GltfMaterial>>,
-    meshes: ResMut<'w, Assets<Mesh>>,
-    pictures: ResMut<'w, Assets<Image>>,
 }
 
 /// Loads the models, and follows when their files change.
@@ -240,7 +205,7 @@ pub fn load_city_models(
         }
         let state = contents.server.recursive_dependency_load_state(file);
         let original = if state.is_loaded() {
-            read(file, &mut contents, &mut models.pictures)
+            Original::read(file, &mut contents, &mut models.pictures)
         } else if state.is_failed() {
             None
         } else {
@@ -307,7 +272,11 @@ impl CityModels {
             let surface = (piece.finish, dress.is_snowy);
             let material = known.get(&surface).cloned();
             let material = material.unwrap_or_else(|| materials.add(new(piece)));
-            (surface, meshes.add(piece.mesh(dress)), material)
+            (
+                surface,
+                meshes.add(piece.mesh(|part| dress.tint(part))),
+                material,
+            )
         });
         let mut dressed = Dressed::new();
         for (surface, mesh, material) in pieces.collect::<Vec<_>>() {
@@ -348,197 +317,6 @@ impl CityModels {
             shapes.add(&original.simple, Dress::of(building, biome), place);
         }
     }
-}
-
-impl Piece {
-    fn mesh(&self, dress: Dress) -> Mesh {
-        let corners = || self.corners.iter();
-        let colors = corners().map(|corner| {
-            let color = corner.color * dress.tint(corner.part);
-            color.extend(1.0).to_array()
-        });
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-        .with_inserted_attribute(
-            Mesh::ATTRIBUTE_POSITION,
-            corners()
-                .map(|it| it.position.to_array())
-                .collect::<Vec<_>>(),
-        )
-        .with_inserted_attribute(
-            Mesh::ATTRIBUTE_NORMAL,
-            corners().map(|it| it.up.to_array()).collect::<Vec<_>>(),
-        )
-        .with_inserted_attribute(
-            Mesh::ATTRIBUTE_UV_0,
-            corners().map(|it| it.uv.to_array()).collect::<Vec<_>>(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors.collect::<Vec<_>>())
-        .with_inserted_indices(Indices::U32(self.indices.clone()))
-    }
-}
-
-/// Puts everything in a file together that has the same surface. There is nothing if the file is
-/// empty.
-fn read(
-    file: &Handle<Gltf>,
-    contents: &mut Contents,
-    known: &mut HashMap<u64, Handle<Image>>,
-) -> Option<Original> {
-    let content = contents.files.get(file)?;
-    let part_of = |material: &Handle<GltfMaterial>| {
-        let is = |name: &str| content.named_materials.get(name) == Some(material);
-        if is("Walls") {
-            Part::Walls
-        } else if is("Roof") {
-            Part::Roof
-        } else {
-            Part::Other
-        }
-    };
-    let nodes = |handles: &[Handle<GltfNode>]| -> Vec<&GltfNode> {
-        let nodes = handles.iter();
-        nodes.filter_map(|node| contents.nodes.get(node)).collect()
-    };
-    let children: HashSet<_> = nodes(&content.nodes)
-        .into_iter()
-        .flat_map(|node| node.children.iter().map(Handle::id))
-        .collect();
-    let roots = content
-        .nodes
-        .iter()
-        .filter(|node| !children.contains(&node.id()));
-    let mut left: Vec<(&GltfNode, Affine3A)> = roots
-        .filter_map(|node| Some((contents.nodes.get(node)?, Affine3A::IDENTITY)))
-        .collect();
-
-    let mut pieces: Vec<Piece> = Vec::new();
-    let mut surface = Surface::default();
-    while let Some((node, place)) = left.pop() {
-        let place = place * node.transform.compute_affine();
-        left.extend(
-            nodes(&node.children)
-                .into_iter()
-                .map(|child| (child, place)),
-        );
-        let mesh = node.mesh.as_ref().and_then(|mesh| contents.parts.get(mesh));
-        for primitive in mesh.into_iter().flat_map(|mesh| &mesh.primitives) {
-            let Some(mesh) = contents.meshes.get(&primitive.mesh) else {
-                continue;
-            };
-            let material = primitive.material.as_ref();
-            let part = material.map_or(Part::Other, part_of);
-            let material = material.and_then(|material| contents.materials.get(material));
-            let mut material = material.map_or_else(default, standard_material_from_gltf_material);
-            let color = material.base_color.to_linear().to_vec3();
-            material.base_color = Color::WHITE;
-            let corners = corners(mesh, place, color, part);
-            let indices = indices(mesh, corners.len(), place);
-
-            let picture = material.base_color_texture.as_ref();
-            surface.add(
-                &corners,
-                &indices,
-                picture.and_then(|it| contents.pictures.get(it)),
-            );
-            if let Some(picture) = picture
-                && let Some(smooth) = smooth_copy(picture, &mut contents.pictures, known)
-            {
-                material.base_color_texture = Some(smooth);
-            }
-            let finish = Finish {
-                picture: material.base_color_texture.as_ref().map(Handle::id),
-                roughness: material.perceptual_roughness.to_bits(),
-                metallic: material.metallic.to_bits(),
-            };
-            let same = pieces.iter().position(|piece| piece.finish == finish);
-            let piece = same.unwrap_or_else(|| {
-                pieces.push(Piece {
-                    material,
-                    finish,
-                    corners: Vec::new(),
-                    indices: Vec::new(),
-                });
-                pieces.len() - 1
-            });
-            let piece = &mut pieces[piece];
-            let first = piece.corners.len() as u32;
-            piece.corners.extend(corners);
-            piece
-                .indices
-                .extend(indices.iter().map(|index| first + index));
-        }
-    }
-    let all = pieces.iter().flat_map(|piece| &piece.corners);
-    let shape = Shape::around(&all.map(|corner| corner.position).collect::<Vec<_>>())?;
-    Some(Original {
-        shape,
-        pieces,
-        simple: surface.simplify(&shape),
-    })
-}
-
-/// The same picture with smaller copies of it. There is only one for all files that have it.
-fn smooth_copy(
-    picture: &Handle<Image>,
-    pictures: &mut Assets<Image>,
-    known: &mut HashMap<u64, Handle<Image>>,
-) -> Option<Handle<Image>> {
-    let original = pictures.get(picture)?;
-    let mut hasher = DefaultHasher::new();
-    original.data.hash(&mut hasher);
-    let number = hasher.finish();
-    if let Some(known) = known.get(&number) {
-        return Some(known.clone());
-    }
-    let copy = with_mipmaps(original)?;
-    let copy = pictures.add(copy);
-    known.insert(number, copy.clone());
-    Some(copy)
-}
-
-/// The corners of a mesh, the way they are in the whole building.
-fn corners(mesh: &Mesh, place: Affine3A, color: Vec3, part: Part) -> Vec<Corner> {
-    let vectors = |attribute| mesh.attribute(attribute).and_then(|it| it.as_float3());
-    let ups = vectors(Mesh::ATTRIBUTE_NORMAL).unwrap_or_default();
-    let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
-        Some(VertexAttributeValues::Float32x2(uvs)) => uvs.as_slice(),
-        _ => &[],
-    };
-    let colors = match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
-        Some(VertexAttributeValues::Float32x4(colors)) => colors.as_slice(),
-        _ => &[],
-    };
-    let turn = place.matrix3.inverse().transpose();
-    let positions = vectors(Mesh::ATTRIBUTE_POSITION).unwrap_or_default();
-    let corners = positions.iter().enumerate().map(|(number, position)| {
-        let up = ups.get(number).map_or(Vec3::Y, |up| Vec3::from(*up));
-        let painted = colors.get(number);
-        Corner {
-            position: place.transform_point3(Vec3::from(*position)),
-            up: (turn * up).normalize_or(Vec3::Y),
-            uv: uvs.get(number).copied().map_or(Vec2::ZERO, Vec2::from),
-            color: painted.map_or(color, |it| color * Vec3::new(it[0], it[1], it[2])),
-            part,
-        }
-    });
-    corners.collect()
-}
-
-fn indices(mesh: &Mesh, corners: usize, place: Affine3A) -> Vec<u32> {
-    let mut indices: Vec<u32> = match mesh.indices() {
-        Some(indices) => indices.iter().map(|index| index as u32).collect(),
-        None => (0..corners as u32).collect(),
-    };
-    if place.matrix3.determinant() < 0.0 {
-        // The front of a triangle in a mirror is its back.
-        for triangle in indices.as_chunks_mut::<3>().0 {
-            triangle.swap(0, 1);
-        }
-    }
-    indices
 }
 
 /// A house with nothing but walls and a roof.

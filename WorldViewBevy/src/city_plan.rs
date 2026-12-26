@@ -119,6 +119,16 @@ pub struct Stretch {
     pub paving: f32,
 }
 
+/// A place on a street where a road from outside of the city can end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stop {
+    pub place: Vec2,
+    /// How far it is from the middle along the streets, in map pixels.
+    pub way: f32,
+    /// The direction that leads out of the city.
+    pub out: Option<Vec2>,
+}
+
 /// A place for houses. What it says about when something happens is how large the city is then, in
 /// lots of the usual width.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,6 +148,8 @@ struct Lot {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CityPlan {
+    /// A number that is different for other plans.
+    pub layout: u64,
     square: Quad,
     /// Only if there is enough room.
     churchyard: Option<Quad>,
@@ -165,7 +177,8 @@ impl CityPlan {
         let site = Site::around(map, place)?;
         let middle = site.middle_near(place)?;
         let [x, y] = place.to_array().map(|it| u64::from(it.to_bits()));
-        let random = Rng::new(x << 32 ^ y ^ u64::from(seed).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let layout = x << 32 ^ y ^ u64::from(seed).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let random = Rng::new(layout);
         let pattern = Pattern::choose(&site, middle, &mut random.fork(0));
 
         // Where there is little room, there is only a small square, or not much of one.
@@ -223,6 +236,7 @@ impl CityPlan {
             &mut random.fork(2),
         );
         (!lots.is_empty()).then(|| Self {
+            layout,
             square,
             churchyard,
             has_market,
@@ -308,6 +322,43 @@ impl CityPlan {
             paving: 0.5 + 0.5 * smooth_step(0.6 * MARKET_HALL, MARKET_HALL, size),
         });
         yards
+    }
+
+    /// The ground that belongs to the city, or will when it has grown as much as it can.
+    pub fn ground(&self) -> impl Iterator<Item = Quad> {
+        let lots = self.lots.iter().map(|lot| lot.ground);
+        lots.chain(self.churchyard).chain([self.square])
+    }
+
+    /// The places on all streets that there will be when it has grown as much as it can.
+    pub fn stops(&self) -> impl Iterator<Item = Stop> {
+        let nodes = &self.streets.nodes;
+        let built = nodes.iter().zip(&self.reached);
+        let built = built.filter(|(_, reached)| reached.is_finite());
+        built.map(|(node, _)| Stop {
+            place: node.place,
+            way: node.way,
+            out: node
+                .before
+                .and_then(|before| (node.place - nodes[before].place).try_normalize()),
+        })
+    }
+
+    /// The way from a place on one of the streets to where there is a street already. The city
+    /// will build one along it when it grows. There is no way if the place isn't on a street.
+    pub fn way_in(&self, place: Vec2, population: u32) -> Option<Vec<Vec2>> {
+        let size = size_of(population);
+        let nodes = &self.streets.nodes;
+        let first = nodes.iter().position(|node| node.place == place)?;
+        let mut way = vec![place];
+        let mut last = first;
+        while self.reached[last] >= size
+            && let Some(before) = nodes[last].before
+        {
+            last = before;
+            way.push(nodes[last].place);
+        }
+        Some(way)
     }
 
     /// The streets as far as they are needed, the main ones last.
@@ -741,6 +792,31 @@ mod tests {
             assert!(spaces[0] > 0.0);
             assert!(spaces.is_sorted(), "{spaces:?}");
         }
+    }
+
+    #[test]
+    fn there_is_a_way_in_from_every_street() {
+        let map = map();
+        let plan = CityPlan::new(&map, Vec2::new(25.0, 60.0), 0).unwrap();
+        let (small, large) = (300, 100_000);
+        let is_on_street = |place: Vec2, population| {
+            let mut stretches = plan.stretches(population).into_iter();
+            stretches.any(|it| it.from == place || it.to == place)
+        };
+        let mut longest = 0;
+        for Stop { place, .. } in plan.stops() {
+            let way = plan.way_in(place, small).unwrap();
+            assert_eq!(way[0], place);
+            longest = longest.max(way.len());
+            let end = way[way.len() - 1];
+            assert!(is_on_street(end, small) || end == plan.middle());
+            let is_step = |ends: &[Vec2]| ends[0].distance(ends[1]) < 1.5;
+            assert!(way.windows(2).all(is_step));
+            // A large city already has a street there.
+            assert_eq!(plan.way_in(place, large).unwrap(), [place]);
+        }
+        assert!(longest > 5);
+        assert_eq!(plan.way_in(Vec2::new(1.0, 1.0), small), None);
     }
 
     #[test]

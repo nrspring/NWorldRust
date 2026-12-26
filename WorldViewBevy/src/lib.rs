@@ -5,13 +5,16 @@
 //! drawn: `map.rs`, the modules that it needs, and `saved_map.rs`, which reads it from a file. The
 //! second draws it, with `picture.rs`, `surface.rs` and the modules around them. The third is for
 //! moving around: `camera.rs` and `controls.rs`. The fourth is for what a program puts on the
-//! map: `models.rs`, `model_files.rs`, `sunlight.rs`, `room.rs`, and `cities.rs` with the modules
-//! whose names start with `city`. `widgets.rs` has the look that buttons and everything else over
-//! the map share.
+//! map: `models.rs`, `model_files.rs`, `sunlight.rs`, `room.rs`, `cities.rs` with the modules
+//! whose names start with `city`, and `roads.rs` with those that start with `road`, `crossing.rs`
+//! and `bridges.rs`. `drape.rs` lays streets and roads on the ground. `widgets.rs` has the look
+//! that buttons and everything else over the map share.
 //!
 //! A program adds the `WorldViewPlugin` after Bevy's own plugins, and then calls `map::open` with
-//! a map. To show models or cities on it, it also adds the `ModelFilesPlugin` before them.
+//! a map. To show models, cities or bridges on it, it also adds the `ModelFilesPlugin` before
+//! them.
 
+mod bridges;
 pub mod camera;
 pub mod cities;
 mod city_ground;
@@ -20,8 +23,10 @@ mod city_plan;
 mod city_site;
 mod city_streets;
 pub mod controls;
+mod crossing;
 pub mod deeds;
 pub mod distance;
+mod drape;
 pub mod fps;
 pub mod grid;
 pub mod map;
@@ -30,6 +35,7 @@ pub mod markers;
 pub mod minimap;
 mod mipmaps;
 pub mod model_files;
+mod model_parts;
 pub mod models;
 pub mod noise;
 pub mod numbers;
@@ -38,6 +44,11 @@ pub mod packed;
 pub mod picture;
 pub mod region;
 pub mod region_view;
+mod road_course;
+mod road_ground;
+mod road_land;
+mod road_map;
+pub mod roads;
 mod room;
 pub mod runs;
 pub mod saved_map;
@@ -64,9 +75,13 @@ impl Plugin for WorldViewPlugin {
                 map::MapPlugin,
                 (camera::CameraPlugin, controls::ControlsPlugin),
                 (picture::PicturePlugin, surface::SurfacePlugin),
-                sky::SkyPlugin,
+                (sky::SkyPlugin, drape::DrapePlugin),
                 (trees::TreesPlugin, outcrops::OutcropsPlugin),
-                (models::ModelsPlugin, cities::CitiesPlugin),
+                (
+                    models::ModelsPlugin,
+                    cities::CitiesPlugin,
+                    roads::RoadsPlugin,
+                ),
                 (room::RoomPlugin, sunlight::SunlightPlugin),
                 (markers::MarkersPlugin, region_view::RegionViewPlugin),
                 minimap::MinimapPlugin,

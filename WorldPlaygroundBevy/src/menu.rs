@@ -1,5 +1,5 @@
-//! What is at the top of the window: a button to open a map, others for putting models and cities
-//! on it, and one for an explanation of how to move around.
+//! What is at the top of the window: a button to open a map, others for putting models, cities and
+//! roads on it, and one for an explanation of how to move around.
 
 use bevy::{input_focus::tab_navigation::TabGroup, prelude::*, ui_widgets::Activate};
 use world_view_bevy::{
@@ -17,6 +17,8 @@ use crate::{
     founding::Founding,
     model_menu,
     placing::Tools,
+    road_building::RoadTools,
+    road_menu,
 };
 
 /// How wide the panels are, in window pixels.
@@ -43,6 +45,7 @@ impl Plugin for MenuPlugin {
 enum Menu {
     Models,
     Cities,
+    Roads,
     Controls,
 }
 
@@ -94,6 +97,7 @@ fn spawn_menus(mut commands: Commands) {
                     for (menu, label) in [
                         (Menu::Models, "Models"),
                         (Menu::Cities, "Cities"),
+                        (Menu::Roads, "Roads"),
                         (Menu::Controls, "Controls"),
                     ] {
                         bar.spawn((button(Look::Menu), shadow(), MenuButton(menu)))
@@ -119,6 +123,9 @@ fn spawn_menus(mut commands: Commands) {
                 .spawn((MenuPanel(Menu::Cities), panel(WIDTH)))
                 .with_children(city_menu::fill);
             column
+                .spawn((MenuPanel(Menu::Roads), panel(WIDTH)))
+                .with_children(road_menu::fill);
+            column
                 .spawn((MenuPanel(Menu::Controls), panel(WIDTH)))
                 .with_children(explain_controls);
         });
@@ -130,6 +137,7 @@ fn show_menus(
     mut panels: Query<(&MenuPanel, &mut Node)>,
     mut tools: ResMut<Tools>,
     mut founding: ResMut<Founding>,
+    mut roads: ResMut<RoadTools>,
     mut commands: Commands,
 ) {
     for (button, MenuButton(menu)) in &buttons {
@@ -148,6 +156,7 @@ fn show_menus(
     // Otherwise, a click on the map could do something that nobody expects.
     tools.active = open.0 == Some(Menu::Models);
     founding.active = open.0 == Some(Menu::Cities);
+    roads.active = open.0 == Some(Menu::Roads);
 }
 
 fn show_message(

@@ -9,6 +9,9 @@ mod founding;
 mod menu;
 mod model_menu;
 mod placing;
+mod road_building;
+mod road_menu;
+mod road_net;
 
 use bevy::prelude::*;
 use city_menu::CityMenuPlugin;
@@ -17,6 +20,8 @@ use founding::FoundingPlugin;
 use menu::MenuPlugin;
 use model_menu::ModelMenuPlugin;
 use placing::PlacingPlugin;
+use road_building::RoadBuildingPlugin;
+use road_menu::RoadMenuPlugin;
 use world_view_bevy::{WorldViewPlugin, fps::FpsPlugin, model_files::ModelFilesPlugin};
 
 /// The name of the program, as it is in the title bar.
@@ -34,8 +39,14 @@ fn main() {
         }))
         .add_plugins((
             WorldViewPlugin,
-            (FilesPlugin, PlacingPlugin, FoundingPlugin),
-            (MenuPlugin, ModelMenuPlugin, CityMenuPlugin, FpsPlugin),
+            (
+                FilesPlugin,
+                PlacingPlugin,
+                FoundingPlugin,
+                RoadBuildingPlugin,
+            ),
+            (MenuPlugin, ModelMenuPlugin, CityMenuPlugin, RoadMenuPlugin),
+            FpsPlugin,
         ))
         .run();
 }

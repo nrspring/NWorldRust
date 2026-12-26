@@ -4,7 +4,8 @@ import bevy_pbr::render::mesh_functions::get_world_from_local;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import package::air::through_air;
-import package::land::{look, height_at, slope_at, cover_near, weather_in, light_on};
+import package::drape::{drawn_height, toward};
+import package::land::{look, slope_at, cover_near, weather_in, light_on};
 import package::noise::{noise, detail, visible};
 import package::sunlight::sunlight_at;
 
@@ -12,12 +13,6 @@ import package::sunlight::sunlight_at;
 /// `city_ground.rs` has the same numbers.
 const SOFT: f32 = 0.16;
 const SOFTER: f32 = 0.75;
-
-// The same as in `surface.wesl`: how many squares a tile of the land has from one side to the
-// other, how far away the smallest ones are used, and from where on they turn into larger ones.
-const SQUARES: f32 = 32.0;
-const NEAR: f32 = 200.0;
-const CHANGING: f32 = 0.75;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -31,58 +26,6 @@ struct VertexOutput {
     @location(4) @interpolate(flat) is_street: f32,
     /// Whether it is only the ground around a yard.
     @location(5) @interpolate(flat) is_around: f32,
-}
-
-/// The height of the land's mesh with squares of some size. It is flat within each triangle.
-fn mesh_height(position: vec2<f32>, square: f32) -> f32 {
-    let place = position / square;
-    let first = floor(place);
-    let share = place - first;
-    let north_west = height_at(first * square);
-    let south_east = height_at((first + 1.0) * square);
-    let north_east = height_at((first + vec2(1.0, 0.0)) * square);
-    let south_west = height_at((first + vec2(0.0, 1.0)) * square);
-    // The squares are cut in turns along one diagonal and the other.
-    if fract((first.x + first.y) / 2.0) < 0.25 {
-        if share.x > share.y {
-            return north_west + share.x * (north_east - north_west)
-                + share.y * (south_east - north_east);
-        }
-        return north_west + share.y * (south_west - north_west)
-            + share.x * (south_east - south_west);
-    }
-    if share.x + share.y < 1.0 {
-        return north_west + share.x * (north_east - north_west)
-            + share.y * (south_west - north_west);
-    }
-    return south_east + (1.0 - share.x) * (south_west - south_east)
-        + (1.0 - share.y) * (north_east - south_east);
-}
-
-/// The height of the land as it is drawn at the moment. `surface.rs` decides how large the
-/// squares are, and `surface.wesl` turns them into larger ones.
-fn drawn_height(position: vec2<f32>, eye: vec3<f32>) -> f32 {
-    var level = ceil(log2((max(look.size.x, look.size.y) + 1.0) / SQUARES));
-    var square = 1.0;
-    while level > 0.0 {
-        square = exp2(level);
-        let width = SQUARES * square;
-        let corner = floor(position / width) * width;
-        let nearest = clamp(eye.xz, corner, corner + width);
-        if distance(eye, vec3(nearest.x, 0.0, nearest.y)) >= 0.5 * NEAR * square {
-            break;
-        }
-        level -= 1.0;
-        square = 1.0;
-    }
-    let near = NEAR * square;
-    let distance = distance(eye, vec3(position.x, 0.0, position.y));
-    let change = smoothstep(CHANGING * near, near, distance);
-    let height = mesh_height(position, square);
-    if change <= 0.0 {
-        return height;
-    }
-    return mix(height, mesh_height(position, 2.0 * square), change);
 }
 
 @vertex
@@ -103,10 +46,7 @@ fn vertex(
     out.paving = corner.y;
     out.is_street = f32(half.x < 0.0);
     out.is_around = f32(half.y < 0.0);
-    // It lies on the land, and has to win against it.
-    let way = view.world_position - out.world;
-    let nearer = 0.01 + 0.001 * length(way) + 0.00001 * dot(way, way);
-    out.position = position_world_to_clip(out.world + normalize(way) * nearer);
+    out.position = position_world_to_clip(toward(view.world_position, out.world));
     return out;
 }
 
