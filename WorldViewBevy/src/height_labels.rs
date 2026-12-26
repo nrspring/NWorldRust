@@ -18,6 +18,7 @@ use crate::{
     picture::snow_line,
     sight::{height_at, meet_between},
     topography::{Topography, tone},
+    widgets::WithTheMap,
     widgets::{bold, text},
 };
 
@@ -106,6 +107,7 @@ fn spawn_layer(mut commands: Commands) {
     commands.spawn((
         Name::new("Height labels"),
         Layer,
+        WithTheMap,
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),

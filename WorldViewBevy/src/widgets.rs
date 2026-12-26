@@ -188,6 +188,11 @@ pub fn popup() -> impl Bundle {
     })
 }
 
+/// Marks a layer of the window that belongs to the map, rather than to what is over it. An app that
+/// does something to the map as a whole can draw such layers with it.
+#[derive(Component)]
+pub struct WithTheMap;
+
 /// The same for a button in the header. It is centered below that.
 pub fn popup_below(width: f32) -> impl Bundle {
     popup_at(Node {

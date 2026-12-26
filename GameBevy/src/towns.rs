@@ -1,6 +1,7 @@
 //! The cities of the saved game on the map, and the names over them.
 
 use bevy::{prelude::*, time::Real};
+use world_view_bevy::widgets::WithTheMap;
 use world_view_bevy::{
     Step,
     camera::Viewpoint,
@@ -108,7 +109,8 @@ struct Layer;
 pub struct Anchor(pub Entity);
 
 fn spawn_layer(mut commands: Commands) {
-    commands.spawn((Name::new("City names"), Layer, signs::layer(1)));
+    let layer = signs::layer(1);
+    commands.spawn((Name::new("City names"), Layer, WithTheMap, layer));
 }
 
 /// Where the people on the map are in the window: their feet and their heads.

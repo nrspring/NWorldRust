@@ -4,6 +4,7 @@
 use std::f32::consts::PI;
 
 use bevy::{prelude::*, text::LineBreak};
+use world_view_bevy::widgets::WithTheMap;
 use world_view_bevy::{
     Step,
     camera::Viewpoint,
@@ -264,7 +265,8 @@ fn show_label(
 }
 
 fn spawn_layer(mut commands: Commands) {
-    commands.spawn((Name::new("Names of people"), Layer, signs::layer(2)));
+    let layer = signs::layer(2);
+    commands.spawn((Name::new("Names of people"), Layer, WithTheMap, layer));
 }
 
 /// Puts everybody's name over their head, those of the ones behind above those in front, so that

@@ -21,6 +21,7 @@ use world_view_bevy::{
 };
 
 use crate::{
+    blur::Disc,
     dialogs::DialogKeys,
     flag::small_flag,
     footer,
@@ -35,9 +36,10 @@ use crate::{
 };
 
 /// How far it is at least from the middle of something to its edge, and at most, in window pixels.
-/// The labels are further out than that by a gap.
+/// The labels are further out than that by a gap. The most is not much, so that the ring stays small.
+/// Part of a large city is behind the labels then.
 const NEAREST: Vec2 = Vec2::new(20.0, 22.0);
-const FARTHEST: Vec2 = Vec2::new(150.0, 100.0);
+const FARTHEST: Vec2 = Vec2::new(45.0, 35.0);
 const GAP: f32 = 20.0;
 
 /// How far they stay from the edges of the free part of the window.
@@ -64,6 +66,7 @@ impl Plugin for RadialPlugin {
             resource_changed::<Selected>.or_eager(resource_exists_and_changed::<Game>);
         app.init_resource::<Selected>()
             .init_resource::<Taken>()
+            .init_resource::<Disc>()
             .add_plugins(SubjectDialogPlugin)
             .add_systems(Startup, spawn_layer)
             .add_systems(
@@ -387,7 +390,7 @@ fn place_labels(
     subjects: Subjects,
     time: Res<Time<Real>>,
     window: Single<&Window, With<PrimaryWindow>>,
-    mut taken: ResMut<Taken>,
+    (mut taken, mut disc): (ResMut<Taken>, ResMut<Disc>),
     mut fan: Single<&mut Fan>,
     mut labels: Query<
         (&Label, &ComputedNode, &mut UiTransform, &mut Visibility),
@@ -403,6 +406,7 @@ fn place_labels(
 ) {
     let Some(subject) = selected.0 else {
         taken.set_if_neq(Taken::default());
+        disc.set_if_neq(Disc::default());
         return;
     };
     let free = Rect {
@@ -426,6 +430,7 @@ fn place_labels(
             ring.2.set_if_neq(Visibility::Hidden);
         }
         taken.set_if_neq(Taken::default());
+        disc.set_if_neq(Disc::default());
         return;
     };
 
@@ -440,6 +445,11 @@ fn place_labels(
         places,
     } = arrange(outline, share, &sizes, free);
     taken.set_if_neq(Taken(arrange(outline, 1.0, &sizes, free).places));
+    // Up to the ring, which covers the edge.
+    disc.set_if_neq(Disc {
+        middle,
+        radius: share * radius,
+    });
     if let Some(ring) = ring {
         let (mut node, mut transform, mut visibility) = ring.into_inner();
         // The band is around the circle that the middles of the labels are on.

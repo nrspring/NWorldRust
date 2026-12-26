@@ -6,6 +6,7 @@
 //! modules show that, and ask the player what to change.
 
 mod aim;
+mod blur;
 mod calendar;
 mod cards;
 mod colors;
@@ -38,6 +39,7 @@ mod subject_dialog;
 mod towns;
 
 use bevy::prelude::*;
+use blur::BlurPlugin;
 use country_areas::CountryAreasPlugin;
 use dialogs::DialogsPlugin;
 use flag::FlagPlugin;
@@ -68,7 +70,7 @@ fn main() {
             WorldViewPlugin,
             (MenusPlugin, HeaderPlugin, FooterPlugin),
             (FlagPlugin, TownsPlugin, CountryAreasPlugin, PeoplePlugin),
-            (FoundingPlugin, DialogsPlugin, RadialPlugin),
+            (FoundingPlugin, DialogsPlugin, RadialPlugin, BlurPlugin),
             OpeningPlugin {
                 settings: settings::file(),
             },
