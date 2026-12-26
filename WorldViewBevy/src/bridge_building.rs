@@ -61,6 +61,9 @@ pub struct BridgeTools {
     pub doomed: Option<Joint>,
     /// Regions that no new bridge can lead to.
     pub closed: HashSet<RegionId>,
+    /// A bridge that the program wants to remove. It looks like the one that a click would remove,
+    /// even while clicks don't do anything here, and so do the roads that would go too.
+    pub marked: Option<Entity>,
 }
 
 /// What a click would be about.
@@ -102,8 +105,9 @@ fn aim(
     bridges: Query<(Entity, &Bridge), With<Raised>>,
 ) {
     let tools = tools.bypass_change_detection();
+    let marked = tools.marked.and_then(|it| bridges.get(it).ok());
     tools.aim = Aim::Nothing;
-    tools.doomed = None;
+    tools.doomed = marked.and_then(|(_, bridge)| plans.joint_of(&bridge.crossing));
     let cursor = pointer
         .position()
         .filter(|_| tools.active && pointer.is_on_map());
@@ -223,7 +227,8 @@ fn show_plan(
         (None, None) => {}
     }
     for (entity, mut bridge) in &mut bridges {
-        let look = match tools.aim == Aim::Bridge(entity) {
+        let is_meant = tools.aim == Aim::Bridge(entity) || tools.marked == Some(entity);
+        let look = match is_meant {
             true => RoadLook::Marked,
             false => RoadLook::Built,
         };

@@ -7,6 +7,7 @@ import package::air::through_air;
 import package::drape::{drawn_height, toward};
 import package::land::{look, slope_at, cover_near, weather_in, light_on};
 import package::noise::{detail, visible};
+import package::range::{reached_at, with_range};
 import package::sunlight::sunlight_at;
 
 /// Half of how wide paths and roads are, and how far they reach beyond their edges.
@@ -89,6 +90,7 @@ const WRONG: vec3<f32> = vec3(0.8, 0.07, 0.04);
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let position = in.world.xz + look.size / 2.0;
     let footprint = max(length(dpdx(position)), length(dpdy(position)));
+    let there = reached_at(position);
     let way = in.world - view.world_position;
     let weather = weather_in(cover_near(position, 1.5), 0.0);
     let wide = detail(position + 23.9, 0.7, footprint);
@@ -138,7 +140,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let inside = 1.0 - smoothstep(-0.5, 0.5, beyond / in.pixel);
     let outline = 1.0 - smoothstep(-0.5, 0.5, beyond / in.pixel - OUTLINE);
     let line = mix(FAR_EDGE, mix(FAR_PATH, FAR_ROAD, in.is_paved), inside);
-    color = through_air(mix(color, line, far), way, look.sun, look.air);
+    color = with_range(mix(color, line, far), there);
+    color = through_air(color, way, look.sun, look.air);
     let amount = mix(shape * mix(0.88, 0.96, in.is_paved), max(inside, 0.6 * outline), far);
     return vec4(color, amount * seen);
 }

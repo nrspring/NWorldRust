@@ -195,7 +195,15 @@ mod tests {
     fn a_person_can_get_another_country() {
         let folder = Folder::new("person-dialog");
         let mut app = dialog_app(&folder, |day| Subject::Person(day.people[0].id));
-        let expected = ["Mara Voss", "Title", "Queen", "Type of title", "Monarch"];
+        let expected = [
+            "Mara Voss",
+            "Title",
+            "Queen",
+            "Type of title",
+            "Monarch",
+            "Moves left today",
+            "150 of 150",
+        ];
         assert_eq!(shown(&mut app), expected);
         let borduria = day(&app).player.unwrap();
         assert!(day(&app).leader().is_none());

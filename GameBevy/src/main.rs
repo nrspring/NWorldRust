@@ -6,16 +6,19 @@
 //! modules show that, and ask the player what to change.
 
 mod aim;
+mod alert;
 mod blur;
 mod build_dialog;
 mod calendar;
 mod cards;
+mod claims;
 mod colors;
 mod country_areas;
 mod country_dialog;
 mod data_folder;
 mod day;
 mod day_menu;
+mod destroying;
 mod dialogs;
 mod flag;
 mod footer;
@@ -26,6 +29,7 @@ mod header;
 mod ids;
 mod json;
 mod menus;
+mod moves;
 mod names;
 mod opening;
 mod overlays;
@@ -33,6 +37,8 @@ mod palette;
 mod people;
 mod placing;
 mod radial;
+mod reach;
+mod roadblocks;
 mod roads;
 mod sawmill_dialog;
 mod sawmills;
@@ -41,11 +47,15 @@ mod signs;
 mod site;
 mod subject;
 mod subject_dialog;
+mod supply;
 mod tiles;
 mod towns;
+mod walks;
 
+use alert::AlertPlugin;
 use bevy::prelude::*;
 use blur::BlurPlugin;
+use claims::ClaimsPlugin;
 use country_areas::CountryAreasPlugin;
 use dialogs::DialogsPlugin;
 use flag::FlagPlugin;
@@ -57,6 +67,7 @@ use opening::OpeningPlugin;
 use palette::PalettePlugin;
 use people::PeoplePlugin;
 use radial::RadialPlugin;
+use supply::SupplyPlugin;
 use towns::TownsPlugin;
 use world_view_bevy::{WorldViewPlugin, model_files::ModelFilesPlugin};
 
@@ -76,13 +87,14 @@ fn main() {
         .add_plugins((
             WorldViewPlugin,
             (MenusPlugin, HeaderPlugin, FooterPlugin),
-            (FlagPlugin, TownsPlugin, CountryAreasPlugin, PeoplePlugin),
+            (FlagPlugin, TownsPlugin, CountryAreasPlugin),
+            (PeoplePlugin, ClaimsPlugin, SupplyPlugin),
             (
                 FoundingPlugin,
                 DialogsPlugin,
                 PalettePlugin,
                 RadialPlugin,
-                BlurPlugin,
+                (BlurPlugin, AlertPlugin),
             ),
             OpeningPlugin {
                 settings: settings::file(),

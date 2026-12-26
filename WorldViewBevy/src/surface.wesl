@@ -13,6 +13,7 @@ import package::land::{
     inside_desert, cover_near, weather_in, forest_color, light_on,
 };
 import package::noise::{noise, detail, visible, waves};
+import package::range::{reached_at, with_range};
 import package::regions::with_regions;
 import package::sunlight::sunlight_at;
 import package::topography::{is_topographic, on_topographic_map};
@@ -257,11 +258,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let footprint = max(length(dpdx(position)), length(dpdy(position)));
     let way = in.world - view.world_position;
     let steps = mat2x2(dpdx(position), dpdy(position));
+    let there = reached_at(position);
 
     if is_topographic() {
         let ground = on_topographic_map(position, footprint, steps);
         var color = ground.rgb * shadow_on(in, position, ground.a);
         color = with_regions(color, position, footprint, steps);
+        color = with_range(color, there);
         color = through_air(color, way, look.sun, look.air);
         return vec4(under_brush(color, position), 1.0);
     }
@@ -285,6 +288,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         color = mix(color, mirror(color, way, up, look.sun, look.air), ground_color.a);
     }
     color = with_regions(color, position, footprint, steps);
+    color = with_range(color, there);
     color = through_air(color, way, look.sun, look.air);
     return vec4(under_brush(color, position), 1.0);
 }

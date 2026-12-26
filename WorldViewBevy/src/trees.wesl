@@ -9,6 +9,7 @@ import package::land::{
     light_on,
 };
 import package::noise::{random, noise};
+import package::range::tree_with_range;
 import package::regions::{region_at, owner_of, with_region_color, with_owner, with_glow};
 import package::sunlight::sunlight_at;
 import package::topography::is_topographic;
@@ -140,7 +141,7 @@ fn vertex(
     let footprint = 2.0 * distance / (view.clip_from_view[1][1] * view.viewport.w);
     let owned = with_owner(color, spot, owner_of(region), footprint);
     color = mix(color, owned, mix(0.4, 1.0, smoothstep(THINNING, FADE_FROM, distance)));
-    out.color = with_glow(color, spot);
+    out.color = tree_with_range(with_glow(color, spot), spot);
     return out;
 }
 

@@ -41,6 +41,17 @@ impl Plugin for BlurPlugin {
 pub struct Disc {
     pub middle: Vec2,
     pub radius: f32,
+    /// Whether the ground in it has to stay sharp. Then nothing is blurred, and names that would be
+    /// in the circle are hidden instead.
+    pub is_clear: bool,
+}
+
+impl Disc {
+    /// Whether a name can't be at a place in the window.
+    pub fn hides(&self, name: Rect) -> bool {
+        let nearest = self.middle.clamp(name.min, name.max);
+        self.is_clear && nearest.distance(self.middle) < self.radius
+    }
 }
 
 /// What the shader needs to know, in physical pixels. It is on the camera for the map.
@@ -102,6 +113,10 @@ fn show_disc(
 ) {
     let scale = window.scale_factor();
     blur.middle = disc.middle * scale;
-    blur.radius = disc.radius * scale;
+    blur.radius = if disc.is_clear {
+        0.0
+    } else {
+        disc.radius * scale
+    };
     blur.spread = SPREAD * scale;
 }

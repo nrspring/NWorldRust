@@ -3,7 +3,7 @@
 //!
 //! What is in the folder can change at any time. New files show up by themselves, and a model
 //! that is exported again changes wherever it is on the map. A program can also use a folder of
-//! its own, which it may only know about later.
+//! its own, which it may only know about later, and bring some models along that aren't in there.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -69,21 +69,29 @@ fn folder() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name(FOLDER)
 }
 
-/// The folder that Bevy reads the files from. It can be another one later.
-type Shared = Arc<RwLock<PathBuf>>;
+/// What Bevy reads the files from. The folder can be another one later.
+type Shared = Arc<RwLock<Source>>;
+
+#[derive(Default)]
+struct Source {
+    folder: PathBuf,
+    /// The files that the program brings along, for models that aren't in the folder.
+    own: HashMap<PathBuf, &'static [u8]>,
+}
 
 /// Reads files for Bevy. Its own reader always stays with the same folder.
 struct FolderReader(Shared);
 
 impl AssetReader for FolderReader {
     async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
-        let folder = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        let file = folder.join(path);
-        drop(folder);
+        let source = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let (file, own) = (source.folder.join(path), source.own.get(path).copied());
+        drop(source);
         match fs::read(&file) {
             Ok(content) => Ok(VecReader::new(content)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                Err(AssetReaderError::NotFound(file))
+                let own = own.map(|content| VecReader::new(content.to_vec()));
+                own.ok_or(AssetReaderError::NotFound(file))
             }
             Err(error) => Err(error.into()),
         }
@@ -116,7 +124,7 @@ type Found = BTreeMap<String, Version>;
 #[derive(Resource)]
 pub struct ModelFiles {
     folder: PathBuf,
-    /// The same folder.
+    /// The same folder, and what the program brings along.
     shared: Shared,
     found: Found,
     /// Finds out what there is now.
@@ -132,7 +140,10 @@ impl ModelFiles {
     pub fn new(folder: PathBuf) -> Self {
         Self {
             found: look_into(&folder).unwrap_or_default(),
-            shared: Arc::new(RwLock::new(folder.clone())),
+            shared: Arc::new(RwLock::new(Source {
+                folder: folder.clone(),
+                ..default()
+            })),
             folder,
             looking: None,
             loaded: HashMap::new(),
@@ -144,13 +155,20 @@ impl ModelFiles {
     /// them is shown.
     pub fn use_folder(&mut self, folder: PathBuf) {
         let mut shared = self.shared.write().unwrap_or_else(PoisonError::into_inner);
-        shared.clone_from(&folder);
+        shared.folder.clone_from(&folder);
         drop(shared);
         let shared = self.shared.clone();
         *self = Self {
             shared,
             ..Self::new(folder)
         };
+    }
+
+    /// Brings a model along, with what would be in its file. If there is one with this name in the
+    /// folder, that one counts.
+    pub fn bring(&mut self, name: &str, content: &'static [u8]) {
+        let mut shared = self.shared.write().unwrap_or_else(PoisonError::into_inner);
+        shared.own.insert(file_of(name), content);
     }
 
     /// Where the files are.
@@ -183,8 +201,12 @@ impl ModelFiles {
     }
 }
 
+fn file_of(name: &str) -> PathBuf {
+    format!("{name}.{EXTENSION}").into()
+}
+
 fn path_of(name: &str) -> AssetPath<'static> {
-    AssetPath::from_path_buf(format!("{name}.{EXTENSION}").into()).with_source(SOURCE)
+    AssetPath::from_path_buf(file_of(name)).with_source(SOURCE)
 }
 
 /// Finds the models in a folder. There are none if there is no such folder.

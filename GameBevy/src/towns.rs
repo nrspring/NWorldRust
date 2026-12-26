@@ -32,6 +32,10 @@ const LIFT: f32 = 0.6;
 
 pub struct TownsPlugin;
 
+/// When the names of cities are put where they belong.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Names;
+
 impl Plugin for TownsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Homeless>()
@@ -44,6 +48,7 @@ impl Plugin for TownsPlugin {
                         .before(Step::Draw),
                     (show_names, make_way)
                         .chain()
+                        .in_set(Names)
                         .after(people::Signs)
                         .run_if(resource_exists::<Viewpoint>)
                         .in_set(Step::Show),
@@ -72,11 +77,16 @@ pub struct NameSign {
 fn spawn_towns(
     game: Res<Game>,
     map: Res<WorldMap>,
-    mut towns: Query<(&Town, &mut NameSign)>,
+    mut towns: Query<(Entity, &Town, &mut NameSign)>,
     mut homeless: ResMut<Homeless>,
     mut commands: Commands,
 ) {
     let day = game.day();
+    for (entity, Town(id), _) in &towns {
+        if day.city(*id).is_none() {
+            commands.entity(entity).despawn();
+        }
+    }
     let mut without_room = Vec::new();
     for city in &day.cities {
         let owner = day.country_by(city.country);
@@ -84,7 +94,7 @@ fn spawn_towns(
             name: city.name.clone(),
             color: owner.map_or(CountryColor::numbered(9), |it| it.color),
         };
-        if let Some((_, mut before)) = towns.iter_mut().find(|it| it.0.0 == city.id) {
+        if let Some((.., mut before)) = towns.iter_mut().find(|it| it.1.0 == city.id) {
             before.set_if_neq(sign);
             continue;
         }

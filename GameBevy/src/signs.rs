@@ -45,16 +45,10 @@ pub fn layer(order: i32) -> impl Bundle {
     )
 }
 
-/// Adds a sign to a layer. `marker` is what tells whose it is. It is hidden until something has put
-/// it where it belongs.
-pub fn spawn_sign(
-    layer: &mut ChildSpawnerCommands,
-    marker: impl Bundle,
-    name: &str,
-    color: CountryColor,
-) {
-    // It has no size, and what is in it is centered above it.
-    let anchor = Node {
+/// What the parts of a sign are in. It has no size, and they are centered above it. It is hidden
+/// until something has put it where it belongs.
+pub fn anchor() -> impl Bundle {
+    let node = Node {
         position_type: PositionType::Absolute,
         width: px(0),
         height: px(0),
@@ -63,6 +57,22 @@ pub fn spawn_sign(
         justify_content: JustifyContent::End,
         ..default()
     };
+    (
+        node,
+        UiTransform::default(),
+        Visibility::Hidden,
+        Pickable::IGNORE,
+    )
+}
+
+/// Adds a sign to a layer. `marker` is what tells whose it is. It is hidden until something has put
+/// it where it belongs.
+pub fn spawn_sign(
+    layer: &mut ChildSpawnerCommands,
+    marker: impl Bundle,
+    name: &str,
+    color: CountryColor,
+) {
     let plate = Node {
         flex_shrink: 0.0,
         align_items: AlignItems::Center,
@@ -83,41 +93,33 @@ pub fn spawn_sign(
         height: px(0),
         ..default()
     };
-    layer
-        .spawn((
-            marker,
-            anchor,
-            UiTransform::default(),
-            Visibility::Hidden,
-            Pickable::IGNORE,
-        ))
-        .with_children(|anchor| {
-            anchor
-                .spawn((
-                    Plate,
-                    plate,
-                    BackgroundColor(INK.with_alpha(0.86)),
-                    BorderColor::all(BRASS.with_alpha(0.45)),
-                    BoxShadow::new(Color::BLACK.with_alpha(0.35), px(0), px(2), px(0), px(7)),
-                    Pickable::IGNORE,
-                ))
-                .with_children(|plate| {
-                    plate.spawn((small_flag(color, 11.0), Pickable::IGNORE));
-                    plate.spawn((
-                        Words,
-                        bold(name.to_owned(), 13.0, PAPER),
-                        TextLayout::linebreak(LineBreak::NoWrap),
-                        Pickable::IGNORE,
-                    ));
-                });
-            anchor.spawn((
-                Stem,
-                stem,
-                BackgroundColor(BRASS.with_alpha(0.7)),
+    layer.spawn((marker, anchor())).with_children(|anchor| {
+        anchor
+            .spawn((
+                Plate,
+                plate,
+                BackgroundColor(INK.with_alpha(0.86)),
+                BorderColor::all(BRASS.with_alpha(0.45)),
+                BoxShadow::new(Color::BLACK.with_alpha(0.35), px(0), px(2), px(0), px(7)),
                 Pickable::IGNORE,
-            ));
-            anchor.spawn((Gap, gap, Pickable::IGNORE));
-        });
+            ))
+            .with_children(|plate| {
+                plate.spawn((small_flag(color, 11.0), Pickable::IGNORE));
+                plate.spawn((
+                    Words,
+                    bold(name.to_owned(), 13.0, PAPER),
+                    TextLayout::linebreak(LineBreak::NoWrap),
+                    Pickable::IGNORE,
+                ));
+            });
+        anchor.spawn((
+            Stem,
+            stem,
+            BackgroundColor(BRASS.with_alpha(0.7)),
+            Pickable::IGNORE,
+        ));
+        anchor.spawn((Gap, gap, Pickable::IGNORE));
+    });
 }
 
 /// How low the bottom of a sign can be in the window, so that it is in front of none of what is

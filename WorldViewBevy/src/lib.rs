@@ -49,6 +49,7 @@ pub mod numbers;
 pub mod outcrops;
 pub mod packed;
 pub mod picture;
+pub mod range_view;
 pub mod region;
 pub mod region_view;
 pub mod road_building;
@@ -96,6 +97,7 @@ impl Plugin for WorldViewPlugin {
                 (
                     markers::MarkersPlugin,
                     region_view::RegionViewPlugin,
+                    range_view::RangeViewPlugin,
                     topography::TopographyPlugin,
                     height_labels::HeightLabelsPlugin,
                 ),

@@ -138,7 +138,8 @@ fn pose_figures(
 }
 
 fn feet_of(model: &Model, map: &WorldMap) -> Vec3 {
-    model.place.extend(height_at(map, model.place)).xzy()
+    let height = height_at(map, model.place) + model.lift;
+    model.place.extend(height).xzy()
 }
 
 /// The figure under the cursor, with how it stands there. If there are several, it is the one in
@@ -196,6 +197,7 @@ mod tests {
             place: Vec2::new(x, y),
             heading: PI,
             size: 1.0,
+            lift: 0.0,
         }
     }
 

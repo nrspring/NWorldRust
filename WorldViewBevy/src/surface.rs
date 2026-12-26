@@ -33,6 +33,7 @@ use crate::{
         DRY_FOREST, FOREST, MapPictures, SHADE, SNOW, SNOWY_HILLS, STEPPE, SUN, TUNDRA,
         color_of_mineral, color_of_region, snow_line, step_height,
     },
+    range_view::RangePicture,
     region::{RegionKind, RegionMap},
     region_view::{OwnerPicture, RegionView},
     sky::{Air, linear, linear_color, shader_path},
@@ -66,6 +67,7 @@ impl Plugin for SurfacePlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "land.wesl");
         load_shader_library!(app, "regions.wesl");
+        load_shader_library!(app, "range.wesl");
         embedded_asset!(app, "surface.wesl");
         app.add_plugins(MaterialPlugin::<LandMaterial<Surface>>::default())
             .init_resource::<MaterialFor<Surface>>()
@@ -117,10 +119,14 @@ struct Look {
     window_scale: f32,
     region_borders: f32,
     marked_region: u32,
+    offered_region: u32,
+    offer_color: Vec3,
     region_colors: [Vec4; RegionKind::ALL.len()],
     region_widths: Vec4,
     region_owners: f32,
     contours: f32,
+    range_corner: Vec2,
+    range_size: Vec2,
 }
 
 impl Look {
@@ -130,6 +136,7 @@ impl Look {
         window_scale: f32,
         (regions, view): (&RegionMap, &RegionView),
         topography: &Topography,
+        range: Rect,
     ) -> Self {
         let has_colors = view.has_colors && !regions.is_empty();
         let has_borders = has_colors || view.has_borders && !regions.is_empty();
@@ -184,6 +191,8 @@ impl Look {
             window_scale,
             region_borders: if has_borders { REGION_BORDER } else { 0.0 },
             marked_region: view.marked.map_or(0, |region| region.raw().into()),
+            offered_region: view.offered.map_or(0, |(region, _)| region.raw().into()),
+            offer_color: view.offered.map_or(Vec3::ZERO, |(_, color)| linear(color)),
             region_colors: RegionKind::ALL.map(|kind| {
                 let [red, green, blue, _] = color_of_region(kind);
                 let share = if has_colors { REGION_COLOR } else { 0.0 };
@@ -192,6 +201,8 @@ impl Look {
             region_widths: RegionKind::ALL.map(|kind| regions.width(kind)).into(),
             region_owners: if has_owners { 1.0 } else { 0.0 },
             contours: topography.contours(map),
+            range_corner: range.min,
+            range_size: range.size(),
         }
     }
 }
@@ -231,6 +242,8 @@ pub struct LandMaterial<T: OnMap> {
     regions: Handle<Image>,
     #[texture(7)]
     owners: Handle<Image>,
+    #[texture(8)]
+    range: Handle<Image>,
     drawn: PhantomData<T>,
 }
 
@@ -325,7 +338,7 @@ pub fn show_look<T: OnMap>(
     viewpoint: Res<Viewpoint>,
     window: Single<&Window, With<PrimaryWindow>>,
     mark: Res<Mark>,
-    (region_view, owners): (Res<RegionView>, Res<OwnerPicture>),
+    (region_view, owners, range): (Res<RegionView>, Res<OwnerPicture>, Res<RangePicture>),
     topography: Res<Topography>,
     mut current: ResMut<MaterialFor<T>>,
     mut materials: ResMut<Assets<LandMaterial<T>>>,
@@ -337,6 +350,7 @@ pub fn show_look<T: OnMap>(
         window.scale_factor(),
         regions,
         &topography,
+        range.area,
     );
     let is_up_to_date = materials.get(&current.0).is_some_and(|material| {
         material.look == look
@@ -346,6 +360,7 @@ pub fn show_look<T: OnMap>(
             && material.cover == pictures.cover
             && material.regions == pictures.regions
             && material.owners == owners.image
+            && material.range == range.image
     });
     if is_up_to_date {
         return;
@@ -358,6 +373,7 @@ pub fn show_look<T: OnMap>(
         cover: pictures.cover.clone(),
         regions: pictures.regions.clone(),
         owners: owners.image.clone(),
+        range: range.image.clone(),
         drawn: PhantomData,
     };
     if let Some(mut outdated) = materials.get_mut(&current.0) {

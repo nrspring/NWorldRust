@@ -1,0 +1,629 @@
+//! How far somebody can go in a day, and which way they take. These are the rules of the game for
+//! that, and `moves.rs` is what the player sees of them.
+//!
+//! Everybody gets the same number of moves for each day. Open land takes more of them than a path
+//! or the streets of a city, and those take more than a road. Hills and woods slow people down,
+//! unless there is a path or a road through them. Nobody gets over water without a bridge, and
+//! nobody gets up into the mountains.
+
+use std::{cmp::Reverse, collections::BinaryHeap};
+
+use bevy::prelude::*;
+use world_view_bevy::{
+    cities::City,
+    map::WorldMap,
+    range_view::Range,
+    roads::{Crossing, RoadKind},
+};
+
+use crate::{day::MOVES, ground};
+
+/// How many moves it takes to get one map pixel further.
+const LAND: f32 = 20.0;
+const PATH: f32 = 12.0;
+const ROAD: f32 = 6.0;
+
+/// How much more it takes in hills, as a share of what open land takes. It is the same for woods,
+/// and twice as much for hills with woods on them.
+const ROUGH: f32 = 0.5;
+
+/// How wide the square cells are that a way leads through, in map pixels.
+const CELL: f32 = 0.25;
+
+/// How far from the middle of a road or a bridge somebody still walks on it, in map pixels.
+const ROADSIDE: f32 = 0.3;
+
+/// How far somebody looks for a way when they stand where nobody can walk, such as next to a
+/// building, in map pixels.
+const STUCK: f32 = 2.5;
+
+/// How much longer a straight line can take than the best way. It looks better than one with a lot
+/// of small bends.
+const STRAIGHT: f32 = 1.03;
+
+/// How far apart the places on a way are, in map pixels, and how many of them on both sides make a
+/// bend rounder.
+const STEP: f32 = 0.1;
+const ROUNDER: usize = 5;
+
+/// The steps from one cell to the next. With this many directions, somebody gets about as far in
+/// all of them.
+const STEPS: [IVec2; 16] = [
+    IVec2::new(1, 0),
+    IVec2::new(0, 1),
+    IVec2::new(-1, 0),
+    IVec2::new(0, -1),
+    IVec2::new(1, 1),
+    IVec2::new(-1, 1),
+    IVec2::new(-1, -1),
+    IVec2::new(1, -1),
+    IVec2::new(2, 1),
+    IVec2::new(1, 2),
+    IVec2::new(-1, 2),
+    IVec2::new(-2, 1),
+    IVec2::new(-2, -1),
+    IVec2::new(-1, -2),
+    IVec2::new(1, -2),
+    IVec2::new(2, -1),
+];
+
+/// What has been built on the map, as far as it makes a difference for somebody on their way.
+#[derive(Default)]
+pub struct Works {
+    /// The lines that roads and paths follow.
+    pub roads: Vec<(RoadKind, Vec<Vec2>)>,
+    pub bridges: Vec<Crossing>,
+    pub cities: Vec<City>,
+    /// The middles of the buildings outside of cities, and how far each of them reaches.
+    pub buildings: Vec<(Vec2, f32)>,
+}
+
+/// What is on a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Built {
+    Nothing,
+    Path,
+    Road,
+    Bridge,
+    Building,
+}
+
+/// Where somebody can get to with the moves that they have left.
+pub struct Reach {
+    /// The north-west corner of the first cell, as a map position. The middle of the cell in the
+    /// middle is where they are.
+    corner: Vec2,
+    /// How many cells there are along each side.
+    side: i32,
+    moves: f32,
+    /// How much each cell takes for every map pixel, or infinity where there is no way through.
+    /// Only those are known that they can get close to.
+    prices: Vec<Option<f32>>,
+    /// How many moves it takes to get there, or infinity if they can't.
+    costs: Vec<f32>,
+    /// The cell that they come from. The first one comes from itself.
+    before: Vec<usize>,
+    /// Whether they get there and could stay. Nobody does that on a bridge.
+    on_ground: Vec<bool>,
+}
+
+/// A place that somebody can go to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Goal {
+    /// A map position.
+    pub place: Vec2,
+    /// How many moves it takes.
+    pub cost: f32,
+    /// The cell that it is on.
+    cell: usize,
+}
+
+impl Reach {
+    pub fn new(map: &WorldMap, works: &Works, from: Vec2, moves: f32) -> Self {
+        // There is some space around the farthest that anybody could get.
+        let around = ((moves / ROAD + 1.0) / CELL).ceil() as i32;
+        let side = 2 * around + 1;
+        let cells = (side * side) as usize;
+        let mut reach = Self {
+            corner: from - CELL * side as f32 / 2.0,
+            side,
+            moves,
+            prices: vec![None; cells],
+            costs: vec![f32::INFINITY; cells],
+            before: vec![0; cells],
+            on_ground: vec![false; cells],
+        };
+        let built = reach.lay_out(works);
+        let cities: Vec<_> = works.cities.iter().map(|it| (it, it.reach())).collect();
+        let price = |place: Vec2, built: Built| match built {
+            Built::Building => None,
+            Built::Bridge => Some(ROAD),
+            _ if !ground::is_on_map(map, place) || ground::is_wet(map, place) => None,
+            Built::Road => Some(ROAD),
+            Built::Path => Some(PATH),
+            Built::Nothing if !ground::is_open(map, place) => None,
+            Built::Nothing => {
+                let is_in = |(city, reach): &(&City, f32)| {
+                    city.middle().distance(place) <= *reach && city.distance(place) <= 0.0
+                };
+                Some(match cities.iter().any(is_in) {
+                    true => PATH,
+                    false => LAND * (1.0 + ROUGH * ground::roughness(map, place)),
+                })
+            }
+        };
+        let price_of = |reach: &Self, cell: usize| {
+            price(reach.middle_of(cell), built[cell]).unwrap_or(f32::INFINITY)
+        };
+        reach.search(price_of);
+        let on_ground = built.iter().zip(&reach.costs);
+        let on_ground = on_ground.map(|(built, cost)| cost.is_finite() && *built != Built::Bridge);
+        reach.on_ground = on_ground.collect();
+        reach
+    }
+
+    /// Finds out what is on each cell.
+    fn lay_out(&self, works: &Works) -> Vec<Built> {
+        let mut built = vec![Built::Nothing; self.costs.len()];
+        // A road is what counts where it meets a path.
+        for (kind, wanted) in [
+            (RoadKind::Path, Built::Path),
+            (RoadKind::Paved, Built::Road),
+        ] {
+            let lines = works.roads.iter().filter(|it| it.0 == kind);
+            for ends in lines.flat_map(|(_, line)| line.windows(2)) {
+                let cells = self.cells_along([ends[0], ends[1]], ROADSIDE);
+                cells.for_each(|cell| built[cell] = wanted);
+            }
+        }
+        for (middle, reach) in &works.buildings {
+            let cells = self.cells_along([*middle, *middle], *reach);
+            cells.for_each(|cell| built[cell] = Built::Building);
+        }
+        for bridge in &works.bridges {
+            let cells = self.cells_along(bridge.ends(), ROADSIDE);
+            cells.for_each(|cell| built[cell] = Built::Bridge);
+        }
+        built
+    }
+
+    /// The cells with their middles close to a straight line.
+    fn cells_along(&self, line: [Vec2; 2], reach: f32) -> impl Iterator<Item = usize> {
+        let [from, to] = line;
+        let first = self.cell_at(from.min(to) - reach).max(IVec2::ZERO);
+        let last = self.cell_at(from.max(to) + reach);
+        let last = last.min(IVec2::splat(self.side - 1));
+        let cells = (first.y..=last.y)
+            .flat_map(move |y| (first.x..=last.x).map(move |x| IVec2::new(x, y)))
+            .map(|cell| self.index(cell));
+        cells.filter(move |cell| {
+            let place = self.middle_of(*cell);
+            let way = to - from;
+            let share = (place - from).dot(way) / way.length_squared().max(1e-6);
+            place.distance(from + share.clamp(0.0, 1.0) * way) <= reach
+        })
+    }
+
+    /// Finds the best way to every cell. This is Dijkstra's algorithm.
+    fn search(&mut self, price_of: impl Fn(&Self, usize) -> f32) {
+        let mut price = |reach: &mut Self, cell: usize| {
+            let known = reach.prices[cell];
+            known.unwrap_or_else(|| {
+                let price = price_of(reach, cell);
+                reach.prices[cell] = Some(price);
+                price
+            })
+        };
+        let mut queue = BinaryHeap::new();
+        if let Some((first, cost)) = self.start(&mut price) {
+            self.costs[first] = cost;
+            self.before[first] = first;
+            queue.push(Reverse((cost.to_bits(), first)));
+        }
+        // Numbers above 0 are in the same order as their bits.
+        while let Some(Reverse((cost, index))) = queue.pop() {
+            let cost = f32::from_bits(cost);
+            if cost > self.costs[index] {
+                continue;
+            }
+            let cell = self.cell(index);
+            for step in STEPS {
+                let next = cell + step;
+                if !self.has(next) {
+                    continue;
+                }
+                let next = self.index(next);
+                // Nobody gets around a corner of something without going around it.
+                let [one, other] = between(step).map(|it| self.index(cell + it));
+                let [from, one, other, to] =
+                    [index, one, other, next].map(|cell| price(self, cell));
+                let cost = cost + (from + one + other + to) / 4.0 * CELL * step.as_vec2().length();
+                if cost <= self.moves && cost < self.costs[next] {
+                    self.costs[next] = cost;
+                    self.before[next] = index;
+                    queue.push(Reverse((cost.to_bits(), next)));
+                }
+            }
+        }
+    }
+
+    /// The cell that they begin with, and what it takes to get there. That is where they are,
+    /// unless nobody can walk there.
+    fn start(&mut self, price: &mut impl FnMut(&mut Self, usize) -> f32) -> Option<(usize, f32)> {
+        let here = self.costs.len() / 2;
+        if price(self, here).is_finite() {
+            return Some((here, 0.0));
+        }
+        let place = self.middle_of(here);
+        let near: Vec<_> = self.cells_along([place, place], STUCK).collect();
+        let open = near.into_iter().filter(|it| price(self, *it).is_finite());
+        let open: Vec<_> = open.collect();
+        let ways = open.into_iter().map(|cell| {
+            let way = self.middle_of(cell).distance(place);
+            (cell, LAND * way)
+        });
+        let nearest = ways.min_by(|a, b| a.1.total_cmp(&b.1));
+        nearest.filter(|(_, cost)| *cost <= self.moves)
+    }
+
+    /// Whether they can't go anywhere.
+    pub fn is_empty(&self) -> bool {
+        let mut cells = self.on_ground.iter().zip(&self.costs);
+        !cells.any(|(is_there, cost)| *is_there && *cost > 0.0)
+    }
+
+    /// The same as it is shown on the map.
+    pub fn range(&self) -> Range {
+        let left = self.on_ground.iter().zip(&self.costs);
+        Range {
+            corner: self.corner,
+            cell: CELL,
+            columns: self.side as usize,
+            left: left
+                .map(|(is_there, cost)| is_there.then(|| (self.moves - cost) / MOVES))
+                .collect(),
+        }
+    }
+
+    /// Where they get to if they want to go to a map position. If they can't go exactly there, it
+    /// is the nearest place that isn't further away from it than `tolerance`.
+    pub fn goal_near(&self, map: &WorldMap, place: Vec2, tolerance: f32) -> Option<Goal> {
+        let goal = |cell: usize, place: Vec2| {
+            let place = ground::rounded(place);
+            // Right next to the water, the pixel can be one of those that belong to it.
+            let is_fine = self.on_ground[cell] && ground::check(map, place).is_ok();
+            is_fine.then(|| Goal {
+                place,
+                cost: self.costs[cell],
+                cell,
+            })
+        };
+        let there = self.cell_at(place);
+        let exact = Some(there).filter(|it| self.has(*it));
+        if let Some(goal) = exact.and_then(|it| goal(self.index(it), place)) {
+            return Some(goal);
+        }
+        let near = self.cells_along([place, place], tolerance);
+        let near = near.filter_map(|cell| goal(cell, self.middle_of(cell)));
+        near.min_by(|a, b| {
+            let [a, b] = [a, b].map(|it| it.place.distance(place));
+            a.total_cmp(&b)
+        })
+    }
+
+    /// The way to a goal, as places that are close to each other.
+    pub fn route(&self, goal: &Goal) -> Vec<Vec2> {
+        let mut cells = vec![goal.cell];
+        let mut last = goal.cell;
+        while self.before[last] != last {
+            last = self.before[last];
+            cells.push(last);
+        }
+        cells.reverse();
+        let mut corners = vec![self.middle_of(self.costs.len() / 2)];
+        let mut first = 0;
+        corners.push(self.middle_of(cells[0]));
+        while first + 1 < cells.len() {
+            let later = (first + 2..cells.len()).rev();
+            let straight = later
+                .into_iter()
+                .find(|it| self.is_good(cells[first], cells[*it]));
+            first = straight.unwrap_or(first + 1);
+            corners.push(self.middle_of(cells[first]));
+        }
+        if let Some(last) = corners.last_mut() {
+            *last = goal.place;
+        }
+        rounded(&corners)
+    }
+
+    /// Whether the straight line from one cell to a later one is about as good as the best way.
+    fn is_good(&self, from: usize, to: usize) -> bool {
+        let [start, end] = [from, to].map(|cell| self.middle_of(cell));
+        let length = start.distance(end);
+        let steps = (2.0 * length / CELL).ceil();
+        let prices = (0..=steps as usize).map(|step| {
+            let place = start.lerp(end, step as f32 / steps);
+            let price = self.prices[self.index(self.cell_at(place))];
+            price.unwrap_or(f32::INFINITY)
+        });
+        let cost = prices.sum::<f32>() / (steps + 1.0) * length;
+        cost <= STRAIGHT * (self.costs[to] - self.costs[from])
+    }
+
+    fn cell_at(&self, place: Vec2) -> IVec2 {
+        ((place - self.corner) / CELL).floor().as_ivec2()
+    }
+
+    fn has(&self, cell: IVec2) -> bool {
+        cell.cmpge(IVec2::ZERO).all() && cell.cmplt(IVec2::splat(self.side)).all()
+    }
+
+    fn index(&self, cell: IVec2) -> usize {
+        (cell.y * self.side + cell.x) as usize
+    }
+
+    fn cell(&self, index: usize) -> IVec2 {
+        let index = index as i32;
+        IVec2::new(index % self.side, index / self.side)
+    }
+
+    /// A map position.
+    fn middle_of(&self, index: usize) -> Vec2 {
+        self.corner + CELL * (self.cell(index).as_vec2() + 0.5)
+    }
+}
+
+/// The two cells that a step goes between, compared to where it begins. A step to a cell right next
+/// to that doesn't go between any others.
+fn between(step: IVec2) -> [IVec2; 2] {
+    let IVec2 { x, y } = step;
+    match (x.abs(), y.abs()) {
+        (2, _) => [IVec2::new(x / 2, 0), IVec2::new(x / 2, y)],
+        (_, 2) => [IVec2::new(0, y / 2), IVec2::new(x, y / 2)],
+        (1, 1) => [IVec2::new(x, 0), IVec2::new(0, y)],
+        _ => [IVec2::ZERO, step],
+    }
+}
+
+/// The same way with round bends. Both ends stay where they are.
+fn rounded(corners: &[Vec2]) -> Vec<Vec2> {
+    let mut places = Vec::new();
+    for ends in corners.windows(2) {
+        let steps = (ends[0].distance(ends[1]) / STEP).ceil() as usize;
+        let ways = (0..steps).map(|step| step as f32 / steps as f32);
+        places.extend(ways.map(|share| ends[0].lerp(ends[1], share)));
+    }
+    places.extend(corners.last());
+    let last = places.len().saturating_sub(1);
+    let mixed = (0..places.len()).map(|index| {
+        let around = ROUNDER.min(index).min(last - index);
+        let near = &places[index - around..=index + around];
+        near.iter().sum::<Vec2>() / near.len() as f32
+    });
+    mixed.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::TAU;
+
+    use world_view_bevy::map::{Cover, FRESH_PER_PIXEL, Landform, Relief, SHORE};
+
+    use super::*;
+
+    const SIZE: UVec2 = UVec2::new(80, 60);
+    const START: Vec2 = Vec2::new(40.3, 30.2);
+    /// How many moves somebody has left in most of these tests.
+    const MANY: f32 = 100.0;
+
+    /// A map with a kind of land for each place, a river where that is above 0, and woods.
+    fn map(
+        form: impl Fn(Vec2) -> Landform,
+        river: impl Fn(Vec2) -> f32,
+        woods: impl Fn(Vec2) -> bool,
+    ) -> WorldMap {
+        let pixels = SIZE.element_product() as usize;
+        let at = |index: usize| {
+            let index = index as u32;
+            UVec2::new(index % SIZE.x, index / SIZE.x).as_vec2() + 0.5
+        };
+        let fresh = |index: usize| {
+            let fresh = f32::from(SHORE) + FRESH_PER_PIXEL * river(at(index));
+            fresh.clamp(0.0, 255.0) as u8
+        };
+        let relief = Relief {
+            landforms: (0..pixels).map(|index| form(at(index))).collect(),
+            fresh: (0..pixels).map(fresh).collect(),
+            cover: Cover {
+                woods: (0..pixels).map(|index| woods(at(index))).collect(),
+                ..Cover::mild(pixels)
+            },
+            ..Relief::flat(pixels)
+        };
+        let mut map = WorldMap::new(SIZE.x, SIZE.y);
+        // The sea is in the south.
+        let land = (0..pixels).map(|index| at(index).y < 50.0);
+        map.set_land(land.collect(), relief);
+        map
+    }
+
+    fn plain() -> WorldMap {
+        map(|_| Landform::Lowland, |_| -9.0, |_| false)
+    }
+
+    /// How far somebody gets in a direction.
+    fn farthest(reach: &Reach, map: &WorldMap, ahead: Vec2) -> f32 {
+        let steps = (1..400).map(|step| 0.05 * step as f32);
+        let reached = steps.filter(|way| {
+            let place = START + *way * ahead;
+            reach.goal_near(map, place, 0.0).is_some()
+        });
+        reached.fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn everybody_gets_as_far_in_all_directions() {
+        let map = plain();
+        for (moves, expected) in [(MANY, 5.0), (0.5 * MANY, 2.5)] {
+            let reach = Reach::new(&map, &Works::default(), START, moves);
+            assert!(!reach.is_empty());
+            for number in 0..24 {
+                let ahead = Vec2::from_angle(TAU * number as f32 / 24.0);
+                let farthest = farthest(&reach, &map, ahead);
+                assert!((farthest - expected).abs() < 0.3, "{ahead}: {farthest}");
+            }
+        }
+        assert!(Reach::new(&map, &Works::default(), START, 0.0).is_empty());
+        assert!(Reach::new(&map, &Works::default(), START, 3.0).is_empty());
+
+        let reach = Reach::new(&map, &Works::default(), START, MANY);
+        let goal = reach.goal_near(&map, START + 2.0 * Vec2::X, 0.0).unwrap();
+        assert!(goal.place.distance(START + 2.0 * Vec2::X) < 0.01);
+        assert!((goal.cost - 40.0).abs() < 3.0, "{}", goal.cost);
+        // A bit too far is still fine, but no more than that.
+        let far = START + 5.4 * Vec2::X;
+        assert_eq!(reach.goal_near(&map, far, 0.2), None);
+        let goal = reach.goal_near(&map, far, 0.7).unwrap();
+        assert!((goal.place.distance(START) - 4.9).abs() < 0.3);
+    }
+
+    #[test]
+    fn hills_and_woods_slow_people_down() {
+        let is_east = |place: Vec2| place.x > 38.0;
+        let hills = map(
+            |place| match is_east(place) {
+                true => Landform::Hills,
+                false => Landform::Lowland,
+            },
+            |_| -9.0,
+            |_| false,
+        );
+        let woods = map(|_| Landform::Lowland, |_| -9.0, is_east);
+        let both = map(|_| Landform::Hills, |_| -9.0, |_| true);
+        for (map, expected) in [(&hills, 3.33), (&woods, 3.33), (&both, 2.5)] {
+            let reach = Reach::new(map, &Works::default(), START, MANY);
+            let there = farthest(&reach, map, Vec2::X);
+            assert!(
+                (there - expected).abs() < 0.3,
+                "{there} instead of {expected}"
+            );
+        }
+        // The ground is better in the west.
+        let reach = Reach::new(&hills, &Works::default(), START, MANY);
+        assert!(farthest(&reach, &hills, Vec2::NEG_X) > 3.8);
+    }
+
+    #[test]
+    fn roads_and_paths_take_people_further() {
+        let woods = map(|_| Landform::Hills, |_| -9.0, |_| true);
+        let line = vec![START - 30.0 * Vec2::X, START + 30.0 * Vec2::X];
+        for (kind, expected) in [(RoadKind::Path, 8.33), (RoadKind::Paved, 16.67)] {
+            let works = Works {
+                roads: vec![(kind, line.clone())],
+                ..default()
+            };
+            let reach = Reach::new(&woods, &works, START, MANY);
+            let farthest = farthest(&reach, &woods, Vec2::X);
+            assert!((farthest - expected).abs() < 0.4, "{farthest}");
+            // Next to it, they can go on through the woods.
+            let aside = START + Vec2::new(0.6 * expected, 0.8);
+            assert!(reach.goal_near(&woods, aside, 0.0).is_some());
+            // They stay on the road as long as they can.
+            let route = reach.route(&reach.goal_near(&woods, aside, 0.0).unwrap());
+            let away = route.iter().map(|it| (it.y - START.y).abs());
+            assert!(away.filter(|it| *it < 0.35).count() > route.len() / 2);
+        }
+    }
+
+    #[test]
+    fn water_and_mountains_are_in_the_way() {
+        let map = map(
+            |place| match place.x < 36.0 {
+                true => Landform::Mountains,
+                false => Landform::Lowland,
+            },
+            |place| 1.5 - (place.x - 44.0).abs(),
+            |_| false,
+        );
+        let start = Vec2::new(41.0, 48.0);
+        let reach = Reach::new(&map, &Works::default(), start, MANY);
+        let can_go = |reach: &Reach, x: f32, y: f32| {
+            let goal = reach.goal_near(&map, Vec2::new(x, y), 0.0);
+            goal.is_some()
+        };
+        assert!(can_go(&reach, 41.9, 47.0) && can_go(&reach, 37.0, 47.0));
+        // In the river, behind it, in the mountains, and in the sea.
+        for (x, y) in [(43.0, 47.0), (45.7, 48.0), (35.5, 47.5), (41.0, 50.3)] {
+            assert!(!can_go(&reach, x, y), "{x}, {y}");
+        }
+
+        let bridge = Crossing {
+            middle: Vec2::new(44.0, 47.0),
+            ahead: Vec2::X,
+            width: 3.0,
+            reach: 1.75,
+        };
+        let works = Works {
+            bridges: vec![bridge],
+            ..default()
+        };
+        let reach = Reach::new(&map, &works, start, MANY);
+        assert!(can_go(&reach, 46.9, 47.0));
+        // Nobody stays on it.
+        assert!(!can_go(&reach, 44.0, 47.0));
+        let goal = reach.goal_near(&map, Vec2::new(46.9, 47.3), 0.0).unwrap();
+        for place in reach.route(&goal) {
+            let is_dry = (place.x - 44.0).abs() > 1.45;
+            assert!(is_dry || (place.y - 47.0).abs() < 0.45, "{place}");
+        }
+    }
+
+    #[test]
+    fn ways_are_smooth_and_go_around_buildings() {
+        let map = plain();
+        let works = Works {
+            buildings: vec![(START + 2.0 * Vec2::X, 0.8)],
+            ..default()
+        };
+        let reach = Reach::new(&map, &works, START, MANY);
+        let open = Works::default();
+        let open = Reach::new(&map, &open, START, MANY);
+        let place = START + 4.0 * Vec2::X;
+        let [around, straight] = [&reach, &open].map(|reach| {
+            let goal = reach.goal_near(&map, place, 0.0).unwrap();
+            let route = reach.route(&goal);
+            assert_eq!((route[0], route[route.len() - 1]), (START, goal.place));
+            let steps = route.windows(2);
+            let length: f32 = steps.clone().map(|it| it[0].distance(it[1])).sum();
+            assert!(steps.clone().all(|it| it[0].distance(it[1]) < 1.5 * STEP));
+            // There are no sharp corners.
+            for places in route.windows(3) {
+                let ways = [places[1] - places[0], places[2] - places[1]];
+                let turn = ways[0].angle_to(ways[1]).abs();
+                assert!(turn < 0.4, "{turn}");
+            }
+            (route, length)
+        });
+        assert!((straight.1 - 4.0).abs() < 0.05, "{}", straight.1);
+        assert!(around.1 > 4.1 && around.1 < 4.8, "{}", around.1);
+        let building = START + 2.0 * Vec2::X;
+        assert!(around.0.iter().all(|it| it.distance(building) > 0.7));
+        assert_eq!(reach.goal_near(&map, building, 0.2), None);
+        // Somebody who is in there gets out.
+        let inside = Reach::new(&map, &works, building, MANY);
+        assert!(!inside.is_empty());
+        let goal = inside.goal_near(&map, place, 0.0).unwrap();
+        assert_eq!(inside.route(&goal)[0], building);
+    }
+
+    #[test]
+    fn everybody_can_leave_the_place_where_they_are() {
+        // The pixel has the sea next to it, and they are right in the corner.
+        let map = plain();
+        for place in [Vec2::new(40.02, 49.98), Vec2::new(0.02, 0.02)] {
+            assert!(ground::check(&map, place).is_ok());
+            assert!(!Reach::new(&map, &Works::default(), place, MANY).is_empty());
+        }
+    }
+}

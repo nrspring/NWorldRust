@@ -5,7 +5,7 @@
 //! This has the cards that ask for names. `site.rs` is for choosing the place of the city, and
 //! `placing.rs` for that of the leader. Everything that the player builds later goes the same way:
 //! `build_dialog.rs` begins with it, and `roads.rs` and `sawmills.rs` are for what isn't there at
-//! the beginning.
+//! the beginning. `destroying.rs` is for the opposite, and `roadblocks.rs` for closing roads.
 //! Another country that the player founds later only needs a name and a color.
 
 use bevy::{
@@ -33,12 +33,15 @@ use crate::{
     },
     colors::CountryColor,
     day::{Country, Day, Missing},
+    destroying::DestroyingPlugin,
+    dialogs::DialogKeys,
     flag::{Cloth, spawn_large_flag},
     game::Game,
     ids::{self, PersonId},
     names::{LONG, SHORT, initials},
     palette::{Palette, spawn_palette},
     placing::PlacingPlugin,
+    roadblocks::RoadblocksPlugin,
     roads::RoadsPlugin,
     sawmills::SawmillsPlugin,
     site::{Draft, SitePlugin},
@@ -51,11 +54,12 @@ impl Plugin for FoundingPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((CardsPlugin, AimPlugin))
             .add_plugins((SitePlugin, PlacingPlugin, RoadsPlugin, SawmillsPlugin))
+            .add_plugins((RoadblocksPlugin, DestroyingPlugin))
             .init_resource::<Founding>()
             .add_systems(
                 Update,
                 (
-                    use_key_on_map.before(Phase::Navigate),
+                    use_key_on_map.before(Phase::Navigate).before(DialogKeys),
                     begin.run_if(resource_added::<Game>),
                     show_step
                         .run_if(resource_exists::<Game>)
@@ -93,14 +97,25 @@ pub enum Step {
     Bridge,
     /// Clicking on the map where a sawmill should be.
     Sawmill,
+    /// Clicking on roads that should have a roadblock, or none anymore. This goes on until the
+    /// player has had enough.
+    Roadblock,
+    /// The same for what should be gone.
+    Destroy,
 }
 
 impl Step {
     /// Whether the player does this on the map. Otherwise, there is a card with buttons for it.
     pub fn is_on_map(self) -> bool {
         match self {
-            Self::Site | Self::Place(_) | Self::Road(_) | Self::Bridge | Self::Sawmill => true,
             Self::Country | Self::Person | Self::CityName => false,
+            Self::Site
+            | Self::Place(_)
+            | Self::Road(_)
+            | Self::Bridge
+            | Self::Sawmill
+            | Self::Roadblock
+            | Self::Destroy => true,
         }
     }
 
@@ -563,6 +578,7 @@ pub mod tests {
         map::{self, Landform, MapPlugin, Relief, WorldMap},
         mark::Mark,
         minimap::Minimap,
+        range_view::RangeView,
         region::{RegionId, RegionKind, RegionMap},
         region_view::RegionView,
         roads::RoadPlans,
@@ -571,6 +587,7 @@ pub mod tests {
 
     use super::*;
     use crate::{
+        claims::ClaimsPlugin,
         country_areas::CountryAreasPlugin,
         data_folder::tests::Folder,
         day::tests::founded,
@@ -578,6 +595,7 @@ pub mod tests {
         palette::{PalettePlugin, tests::click_color},
         people::PeoplePlugin,
         radial::RadialPlugin,
+        supply::SupplyPlugin,
         towns::TownsPlugin,
     };
 
@@ -620,11 +638,12 @@ pub mod tests {
             .init_resource::<LeftButton>()
             .init_resource::<Mark>()
             .init_resource::<RegionView>()
+            .init_resource::<RangeView>()
             .init_resource::<Time<Real>>()
             .insert_resource(Viewpoint::new(SIZE.as_vec2(), SIZE.as_vec2()))
             .insert_resource(RoadPlans::on(&map()))
             .add_plugins((MapPlugin, TownsPlugin, CountryAreasPlugin))
-            .add_plugins((PeoplePlugin, FoundingPlugin))
+            .add_plugins((PeoplePlugin, ClaimsPlugin, SupplyPlugin, FoundingPlugin))
             .add_plugins((DialogsPlugin, PalettePlugin, RadialPlugin));
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut()

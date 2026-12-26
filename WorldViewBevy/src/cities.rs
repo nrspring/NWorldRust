@@ -377,6 +377,7 @@ fn place_of(building: &Building, shape: &Shape, map: &WorldMap) -> Transform {
         place: building.place,
         heading: building.heading,
         size: 1.0,
+        lift: 0.0,
     };
     Transform {
         translation: to_world(model.origin(Some(shape), map), map.size()),

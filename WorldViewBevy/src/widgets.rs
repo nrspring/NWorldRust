@@ -317,6 +317,8 @@ pub enum Look {
     Menu,
     /// The main thing to do in a menu.
     Primary,
+    /// Takes something away that doesn't come back.
+    Danger,
     /// Anything else to do in a menu.
     Quiet,
     /// One of the options in a row of `options`.
@@ -333,7 +335,7 @@ pub struct Lit;
 pub fn button(look: Look) -> impl Bundle {
     let (padding, radius) = match look {
         Look::Menu => (UiRect::axes(px(14), px(9)), px(9)),
-        Look::Primary | Look::Quiet => (UiRect::axes(px(14), px(8)), px(7)),
+        Look::Primary | Look::Danger | Look::Quiet => (UiRect::axes(px(14), px(8)), px(7)),
         Look::Option => (UiRect::axes(px(8), px(5)), px(5)),
         Look::Row => (UiRect::axes(px(8), px(6)), px(6)),
     };
@@ -451,10 +453,15 @@ fn color_buttons(
     {
         let hovered = hovered.get();
         let (fill, edge, content) = match look {
-            Look::Primary if disabled => (MUTED.with_alpha(0.12), Color::NONE, MUTED),
+            Look::Primary | Look::Danger if disabled => {
+                (MUTED.with_alpha(0.12), Color::NONE, MUTED)
+            }
             Look::Primary if pressed => (BRASS.darker(0.12), BRASS.darker(0.12), INK),
             Look::Primary if hovered => (BRASS.lighter(0.08), BRASS.lighter(0.08), INK),
             Look::Primary => (BRASS, BRASS, INK),
+            Look::Danger if pressed => (WARNING.darker(0.12), WARNING.darker(0.12), INK),
+            Look::Danger if hovered => (WARNING.lighter(0.08), WARNING.lighter(0.08), INK),
+            Look::Danger => (WARNING, WARNING, INK),
             Look::Quiet if disabled => (
                 MUTED.with_alpha(0.06),
                 LINE.with_alpha(0.06),

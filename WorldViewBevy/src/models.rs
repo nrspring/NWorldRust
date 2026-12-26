@@ -80,6 +80,9 @@ pub struct Model {
     pub heading: f32,
     /// 1 is as large as it was made.
     pub size: f32,
+    /// How far it is above the ground, in map pixels. That is 0 unless it stands on something, such
+    /// as a bridge.
+    pub lift: f32,
 }
 
 /// Marks a model that no trees grow around, because it stays where it is. They come back while it
@@ -151,7 +154,7 @@ impl Model {
             // On a slope, it must not hang in the air on one side.
             middle.min(lowest - self.size * shape.min.y.min(0.0))
         });
-        Vec3::new(self.place.x, height, self.place.y)
+        Vec3::new(self.place.x, height + self.lift, self.place.y)
     }
 
     /// The circle around the part that stands on the ground: a map position and the distance
@@ -478,6 +481,7 @@ mod tests {
             place: Vec2::new(x, y),
             heading: PI,
             size: 1.0,
+            lift: 0.0,
         }
     }
 

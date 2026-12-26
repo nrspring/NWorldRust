@@ -47,6 +47,9 @@ struct Look {
     region_borders: f32,
     /// The number of the region that stands out, or 0.
     marked_region: u32,
+    /// The number of the region that somebody could get now, or 0, and their color.
+    offered_region: u32,
+    offer_color: vec3<f32>,
     /// The colors of the kinds of regions, and how much they hide.
     region_colors: array<vec4<f32>, 4>,
     /// How wide the regions of each kind are on average, in map pixels.
@@ -55,6 +58,10 @@ struct Look {
     region_owners: f32,
     /// How far apart the lines on a topographic map are in height, or 0 for the usual look.
     contours: f32,
+    /// The part of the map that the picture of the range is for. Its size is 0 if there is nothing
+    /// to show.
+    range_corner: vec2<f32>,
+    range_size: vec2<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> look: Look;
@@ -65,6 +72,7 @@ struct Look {
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var covers: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var regions: texture_2d<u32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var owners: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var range: texture_2d<f32>;
 
 /// How many bits of a ground code are for the height. `picture.rs` has the same number.
 const HEIGHT_BITS: u32 = 14u;

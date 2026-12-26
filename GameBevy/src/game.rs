@@ -130,7 +130,7 @@ impl Game {
     /// Finds out which regions the cities and sawmills are in on this map. Somebody may have
     /// replaced it since the last time, and regions have other numbers on every map. Those who
     /// would be in the sea now have to be placed again, and nobody can say anymore where the roads
-    /// were. Sawmills are gone where there can't be any now.
+    /// were, or which regions somebody has claimed. Sawmills are gone where there can't be any now.
     pub fn survey(&mut self, map: &WorldMap) -> Result<(), String> {
         let division = Some(ground::division(map));
         let find_places = |day: &mut Day| {
@@ -151,6 +151,7 @@ impl Game {
             if day.division != division {
                 day.bridges.clear();
                 day.roads.clear();
+                day.claims.clear();
                 day.division = division;
             }
             // Its river can be gone on its own.
@@ -318,6 +319,18 @@ pub mod tests {
         game.survey(&map()).unwrap();
         let mills = game.day.sawmills.iter().map(|it| (it.x, it.region));
         assert_eq!(mills.collect::<Vec<_>>(), [(20.0, land.raw())]);
+
+        // Claims are only for the regions of the same map.
+        game.change(|day| day.claim_region(5)).unwrap();
+        game.survey(&map()).unwrap();
+        assert_eq!(game.day.claims.len(), 1);
+        game.change(|day| {
+            day.division = Some(1);
+            Ok(())
+        })
+        .unwrap();
+        game.survey(&map()).unwrap();
+        assert!(game.day.claims.is_empty());
 
         // It doesn't write anything if nothing is different.
         fs::remove_file(&file).unwrap();

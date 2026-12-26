@@ -11,7 +11,7 @@ use bevy::{
 use world_view_bevy::widgets::{LINE, Lit, Look, MUTED, Modal, PAPER, bold, button, text};
 
 use crate::{
-    cards::{column, spawn_end, spawn_middle_card},
+    cards::{Arriving, column, spawn_end, spawn_middle_card},
     colors::CountryColor,
     day::Country,
     flag::small_flag,
@@ -66,13 +66,14 @@ pub fn spawn_dialog(
     fill: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
     let dialog = spawn_middle_card(commands, (tag, Dialog), size, fill);
-    commands
-        .entity(dialog)
-        .observe(|click: On<PointerClick>, mut commands: Commands| {
-            if click.original_event_target() == click.entity {
+    commands.entity(dialog).observe(
+        |click: On<PointerClick>, new: Query<(), With<Arriving>>, mut commands: Commands| {
+            // The second half of a double click isn't about a dialog that has just opened.
+            if click.original_event_target() == click.entity && new.is_empty() {
                 commands.trigger(Close);
             }
-        });
+        },
+    );
 }
 
 /// The end of a dialog. There is room for what is wrong, and a button that closes it.

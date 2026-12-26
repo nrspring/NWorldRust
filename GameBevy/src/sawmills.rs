@@ -29,6 +29,7 @@ use crate::{
     game::Game,
     ground::{self, Obstacle},
     ids::{self, SawmillId},
+    supply,
     towns::NameSign,
 };
 
@@ -110,6 +111,7 @@ fn model_of(mill: &Sawmill) -> Model {
         place: mill.place(),
         heading: mill.heading,
         size: 1.0,
+        lift: 0.0,
     }
 }
 
@@ -252,11 +254,15 @@ fn check_ground(map: &WorldMap, place: Vec2) -> Result<(), String> {
     Ok(())
 }
 
-/// Says whose a sawmill at a place would be, unless it would be the player's.
+/// Says whose a sawmill at a place would be, unless it would be the player's, and otherwise whether
+/// it would be offline.
 pub fn owner_note(map: &WorldMap, day: &Day, place: Vec2) -> Option<String> {
-    let owner = day.owner_of(ground::region_at(map, place)?);
-    match owner {
-        Some(owner) if Some(owner.id) == day.player => None,
+    let region = ground::region_at(map, place)?;
+    match day.owner_of(region) {
+        Some(owner) if Some(owner.id) == day.player => {
+            let why = supply::check(day, region).err()?;
+            Some(format!("It will be offline. {why}"))
+        }
         Some(owner) => Some(format!("It will belong to {}.", owner.name)),
         None => Some("Nobody owns this region yet.".into()),
     }
@@ -273,6 +279,7 @@ fn spawn_preview(founding: Res<Founding>, mut commands: Commands) {
         place: Vec2::ZERO,
         heading: ((PI + turn) * 100.0).round() / 100.0,
         size: 1.0,
+        lift: 0.0,
     };
     commands.spawn(preview(model, TeamColor(NOBODY), Visibility::Hidden));
 }

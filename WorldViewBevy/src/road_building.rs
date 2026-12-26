@@ -80,6 +80,9 @@ pub struct RoadTools {
     pub region: Option<RegionId>,
     /// Regions that there can't be any new roads in. They have no joints to choose.
     pub closed: HashSet<RegionId>,
+    /// A road that the program wants to remove. It looks like the one that a click would remove,
+    /// even while clicks don't do anything here.
+    pub marked: Option<Entity>,
 }
 
 /// What a click would be about.
@@ -359,7 +362,8 @@ fn show_plan(
         *doomed = (bridges.doomed, lost.unwrap_or_default());
     }
     for (entity, mut road) in &mut roads {
-        let look = match doomed.1.contains(&entity) || tools.aim == Aim::Road(entity) {
+        let is_meant = tools.aim == Aim::Road(entity) || tools.marked == Some(entity);
+        let look = match is_meant || doomed.1.contains(&entity) {
             true => RoadLook::Marked,
             false => RoadLook::Built,
         };

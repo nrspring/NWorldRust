@@ -1,9 +1,10 @@
 //! Something on the map that the player can click on and ask about.
 
 use crate::{
-    day::{Country, Day},
+    day::{Country, Day, MOVES},
     dialogs::{Fact, grouped},
     ids::{CityId, CountryId, PersonId, SawmillId},
+    supply,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub struct About<'a> {
     pub country: Option<&'a Country>,
     /// The first one is what matters most.
     pub facts: Vec<Fact>,
+    /// Why it doesn't do what it is there for. That matters even more.
+    pub trouble: Option<&'static str>,
 }
 
 impl Subject {
@@ -31,6 +34,7 @@ impl Subject {
                     name: &city.name,
                     country: day.country_by(city.country),
                     facts: vec![("Population", grouped(city.population.into()))],
+                    trouble: None,
                 }
             }
             Self::Person(id) => {
@@ -39,10 +43,16 @@ impl Subject {
                 let title_type = title_types.find(|it| it.id == person.title_type);
                 let title_type = title_type.map(|it| ("Type of title", it.name.clone()));
                 let title = ("Title", person.title.clone());
+                let moves = format!("{} of {MOVES}", person.moves.floor());
                 About {
                     name: &person.name,
                     country: day.country_by(person.country),
-                    facts: [title].into_iter().chain(title_type).collect(),
+                    facts: [title]
+                        .into_iter()
+                        .chain(title_type)
+                        .chain([("Moves left today", moves)])
+                        .collect(),
+                    trouble: None,
                 }
             }
             Self::Sawmill(id) => {
@@ -51,6 +61,7 @@ impl Subject {
                     name: "Sawmill",
                     country: day.owner_of(mill.region),
                     facts: vec![("Size", mill.size.name().into())],
+                    trouble: supply::check(day, mill.region).err().map(|_| "Offline"),
                 }
             }
         })

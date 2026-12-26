@@ -14,9 +14,13 @@ use world_view_bevy::{
 
 use crate::{
     day::Day,
+    destroying::Destroying,
     founding::{Founding, Step},
     game::Game,
-    ground, placing,
+    ground,
+    moves::Travel,
+    placing,
+    roadblocks::{self, Blocking},
     sawmills::{self, Surroundings},
     site,
 };
@@ -116,7 +120,7 @@ impl Aim {
 
 /// How far a ring reaches, in map pixels. From far away, it is larger than that, and always reaches
 /// at least this far in window pixels.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ring {
     pub reach: f32,
     pub smallest: f32,
@@ -169,6 +173,8 @@ fn show_ring(
     aim: Res<Aim>,
     viewpoint: Res<Viewpoint>,
     map: Res<WorldMap>,
+    travel: Res<Travel>,
+    (destroying, blocking): (Res<Destroying>, Res<Blocking>),
     mut mark: ResMut<Mark>,
 ) {
     let ring = |center: Vec2, Ring { reach, smallest }, color| Marked {
@@ -187,7 +193,14 @@ fn show_ring(
         (Some(Err(_)), Some(cursor)) if ground::is_on_map(&map, cursor) => {
             Some(ring(cursor, BAD_RING, BAD))
         }
-        _ => None,
+        // What the next click destroys, where it puts a roadblock or takes one away, or where it
+        // sends somebody.
+        _ => match (destroying.ring(), blocking.spot()) {
+            (Some((center, reach)), _) => Some(ring(center, reach, BAD)),
+            (_, Some((place, false))) => Some(ring(place, roadblocks::RING, BAD)),
+            (_, Some((place, true))) => Some(ring(place, roadblocks::RING, GOOD)),
+            _ => travel.goal.map(|goal| ring(goal, placing::RING, GOOD)),
+        },
     }));
 }
 

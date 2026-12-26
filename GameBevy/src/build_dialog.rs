@@ -4,6 +4,8 @@
 //!
 //! While they are busy on the map, the button says with what, and another click or the B key ends
 //! that. If something can't be there, it says why next to the button.
+//!
+//! The dialog also has buttons for destroying what is there, and for roadblocks.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -23,9 +25,12 @@ use crate::{
     aim::Aim,
     cards::{column, spawn_buttons},
     day::{Day, MillSize},
+    destroying::Destroying,
     dialogs::{Close, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
     founding::{Founding, GoBack, Step},
     game::Game,
+    moves::Travel,
+    roadblocks::Blocking,
     roads::Problem,
     sawmill_dialog, tiles,
 };
@@ -162,6 +167,10 @@ struct Trouble;
 #[derive(Component)]
 struct BuildDialog;
 
+/// Marks a button for something else that the player can do with what is there.
+#[derive(Component, Clone, Copy, PartialEq)]
+struct StepButton(Step);
+
 /// Adds the button that opens the dialog to the footer.
 pub fn spawn_build_button(footer: &mut ChildSpawnerCommands) {
     footer
@@ -201,6 +210,8 @@ fn busy_with(step: Option<Step>, day: &Day) -> Option<String> {
         Step::Site => "Founding a city".into(),
         Step::Place(id) => format!("Placing {}", day.person(id)?.name),
         Step::Sawmill => "Building a sawmill".into(),
+        Step::Roadblock => "Blocking roads".into(),
+        Step::Destroy => "Destroying".into(),
         Step::Country | Step::Person | Step::CityName => return None,
     })
 }
@@ -236,22 +247,30 @@ fn show_state(
     caption.set_if_neq(Text(busy_with.unwrap_or_else(|| "Build".into())));
 }
 
-/// Says why something can't be where the cursor is, or what there is to know about it there. At the
+/// Says why something can't be where the cursor is, or what there is to know about it there. It
+/// also says what a click would block or destroy, and why somebody can't go anywhere. At the
 /// beginning of a game, the card for that says so.
 fn show_problem(
     founding: Res<Founding>,
     game: Res<Game>,
     aim: Res<Aim>,
     problem: Res<Problem>,
+    travel: Res<Travel>,
+    (destroying, blocking): (Res<Destroying>, Res<Blocking>),
     trouble: Single<(&mut Text, &mut TextColor), With<Trouble>>,
 ) {
     let why = match founding.step {
         Some(Step::Site | Step::Place(_) | Step::Sawmill) if game.day().missing().is_none() => {
             aim.place.as_ref().and_then(|it| it.as_ref().err())
         }
+        Some(Step::Destroy) => destroying.trouble(),
+        Some(Step::Roadblock) => blocking.trouble(),
+        None => travel.trouble.as_ref(),
         _ => problem.0.as_ref(),
     };
-    let (content, wanted) = match (why, &aim.note) {
+    let notes = [&aim.note, &destroying.note, &blocking.note, &travel.note];
+    let note = notes.into_iter().find_map(Option::as_ref);
+    let (content, wanted) = match (why, note) {
         (Some(why), _) => (why.as_str(), WARNING),
         (None, Some(note)) => (note.as_str(), MUTED),
         (None, None) => ("", WARNING),
@@ -327,8 +346,28 @@ fn open(
                     spawn_group(list, name, items, &pictures);
                 }
             });
-        spawn_buttons(card, 0.0, spawn_close_button);
+        spawn_buttons(card, 0.0, |row| {
+            spawn_step_button(row, Step::Roadblock, "Block a road");
+            spawn_step_button(row, Step::Destroy, "Destroy something");
+            // The others are on the other side.
+            row.spawn(Node {
+                flex_grow: 1.0,
+                ..default()
+            });
+            spawn_close_button(row);
+        });
     });
+}
+
+fn spawn_step_button(row: &mut ChildSpawnerCommands, step: Step, caption: &str) {
+    row.spawn((StepButton(step), button(Look::Quiet)))
+        .with_child(text(caption, 14.0, PAPER))
+        .observe(
+            move |_: On<Activate>, mut founding: ResMut<Founding>, mut commands: Commands| {
+                founding.step = Some(step);
+                commands.trigger(Close);
+            },
+        );
 }
 
 fn spawn_group(
@@ -459,6 +498,55 @@ mod tests {
             app.world_mut().resource_mut::<Founding>().step = None;
             app.update();
         }
+    }
+
+    #[test]
+    fn the_dialog_is_also_for_destroying() {
+        let folder = Folder::new("build-destroy");
+        drop(founded_game(&folder));
+        let mut app = build_app(&folder);
+        press_step_button(&mut app, Step::Destroy);
+        // Only the reason why it isn't possible is there, because this is the only city.
+        let city = app.world().resource::<Game>().day().cities[0].place();
+        for (place, expected) in [
+            (Vec2::new(80.0, 20.0), ""),
+            (
+                city,
+                "Port Aldor is your only city. Found another one first.",
+            ),
+        ] {
+            move_to(&mut app, place);
+            app.update();
+            let (caption, trouble, is_lit, is_locked) = footer(&mut app);
+            assert_eq!((&*caption, &*trouble), ("Destroying", expected));
+            assert!(is_lit && !is_locked);
+        }
+        press_on_map(&mut app, KeyCode::KeyB);
+        assert_eq!(step(&app), None);
+        assert_eq!(footer(&mut app).1, "");
+    }
+
+    #[test]
+    fn the_dialog_is_also_for_roadblocks() {
+        let folder = Folder::new("build-roadblock");
+        drop(founded_game(&folder));
+        let mut app = build_app(&folder);
+        press_step_button(&mut app, Step::Roadblock);
+        assert_eq!(footer(&mut app).0, "Blocking roads");
+        press_on_map(&mut app, KeyCode::Escape);
+        assert_eq!(step(&app), None);
+    }
+
+    /// Opens the dialog and begins with something that isn't one of the things to build.
+    fn press_step_button(app: &mut App, wanted: Step) {
+        press_on_map(app, KeyCode::KeyB);
+        let world = app.world_mut();
+        let mut buttons = world.query::<(Entity, &StepButton)>();
+        let mut buttons = buttons.iter(world);
+        let button = buttons.find(|it| *it.1 == StepButton(wanted)).unwrap().0;
+        click(app, button);
+        assert!(!is_open(app));
+        assert_eq!(step(app), Some(wanted));
     }
 
     /// What it says on the button and next to it, and whether that is lit or locked.

@@ -4,16 +4,18 @@
 
 use std::collections::HashSet;
 
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use world_view_bevy::{
     Step as Phase, bridge_building,
     bridge_building::{BridgeBuildingPlugin, BridgeTools, Raised},
+    camera::Viewpoint,
     map::WorldMap,
     model_files::ModelFiles,
     region::RegionId,
     road_building,
     road_building::{Laid, RoadBuildingPlugin, RoadTools},
     roads::{Bridge, Crossing, Joint, NoBridge, Road, RoadPlans, Segment, missing_parts},
+    sight::meet,
 };
 
 use crate::{
@@ -25,6 +27,9 @@ use crate::{
 };
 
 const NO_REGIONS: &str = "This map has no regions for roads to connect.";
+
+/// How far beside a road the cursor can be, in window pixels.
+const NEAR_ROAD: f32 = 11.0;
 
 pub struct RoadsPlugin;
 
@@ -57,11 +62,32 @@ impl Plugin for RoadsPlugin {
 
 /// Marks a bridge on the map that is in the saved game.
 #[derive(Component)]
-struct SavedBridge(BridgeId);
+pub struct SavedBridge(pub BridgeId);
 
 /// The same for a road, with what the saved game says about it.
 #[derive(Component)]
-struct SavedRoad(day::Road);
+pub struct SavedRoad(pub day::Road);
+
+/// All roads of the saved game that are on the map.
+#[derive(SystemParam)]
+pub struct SavedRoads<'w, 's> {
+    viewpoint: Res<'w, Viewpoint>,
+    map: Res<'w, WorldMap>,
+    pub all: Query<'w, 's, (Entity, &'static Road, &'static SavedRoad)>,
+}
+
+impl SavedRoads<'_, '_> {
+    /// The road that the cursor is on, or close enough to it.
+    pub fn at(&self, cursor: Vec2, plans: &RoadPlans) -> Option<(Entity, day::Road)> {
+        let place = meet(&self.map, self.viewpoint.sight(cursor))?;
+        let near = NEAR_ROAD / self.viewpoint.scale_at(place);
+        let roads = self.all.iter().filter_map(|(entity, road, saved)| {
+            let distance = plans.distance(road.segment, place.xz())?;
+            (distance < near).then_some((distance, (entity, saved.0)))
+        });
+        Some(roads.min_by(|(a, _), (b, _)| a.total_cmp(b))?.1)
+    }
+}
 
 /// Why the last thing that the player wanted to build isn't there.
 #[derive(Resource, Default)]
@@ -72,7 +98,7 @@ struct Refusal(Option<String>);
 pub struct Problem(pub Option<String>);
 
 impl day::Bridge {
-    fn new(crossing: &Crossing, regions: [RegionId; 2]) -> Self {
+    pub fn new(crossing: &Crossing, regions: [RegionId; 2]) -> Self {
         Self {
             id: BridgeId::new(),
             x: crossing.middle.x,
@@ -108,11 +134,7 @@ fn written(road: &Road, day: &Day) -> Option<day::Road> {
             Some(RoadEnd::Bridge(bridge.id))
         }
     });
-    Some(day::Road {
-        kind: road.kind,
-        region: region.raw(),
-        ends: [from?, to?],
-    })
+    Some(day::Road::new(road.kind, region.raw(), [from?, to?]))
 }
 
 /// The opposite of that.
@@ -130,22 +152,35 @@ fn on_map(road: &day::Road, day: &Day) -> Option<Road> {
     Some(Road::new(Segment::new(region, [from?, to?]), road.kind))
 }
 
-/// Puts everything on the map that isn't there yet.
+/// Puts everything on the map that isn't there yet, and takes away what is gone.
 fn show_saved(
     game: Res<Game>,
-    bridges: Query<&SavedBridge>,
-    roads: Query<&SavedRoad>,
+    bridges: Query<(Entity, &SavedBridge)>,
+    roads: Query<(Entity, &SavedRoad)>,
     mut commands: Commands,
 ) {
     let day = game.day();
+    for (entity, SavedBridge(id)) in &bridges {
+        if !day.bridges.iter().any(|it| it.id == *id) {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (entity, SavedRoad(road)) in &roads {
+        match day.roads.iter().find(|it| it.is_same(road)) {
+            // There can be a roadblock by now.
+            Some(now) if now != road => _ = commands.entity(entity).insert(SavedRoad(*now)),
+            Some(_) => {}
+            None => commands.entity(entity).despawn(),
+        }
+    }
     for bridge in &day.bridges {
-        if !bridges.iter().any(|it| it.0 == bridge.id) {
+        if !bridges.iter().any(|it| it.1.0 == bridge.id) {
             let on_map = Bridge::new(bridge.crossing());
             commands.spawn((Raised, on_map, SavedBridge(bridge.id)));
         }
     }
     for road in &day.roads {
-        if !roads.iter().any(|it| it.0 == *road)
+        if !roads.iter().any(|it| it.1.0.is_same(road))
             && let Some(on_map) = on_map(road, day)
         {
             commands.spawn((Laid, on_map, SavedRoad(*road)));
@@ -165,6 +200,9 @@ fn begin(
     roads.active = matches!(founding.step, Some(Step::Road(_)));
     bridges.active = founding.step == Some(Step::Bridge);
     refusal.0 = None;
+    if matches!(founding.step, Some(Step::Destroy | Step::Roadblock)) {
+        plans.is_needed = true;
+    }
     if !roads.active && !bridges.active {
         return;
     }
@@ -181,9 +219,10 @@ fn begin(
 
 /// The regions that the player's country can't build in.
 fn regions_of_others(day: &Day) -> HashSet<RegionId> {
-    let regions = day.cities.iter().filter_map(|it| it.region);
-    let taken = regions.filter(|it| day.check_region(Some(*it)).is_err());
-    taken.filter_map(RegionId::from_raw).collect()
+    let others = day.countries.iter().map(|it| it.id);
+    let others = others.filter(|it| Some(*it) != day.player);
+    let regions = others.flat_map(|it| day.regions_of(it));
+    regions.filter_map(RegionId::from_raw).collect()
 }
 
 /// Keeps the bridge that the player has just built. If that isn't possible, there is none.
@@ -220,9 +259,10 @@ fn save_roads(
 ) {
     for (entity, mut road, saved) in &mut roads {
         let before = saved.map(|it| it.0);
-        let Some(new) = written(&road, game.day()) else {
+        let Some(mut new) = written(&road, game.day()) else {
             continue;
         };
+        new.roadblock = before.and_then(|it| it.roadblock);
         if before == Some(new) {
             continue;
         }
@@ -294,7 +334,7 @@ fn check_bridge(aim: bridge_building::Aim, missing: &[&str], day: &Day) -> Resul
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::{fs, sync::Arc};
 
     use world_view_bevy::{
@@ -315,7 +355,7 @@ mod tests {
     const PAVED: Step = Step::Road(RoadKind::Paved);
 
     /// Four regions side by side, with a river between the first two.
-    fn map() -> WorldMap {
+    pub fn map() -> WorldMap {
         let mut map = WorldMap::new(SIZE.x, SIZE.y);
         let pixels = SIZE.element_product() as usize;
         let column = |index: usize| index % SIZE.x as usize;
@@ -331,7 +371,7 @@ mod tests {
         map
     }
 
-    fn region(number: usize) -> RegionId {
+    pub fn region(number: usize) -> RegionId {
         RegionId::new(RegionKind::Land, number)
     }
 
@@ -344,7 +384,7 @@ mod tests {
     }
 
     /// The player's city is in the first region, and the one of somebody else in the last one.
-    fn game(folder: &Folder) -> Game {
+    pub fn game(folder: &Folder) -> Game {
         let mut game = founded_game(folder);
         game.change(|day| {
             let first = day.player.unwrap();
@@ -361,6 +401,7 @@ mod tests {
         })
         .unwrap();
         game.survey(&map()).unwrap();
+        assert_eq!(regions_of_others(game.day()), HashSet::from([region(4)]));
         game
     }
 
@@ -553,10 +594,9 @@ mod tests {
             reach: 2.5,
         };
         let bridge = day::Bridge::new(&crossing, [region(1), region(2)]);
-        let road = |end| day::Road {
-            kind: RoadKind::Path,
-            region: region(2).raw(),
-            ends: [RoadEnd::Middle, end],
+        let road = |end| {
+            let ends = [RoadEnd::Middle, end];
+            day::Road::new(RoadKind::Path, region(2).raw(), ends)
         };
         let roads = [RoadEnd::Bridge(bridge.id), RoadEnd::Border(region(3).raw())].map(road);
         let count = |game: &Game| (game.day().bridges.len(), game.day().roads.len());

@@ -144,6 +144,7 @@ fn new_model(tools: &Tools, place: Vec2) -> Option<Model> {
         place,
         heading: tools.heading.to_radians(),
         size: tools.size,
+        lift: 0.0,
     })
 }
 

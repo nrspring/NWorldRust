@@ -26,6 +26,7 @@ use crate::{
     radial::{Selected, Taken},
     signs::{self, Plate, STEM, Stem, Words, free_bottom},
     subject::Subject,
+    walks::Walk,
 };
 
 /// The model for all of them.
@@ -45,6 +46,11 @@ pub struct PeoplePlugin;
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Signs;
 
+/// When everybody's figure gets to where the saved game says. Whoever sends somebody off does that
+/// before.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Figures;
+
 impl Plugin for PeoplePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PeopleSigns>()
@@ -54,6 +60,7 @@ impl Plugin for PeoplePlugin {
                 Update,
                 (
                     show_people
+                        .in_set(Figures)
                         .run_if(resource_exists_and_changed::<Game>)
                         // Whoever was placed just now has a figure already.
                         .after(Aiming::Show)
@@ -81,6 +88,7 @@ pub fn figure_of(place: Vec2, color: CountryColor) -> impl Bundle {
         place,
         heading: HEADING,
         size: 1.0,
+        lift: 0.0,
     };
     (Figure, model, TeamColor(color.into()))
 }
@@ -93,12 +101,12 @@ fn color_of(day: &Day, person: &Person) -> CountryColor {
 
 fn show_people(
     game: Res<Game>,
-    mut figures: Query<(Entity, &Somebody, &mut Model, &TeamColor)>,
+    mut figures: Query<(Entity, &Somebody, &mut Model, &TeamColor, Option<&Walk>)>,
     mut commands: Commands,
 ) {
     let day = game.day();
     let mut there = Vec::new();
-    for (figure, Somebody(id), mut model, color) in &mut figures {
+    for (figure, Somebody(id), mut model, color, walk) in &mut figures {
         let person = day.person(*id);
         let place = person.and_then(|it| it.place).map(Vec2::from);
         // A figure keeps the color that it begins with, so another country needs another one.
@@ -107,10 +115,17 @@ fn show_people(
             commands.entity(figure).despawn();
             continue;
         };
-        if model.place != place {
-            model.place = place;
-        }
         there.push(*id);
+        // Those who are on their way there get there by themselves.
+        if walk.is_some_and(|it| it.goal() == Some(place)) {
+            continue;
+        }
+        if walk.is_some() {
+            commands.entity(figure).remove::<Walk>();
+        }
+        if model.place != place {
+            (model.place, model.lift) = (place, 0.0);
+        }
     }
     for person in &day.people {
         let is_there = there.contains(&person.id);
@@ -401,7 +416,7 @@ fn show_signs(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::{
         data_folder::tests::Folder,
@@ -409,6 +424,18 @@ mod tests {
         founding::tests::{app, move_to},
         game::tests::founded_game,
     };
+
+    /// Gives all figures the shape that they have in the file, which nothing loads in tests.
+    pub fn load_figures(app: &mut App) {
+        let corners = [Vec3::new(-0.2, 0.0, -0.2), Vec3::new(0.2, 0.8, 0.2)];
+        let shape = Shape::around(&corners).unwrap();
+        let world = app.world_mut();
+        let mut figures = world.query_filtered::<Entity, With<Somebody>>();
+        let figures: Vec<_> = figures.iter(world).collect();
+        for figure in figures {
+            world.entity_mut(figure).insert(shape);
+        }
+    }
 
     #[test]
     fn people_are_where_the_saved_game_says() {
@@ -448,13 +475,7 @@ mod tests {
         let folder = Folder::new("who");
         drop(founded_game(&folder));
         let mut app = app(&folder);
-        let world = app.world_mut();
-        let mut figures = world.query_filtered::<Entity, With<Somebody>>();
-        let figure = figures.single(world).unwrap();
-        // Nothing loads the file here.
-        let corners = [Vec3::new(-0.2, 0.0, -0.2), Vec3::new(0.2, 0.8, 0.2)];
-        let shape = Shape::around(&corners).unwrap();
-        world.entity_mut(figure).insert(shape);
+        load_figures(&mut app);
         let shown = |app: &mut App, place: Vec2| {
             move_to(app, place);
             let world = app.world_mut();

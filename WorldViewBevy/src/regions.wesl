@@ -41,6 +41,12 @@ const TOWARD_EDGE: i32 = 4;
 const WIDER: f32 = 2.2;
 const EDGE_LINE: f32 = 0.9;
 
+/// How much a region that somebody could get has of their color, how much brighter than that the
+/// line around it is, and how wide that is from close up, compared to others.
+const OFFERED: f32 = 0.32;
+const BRIGHTER: f32 = 0.6;
+const THINNER: f32 = 0.35;
+
 /// A place on the map, and the nearest border between two regions.
 struct Place {
     region: u32,
@@ -126,8 +132,28 @@ fn place_at(position: vec2<f32>, footprint: f32) -> Place {
     return Place(region, lead.x / steepness * cell, lead.yz / steepness, other);
 }
 
+/// Whether there is anything to see of the regions.
+fn are_shown() -> bool {
+    return look.region_borders > 0.0 || look.region_owners > 0.0 || look.offered_region != 0u;
+}
+
 fn is_marked(region: u32) -> bool {
     return region == look.marked_region;
+}
+
+fn is_offered(region: u32) -> bool {
+    return region == look.offered_region;
+}
+
+/// The color of the line around the one that somebody could get.
+fn offer_line() -> vec3<f32> {
+    return mix(look.offer_color, vec3(1.0), BRIGHTER);
+}
+
+/// A tint for something that has a color already. What is dark, such as a forest, stays that way.
+fn tint_for(color: vec3<f32>, tint: vec3<f32>) -> vec3<f32> {
+    let brightness = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    return tint * min(0.25 + 3.5 * brightness, 1.0);
 }
 
 /// The color of a region instead of what is there, for as much as it hides.
@@ -136,7 +162,9 @@ fn with_region_color(color: vec3<f32>, region: u32) -> vec3<f32> {
     // Neighbors of the same kind are a bit different.
     let shade = 0.8 + 0.3 * fract(f32(region & ((1u << NUMBER_BITS) - 1u)) * 0.618034);
     let tinted = mix(color, tint.rgb * shade, tint.a);
-    return mix(tinted, LINE_COLOR, select(0.0, 0.35, is_marked(region)));
+    let marked = mix(tinted, LINE_COLOR, select(0.0, 0.35, is_marked(region)));
+    let offer = tint_for(marked, look.offer_color);
+    return mix(marked, offer, select(0.0, OFFERED, is_offered(region)));
 }
 
 /// The color of the owner of a region, and their number as a share of 255. That is 0 if there is
@@ -188,9 +216,7 @@ fn with_owner(
         smoothstep(0.03, 0.35, footprint),
     );
     let share = shares.x + shares.y * closeness_to_edge(position, owner, footprint);
-    // What is dark, such as a forest, stays that way.
-    let brightness = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    return mix(color, owner.rgb * min(0.25 + 3.5 * brightness, 1.0), share);
+    return mix(color, tint_for(color, owner.rgb), share);
 }
 
 /// The color of the line between two regions of which only one belongs to an owner, or both to
@@ -201,7 +227,7 @@ fn edge_color(owner: vec4<f32>, neighbor: vec4<f32>) -> vec3<f32> {
 
 /// Makes something lighter that stands on a border, because it hides the line.
 fn with_glow(color: vec3<f32>, position: vec2<f32>) -> vec3<f32> {
-    if look.region_borders <= 0.0 && look.region_owners <= 0.0 {
+    if !are_shown() {
         return color;
     }
     let region = region_at(position);
@@ -211,6 +237,9 @@ fn with_glow(color: vec3<f32>, position: vec2<f32>) -> vec3<f32> {
         let way = vec2(f32(index % 2), f32(index / 2)) - 0.5;
         let other = region_at(clamp(position + 1.3 * way, vec2(0.0), look.size - 1.0));
         let neighbor = owner_of(other);
+        if is_offered(other) != is_offered(region) {
+            return mix(color, offer_line(), 0.5);
+        }
         if neighbor.a != owner.a {
             return mix(color, edge_color(owner, neighbor), 0.35);
         }
@@ -227,19 +256,22 @@ fn with_regions(
     footprint: f32,
     steps: mat2x2<f32>,
 ) -> vec3<f32> {
-    if look.region_borders <= 0.0 && look.region_owners <= 0.0 {
+    if !are_shown() {
         return color;
     }
     let place = place_at(position, footprint);
     let owner = owner_of(place.region);
     let neighbor = owner_of(place.other);
-    let is_edge = owner.a != neighbor.a;
+    let is_offer_edge = is_offered(place.region) != is_offered(place.other);
+    let is_edge = is_offer_edge || owner.a != neighbor.a;
     let pixel = length(place.way * steps);
-    let width = max(LINE, LINE_IN_WINDOW * pixel) * select(1.0, WIDER, is_edge);
+    let least = LINE * select(1.0, THINNER, is_offer_edge);
+    let width = max(least, LINE_IN_WINDOW * pixel) * select(1.0, WIDER, is_edge);
     let sharp = 1.0 - smoothstep(width - 0.5 * pixel, width + 0.5 * pixel, place.inside);
     let glow = 0.5 * pow(1.0 - smoothstep(0.0, GLOW, place.inside), 1.5);
-    // On a topographic map, nobody would take it for a road.
-    let closeness = select(1.0 - smoothstep(0.06, 0.35, footprint), 0.0, look.contours > 0.0);
+    // On a topographic map, nobody would take it for a road, or around what somebody could get.
+    let is_plain = is_offer_edge || look.contours > 0.0;
+    let closeness = select(1.0 - smoothstep(0.06, 0.35, footprint), 0.0, is_plain);
     let line = mix(sharp, max(LEFT_OF_LINE * sharp, glow), closeness);
     let shade = (1.0 - closeness) * (1.0 - smoothstep(0.0, 3.5 * width, place.inside));
     let is_same_kind = place.region >> NUMBER_BITS == place.other >> NUMBER_BITS;
@@ -254,5 +286,6 @@ fn with_regions(
     var tinted = with_region_color(color, place.region);
     tinted = with_owner(tinted, position, owner, footprint);
     let dark = mix(tinted, vec3(0.0), 0.35 * shade * strength);
-    return mix(dark, select(LINE_COLOR, edge_color(owner, neighbor), is_edge), line * strength);
+    let usual_color = select(LINE_COLOR, edge_color(owner, neighbor), is_edge);
+    return mix(dark, select(usual_color, offer_line(), is_offer_edge), line * strength);
 }

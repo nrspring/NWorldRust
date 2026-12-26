@@ -22,7 +22,12 @@ pub const SETTLERS: u32 = 10_000;
 /// How much a new country has of each resource.
 const START: u64 = 100_000;
 
+/// How many moves an individual gets for each day. `reach.rs` says how far that is.
+pub const MOVES: f32 = 150.0;
+
 const NO_COUNTRY: &str = "There is no such country.";
+const NO_CITY: &str = "There is no such city.";
+const NO_SAWMILL: &str = "There is no such sawmill.";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Day {
@@ -39,6 +44,9 @@ pub struct Day {
     pub people: Vec<Person>,
     #[serde(default)]
     pub cities: Vec<City>,
+    /// The regions that countries have without a city there.
+    #[serde(default)]
+    pub claims: Vec<Claim>,
     #[serde(default)]
     pub sawmills: Vec<Sawmill>,
     #[serde(default)]
@@ -47,7 +55,7 @@ pub struct Day {
     #[serde(default)]
     pub roads: Vec<Road>,
     /// Tells how the map is divided into regions. Roads lead from one to the other, so they only
-    /// mean something as long as this is the same.
+    /// mean something as long as this is the same. That is also so for claims.
     #[serde(default)]
     pub division: Option<u32>,
 }
@@ -117,6 +125,13 @@ pub struct Person {
     /// Where they are. There is no such place until the player has put them on the map.
     #[serde(default)]
     pub place: Option<Place>,
+    /// How many moves they have left today.
+    #[serde(default = "all_moves")]
+    pub moves: f32,
+}
+
+fn all_moves() -> f32 {
+    MOVES
 }
 
 /// A map position.
@@ -158,6 +173,13 @@ impl City {
     pub fn place(&self) -> Vec2 {
         Vec2::new(self.x, self.y)
     }
+}
+
+/// A region that belongs to a country because they said so.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Claim {
+    pub region: u16,
+    pub country: CountryId,
 }
 
 /// A sawmill. It doesn't say whose it is, because it always belongs to whoever owns its region, no
@@ -233,6 +255,42 @@ pub struct Road {
     pub kind: RoadKind,
     pub region: u16,
     pub ends: [RoadEnd; 2],
+    /// Where a roadblock is on it. As long as there is one, it is as if this piece wasn't there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roadblock: Option<Place>,
+}
+
+impl Road {
+    pub fn new(kind: RoadKind, region: u16, ends: [RoadEnd; 2]) -> Self {
+        Self {
+            kind,
+            region,
+            ends,
+            roadblock: None,
+        }
+    }
+
+    /// Whether this is the same piece, no matter if there is a roadblock.
+    pub fn is_same(&self, other: &Self) -> bool {
+        let Self {
+            kind, region, ends, ..
+        } = *other;
+        *self
+            == Self {
+                kind,
+                region,
+                ends,
+                ..*self
+            }
+    }
+}
+
+/// What to call these. Among roads, a path counts as one too.
+pub fn noun(roads: &[Road]) -> &'static str {
+    match roads.iter().any(|it| it.kind == RoadKind::Paved) {
+        true => "road",
+        false => "path",
+    }
 }
 
 /// Where such a piece begins or ends. The next one can go on from there.
@@ -276,6 +334,7 @@ impl Day {
             title_types: Vec::new(),
             people: Vec::new(),
             cities: Vec::new(),
+            claims: Vec::new(),
             sawmills: Vec::new(),
             bridges: Vec::new(),
             roads: Vec::new(),
@@ -283,12 +342,15 @@ impl Day {
         }
     }
 
-    /// How the day after this one begins. Everything goes on as it is.
+    /// How the day after this one begins. Everything goes on as it is, and everybody has all of
+    /// their moves again.
     pub fn next(&self) -> Self {
-        Self {
-            date: self.date.next(),
-            ..self.clone()
+        let mut next = self.clone();
+        next.date = self.date.next();
+        for person in &mut next.people {
+            person.moves = MOVES;
         }
+        next
     }
 
     /// The country that the player leads.
@@ -336,16 +398,20 @@ impl Day {
         self.sawmills.iter().find(|it| it.id == id)
     }
 
-    /// The country that a region belongs to: the one with a city in it. If there are cities of two
-    /// countries, because somebody has replaced the map, the older one counts.
+    /// The country that a region belongs to: the one with a city in it, or otherwise the one that
+    /// has claimed it. If there are cities of two countries, because somebody has replaced the
+    /// map, the older one counts.
     pub fn owner_of(&self, region: u16) -> Option<&Country> {
-        let city = self.cities.iter().find(|it| it.region == Some(region))?;
-        self.country_by(city.country)
+        let city = self.cities.iter().find(|it| it.region == Some(region));
+        let claim = self.claims.iter().find(|it| it.region == region);
+        let country = city.map(|it| it.country);
+        self.country_by(country.or(claim.map(|it| it.country))?)
     }
 
     /// All regions that belong to a country.
     pub fn regions_of(&self, country: CountryId) -> impl Iterator<Item = u16> {
         let regions = self.cities.iter().filter_map(|it| it.region);
+        let regions = regions.chain(self.claims.iter().map(|it| it.region));
         regions.filter(move |it| self.owner_of(*it).is_some_and(|it| it.id == country))
     }
 
@@ -421,7 +487,7 @@ impl Day {
     pub fn assign_city(&mut self, id: CityId, country: CountryId) -> Result<(), String> {
         self.country_by(country).ok_or(NO_COUNTRY)?;
         let city = self.cities.iter_mut().find(|it| it.id == id);
-        city.ok_or("There is no such city.")?.country = country;
+        city.ok_or(NO_CITY)?.country = country;
         Ok(())
     }
 
@@ -469,6 +535,7 @@ impl Day {
             title_type,
             country,
             place: None,
+            moves: MOVES,
         });
         Ok(id)
     }
@@ -483,6 +550,35 @@ impl Day {
         self.check_region(region)?;
         let person = self.people.iter_mut().find(|it| it.id == id);
         person.ok_or("There is nobody to place.")?.place = Some(place.into());
+        Ok(())
+    }
+
+    /// Says why the player can't send somebody anywhere, if that is so.
+    pub fn check_leads(&self, person: &Person) -> Result<(), String> {
+        let country = self.country_by(person.country);
+        match country.filter(|it| Some(it.id) != self.player) {
+            Some(country) => Err(format!(
+                "Only {} can send {} somewhere.",
+                country.name, person.name
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Moves somebody of the player's country to another place, which takes this many of their
+    /// moves. Somebody else has to find out whether there is a way. They can also go to regions of
+    /// other countries.
+    pub fn move_person(&mut self, id: PersonId, place: Vec2, cost: f32) -> Result<(), String> {
+        let person = self.person(id).filter(|it| it.place.is_some());
+        let person = person.ok_or("There is nobody to send anywhere.")?;
+        self.check_leads(person)?;
+        if cost > person.moves {
+            return Err(format!("{} can't get that far today.", person.name));
+        }
+        for person in self.people.iter_mut().filter(|it| it.id == id) {
+            person.place = Some(place.into());
+            person.moves = ((person.moves - cost) * 10.0).round() / 10.0;
+        }
         Ok(())
     }
 
@@ -501,10 +597,13 @@ impl Day {
     pub fn found_city(&mut self, name: &str, ground: Ground) -> Result<CityId, String> {
         let country = self.country().ok_or("It needs a country first.")?.id;
         self.check_site(ground.region)?;
+        let name = names::tidy(name, SHORT, "a name for your city")?;
         let id = CityId::new();
+        // The region is theirs because of the city now.
+        self.claims.retain(|it| Some(it.region) != ground.region);
         self.cities.push(City {
             id,
-            name: names::tidy(name, SHORT, "a name for your city")?,
+            name,
             country,
             x: ground.place.x,
             y: ground.place.y,
@@ -513,6 +612,16 @@ impl Day {
             population: SETTLERS,
         });
         Ok(id)
+    }
+
+    /// Gives a region that belongs to nobody to the player's country.
+    pub fn claim_region(&mut self, region: u16) -> Result<(), String> {
+        let country = self.country().ok_or(NO_COUNTRY)?.id;
+        if let Some(owner) = self.owner_of(region) {
+            return Err(format!("This region belongs to {} already.", owner.name));
+        }
+        self.claims.push(Claim { region, country });
+        Ok(())
     }
 
     /// Builds a small sawmill. It belongs to whoever owns the region.
@@ -537,7 +646,7 @@ impl Day {
 
     /// Makes a sawmill as large as the next size, unless it belongs to another country.
     pub fn upgrade_sawmill(&mut self, id: SawmillId) -> Result<(), String> {
-        let mill = self.sawmill(id).ok_or("There is no such sawmill.")?;
+        let mill = self.sawmill(id).ok_or(NO_SAWMILL)?;
         self.check_region(Some(mill.region))?;
         let next = mill.size.next().ok_or("It is as large as it can get.")?;
         for mill in self.sawmills.iter_mut().filter(|it| it.id == id) {
@@ -561,6 +670,66 @@ impl Day {
         self.check_region(Some(road.region))?;
         self.roads.retain(|it| Some(*it) != before);
         self.roads.push(road);
+        Ok(())
+    }
+
+    /// Destroys a city of the player's country. The region around it stays with them, and so does
+    /// everything else that is there. If there is only one country, it needs a city.
+    pub fn destroy_city(&mut self, id: CityId) -> Result<(), String> {
+        let city = self.city(id).ok_or(NO_CITY)?;
+        let (name, country, region) = (&city.name, city.country, city.region);
+        if let Some(owner) = self.country_by(country)
+            && Some(country) != self.player
+        {
+            return Err(format!("{name} belongs to {}.", owner.name));
+        }
+        if self.countries.len() == 1 && self.cities.len() == 1 {
+            return Err(format!(
+                "{name} is your only city. Found another one first."
+            ));
+        }
+        self.cities.retain(|it| it.id != id);
+        if let Some(region) = region.filter(|it| self.owner_of(*it).is_none()) {
+            self.claims.push(Claim { region, country });
+        }
+        Ok(())
+    }
+
+    /// Destroys a sawmill, unless it belongs to another country.
+    pub fn destroy_sawmill(&mut self, id: SawmillId) -> Result<(), String> {
+        let mill = self.sawmill(id).ok_or(NO_SAWMILL)?;
+        self.check_region(Some(mill.region))?;
+        self.sawmills.retain(|it| it.id != id);
+        Ok(())
+    }
+
+    /// Destroys a bridge, unless it leads to another country's region. All roads that end there go
+    /// too, and so do these others that have no other way.
+    pub fn destroy_bridge(&mut self, id: BridgeId, others: &[Road]) -> Result<(), String> {
+        let bridge = self.bridges.iter().find(|it| it.id == id);
+        for region in bridge.ok_or("There is no such bridge.")?.regions {
+            self.check_region(Some(region))?;
+        }
+        self.bridges.retain(|it| it.id != id);
+        let ends_there = |it: &Road| it.ends.contains(&RoadEnd::Bridge(id));
+        self.roads
+            .retain(|it| !ends_there(it) && !others.contains(it));
+        Ok(())
+    }
+
+    /// Destroys a piece of a road, unless it is in another country's region.
+    pub fn destroy_road(&mut self, road: Road) -> Result<(), String> {
+        self.check_region(Some(road.region))?;
+        self.roads.retain(|it| *it != road);
+        Ok(())
+    }
+
+    /// Puts a roadblock on a piece of a road, or takes it away again if there is no place for one.
+    /// Nobody can do that in another country's region.
+    pub fn block_road(&mut self, road: Road, place: Option<Vec2>) -> Result<(), String> {
+        self.check_region(Some(road.region))?;
+        let piece = self.roads.iter_mut().find(|it| **it == road);
+        piece.ok_or("There is no such road.")?.roadblock = place.map(Into::into);
         Ok(())
     }
 }
@@ -669,6 +838,162 @@ pub mod tests {
         }
         assert_eq!(day.owner_of(7).unwrap().id, aldoria);
         assert_eq!(day.regions_of(borduria).count(), 0);
+    }
+
+    #[test]
+    fn countries_can_claim_regions_that_nobody_has() {
+        let mut day = founded();
+        let aldoria = day.player.unwrap();
+        let city_region = GROUND.region.unwrap();
+        let regions = |day: &Day, country| day.regions_of(country).collect::<Vec<_>>();
+        day.claim_region(5).unwrap();
+        assert_eq!(day.owner_of(5).unwrap().id, aldoria);
+        assert_eq!(regions(&day, aldoria), [city_region, 5]);
+        for region in [5, city_region] {
+            let error = day.claim_region(region).unwrap_err();
+            assert_eq!(error, "This region belongs to Aldoria already.");
+        }
+
+        // It is as closed to others as one with a city.
+        day.found_country("Borduria", CountryColor::ALL[1]).unwrap();
+        let borduria = day.player.unwrap();
+        let ground = Ground {
+            region: Some(5),
+            ..GROUND
+        };
+        assert!(day.claim_region(5).is_err());
+        assert!(day.found_city("Szohod", ground).is_err());
+        day.claim_region(6).unwrap();
+        assert_eq!(regions(&day, borduria), [6]);
+
+        // It goes with the city as soon as there is one.
+        day.choose_country(aldoria).unwrap();
+        assert!(day.found_city("", ground).is_err());
+        assert_eq!(day.claims.len(), 2);
+        let city = day.found_city("Aldhaven", ground).unwrap();
+        assert_eq!(regions(&day, aldoria), [city_region, 5]);
+        day.assign_city(city, borduria).unwrap();
+        assert_eq!(regions(&day, aldoria), [city_region]);
+        assert_eq!(regions(&day, borduria), [5, 6]);
+
+        assert_eq!(day.next().claims, day.claims);
+        let mut json = serde_json::to_value(&day).unwrap();
+        assert_eq!(json["claims"][0]["region"], 6);
+        assert_eq!(serde_json::from_value::<Day>(json.clone()).unwrap(), day);
+        // Older files have none.
+        json.as_object_mut().unwrap().remove("claims").unwrap();
+        let old: Day = serde_json::from_value(json).unwrap();
+        assert!(old.claims.is_empty());
+        assert!(Day::new(Date::FIRST).claim_region(5).is_err());
+    }
+
+    #[test]
+    fn the_region_of_a_city_stays_with_its_country() {
+        let mut day = founded();
+        let aldoria = day.player.unwrap();
+        let first = day.cities[0].id;
+        let error = day.destroy_city(first).unwrap_err();
+        assert_eq!(
+            error,
+            "Port Aldor is your only city. Found another one first."
+        );
+        let ground = Ground {
+            region: Some(5),
+            ..GROUND
+        };
+        let second = day.found_city("Aldhaven", ground).unwrap();
+        let mill = day.build_sawmill(SPOT, 3.0, 5).unwrap();
+        day.destroy_city(second).unwrap();
+        assert_eq!((day.cities.len(), day.population_of(aldoria)), (1, 10_000));
+        assert_eq!(day.owner_of(5).unwrap().id, aldoria);
+        assert_eq!(day.sawmills.len(), 1);
+        assert!(day.destroy_city(second).is_err());
+
+        // Others can't do any of that.
+        day.found_country("Borduria", CountryColor::ALL[1]).unwrap();
+        let before = day.clone();
+        let error = day.destroy_city(first).unwrap_err();
+        assert_eq!(error, "Port Aldor belongs to Aldoria.");
+        let error = day.destroy_sawmill(mill).unwrap_err();
+        assert_eq!(error, "This region belongs to Aldoria.");
+        assert_eq!(day, before);
+        // From now on, there is no need for a city.
+        day.choose_country(aldoria).unwrap();
+        day.destroy_sawmill(mill).unwrap();
+        day.destroy_city(first).unwrap();
+        assert!(day.cities.is_empty() && day.sawmills.is_empty());
+        assert_eq!(day.regions_of(aldoria).count(), 2);
+        assert_eq!(day.missing(), None);
+    }
+
+    #[test]
+    fn roads_go_with_the_bridge_that_they_need() {
+        let mut day = founded();
+        let region = GROUND.region.unwrap();
+        let bridge = Bridge {
+            id: BridgeId::new(),
+            x: 50.0,
+            y: 40.0,
+            ahead: [1.0, 0.0],
+            width: 4.0,
+            reach: 2.5,
+            regions: [region, 5],
+        };
+        let road = |region, end| Road::new(RoadKind::Path, region, [RoadEnd::Middle, end]);
+        let over = RoadEnd::Bridge(bridge.id);
+        let roads = [
+            road(region, over),
+            road(5, over),
+            road(5, RoadEnd::Border(6)),
+            road(5, RoadEnd::Border(7)),
+        ];
+        day.build_bridge(bridge).unwrap();
+        for road in roads {
+            day.build_road(road, None).unwrap();
+        }
+        let aldoria = day.player.unwrap();
+        day.found_country("Borduria", CountryColor::ALL[1]).unwrap();
+        let error = day.destroy_bridge(bridge.id, &[]).unwrap_err();
+        assert_eq!(error, "This region belongs to Aldoria.");
+        assert_eq!(day.destroy_road(roads[0]), Err(error));
+        assert_eq!((day.bridges.len(), day.roads.len()), (1, 4));
+
+        day.choose_country(aldoria).unwrap();
+        day.destroy_bridge(bridge.id, &roads[2..3]).unwrap();
+        assert!(day.bridges.is_empty());
+        assert_eq!(day.roads, roads[3..]);
+        day.destroy_road(roads[3]).unwrap();
+        assert!(day.roads.is_empty());
+        assert!(day.destroy_bridge(bridge.id, &[]).is_err());
+    }
+
+    #[test]
+    fn roadblocks_come_and_go() {
+        let mut day = founded();
+        let region = GROUND.region.unwrap();
+        let ends = [RoadEnd::Middle, RoadEnd::Border(5)];
+        let road = Road::new(RoadKind::Path, region, ends);
+        assert!(day.block_road(road, Some(SPOT)).is_err());
+        day.build_road(road, None).unwrap();
+        assert!(!serde_json::to_string(&day).unwrap().contains("roadblock"));
+        day.block_road(road, Some(SPOT)).unwrap();
+        let blocked = day.roads[0];
+        assert_eq!(blocked.roadblock.map(Vec2::from), Some(SPOT));
+        assert!(blocked.is_same(&road) && road.is_same(&blocked) && blocked != road);
+        let paved = Road::new(RoadKind::Paved, region, ends);
+        assert!(!blocked.is_same(&paved));
+        let saved = serde_json::to_string(&day).unwrap();
+        assert_eq!(serde_json::from_str::<Day>(&saved).unwrap(), day);
+
+        // It is still there on the next day, and only its own country can take it away.
+        let mut day = day.next();
+        let aldoria = day.player.unwrap();
+        day.found_country("Borduria", CountryColor::ALL[1]).unwrap();
+        let error = day.block_road(blocked, None).unwrap_err();
+        assert_eq!(error, "This region belongs to Aldoria.");
+        day.choose_country(aldoria).unwrap();
+        day.block_road(blocked, None).unwrap();
+        assert_eq!(day.roads, [road]);
     }
 
     #[test]
@@ -857,6 +1182,42 @@ pub mod tests {
         person.remove("place").unwrap();
         day.people[0].place = None;
         assert_eq!(serde_json::from_value::<Day>(json).unwrap(), day);
+    }
+
+    #[test]
+    fn people_have_a_number_of_moves_for_each_day() {
+        let mut day = founded();
+        let (aldoria, mara) = (day.player.unwrap(), day.people[0].id);
+        let there = Vec2::new(24.0, 61.0);
+        day.move_person(mara, there, MOVES - 29.98).unwrap();
+        let person = day.person(mara).unwrap();
+        assert_eq!((person.place, person.moves), (Some(there.into()), 30.0));
+
+        let before = day.clone();
+        let error = day.move_person(mara, SPOT, 30.5).unwrap_err();
+        assert_eq!(error, "Mara Voss can't get that far today.");
+        let tom = day.add_person("Tom Hale", "King", "Monarch").unwrap();
+        // They aren't anywhere yet.
+        assert!(day.move_person(tom, SPOT, 1.0).is_err());
+        assert!(day.move_person(PersonId::new(), SPOT, 1.0).is_err());
+        day.found_country("Borduria", CountryColor::ALL[0]).unwrap();
+        let error = day.move_person(mara, SPOT, 1.0).unwrap_err();
+        assert_eq!(error, "Only Aldoria can send Mara Voss somewhere.");
+        assert_eq!(day.people[0], before.people[0]);
+
+        // What is left is gone the next day.
+        day.choose_country(aldoria).unwrap();
+        let mut next = day.next();
+        assert_eq!(next.person(mara).unwrap().moves, MOVES);
+        next.move_person(mara, SPOT, MOVES).unwrap();
+        assert_eq!(next.person(mara).unwrap().moves, 0.0);
+
+        // In older files, everybody has all of them.
+        let mut old = serde_json::to_value(&day).unwrap();
+        let person = old["people"][0].as_object_mut().unwrap();
+        person.remove("moves").unwrap();
+        let old: Day = serde_json::from_value(old).unwrap();
+        assert_eq!(old.people[0].moves, MOVES);
     }
 
     #[test]

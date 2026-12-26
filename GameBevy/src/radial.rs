@@ -1,6 +1,7 @@
 //! Labels around a city, a person or a sawmill that the player has clicked on. They say what
 //! matters most about it, and one of them opens a dialog with the rest. A click elsewhere on the
-//! map closes them, and so does the Escape key.
+//! map closes them, and so does the Escape key. When somebody can go to where that click is, it
+//! sends them there.
 
 use std::f32::consts::TAU;
 
@@ -12,15 +13,16 @@ use world_view_bevy::{
     Step,
     camera::Viewpoint,
     cities::City,
-    controls::{Clicks, Keys},
+    controls::{Clicks, Keys, Pointer},
     figures::{Pose, figure_at},
     map::WorldMap,
     models::{Model, Shape, first_in_sight},
     sight::{height_at, is_behind_land, meet},
-    widgets::{BRASS, CoversMap, INK, LINE, MUTED, PAPER, bold, pill_button, text},
+    widgets::{BRASS, CoversMap, INK, LINE, MUTED, PAPER, WARNING, bold, pill_button, text},
 };
 
 use crate::{
+    aim::Aiming,
     blur::Disc,
     dialogs::DialogKeys,
     flag::small_flag,
@@ -28,12 +30,15 @@ use crate::{
     founding::Founding,
     game::Game,
     header,
+    moves::{self, MovesPlugin, Travel, Travels},
     people::{self, Somebody},
+    reach::Goal,
     sawmill_dialog::{self, SawmillDialogPlugin},
     sawmills::{self, Mill},
     signs::{self, Plate},
     subject::{About, Subject},
     subject_dialog::{self, SubjectDialogPlugin},
+    supply,
     towns::{self, Town},
 };
 
@@ -60,6 +65,11 @@ const FROM: f32 = 0.4;
 const BESIDE: f32 = 0.8;
 const EASY: f32 = 12.0;
 
+/// How far a click can be from where somebody can go and still send them there, in map pixels and
+/// in window pixels. The larger one counts.
+const CLOSE: f32 = 0.8;
+const CLOSE_IN_WINDOW: f32 = 6.0;
+
 pub struct RadialPlugin;
 
 impl Plugin for RadialPlugin {
@@ -69,7 +79,7 @@ impl Plugin for RadialPlugin {
         app.init_resource::<Selected>()
             .init_resource::<Taken>()
             .init_resource::<Disc>()
-            .add_plugins((SubjectDialogPlugin, SawmillDialogPlugin))
+            .add_plugins((SubjectDialogPlugin, SawmillDialogPlugin, MovesPlugin))
             .add_systems(Startup, spawn_layer)
             .add_systems(
                 Update,
@@ -77,12 +87,14 @@ impl Plugin for RadialPlugin {
                     (use_key, use_click, forget)
                         .chain()
                         .after(Step::Navigate)
-                        .before(Step::Draw)
-                        .before(DialogKeys),
+                        .before(DialogKeys)
+                        .before(Travels),
+                    find_goal.after(Travels).before(Aiming::Show),
                     (spawn_labels.run_if(is_different), place_labels)
                         .chain()
                         .before(people::Signs)
                         .in_set(Step::Show),
+                    hide_names.after(towns::Names).in_set(Step::Show),
                 )
                     .run_if(resource_exists::<Game>)
                     .run_if(resource_exists::<Viewpoint>)
@@ -124,7 +136,7 @@ fn spawn_layer(mut commands: Commands) {
 
 /// Everything that the player can click on.
 #[derive(SystemParam)]
-struct Subjects<'w, 's> {
+pub struct Subjects<'w, 's> {
     viewpoint: Res<'w, Viewpoint>,
     map: Res<'w, WorldMap>,
     figures: Query<'w, 's, (&'static Somebody, &'static Model, &'static Shape)>,
@@ -144,11 +156,12 @@ struct Subjects<'w, 's> {
     >,
     people_names: Query<'w, 's, &'static people::Anchor>,
     city_names: Query<'w, 's, &'static towns::Anchor>,
+    mill_signs: Query<'w, 's, &'static supply::Anchor>,
 }
 
 impl Subjects<'_, '_> {
     /// Somebody, a building, or whoever has their name there.
-    fn at(&self, cursor: Vec2) -> Option<Subject> {
+    fn right_at(&self, cursor: Vec2) -> Option<Subject> {
         let figures = self.figures.iter();
         let figures = figures.map(|(who, model, shape)| (who.0, model, shape));
         let person = figure_at(figures, cursor, &self.viewpoint, &self.map);
@@ -156,7 +169,26 @@ impl Subjects<'_, '_> {
             .map(|(id, _)| Subject::Person(id))
             .or_else(|| self.named_at(cursor))
             .or_else(|| self.mill_at(cursor))
-            .or_else(|| self.nearest_to(cursor))
+    }
+
+    /// A city or a sawmill, if the cursor is on it or on the sign over it.
+    pub fn building_at(&self, cursor: Vec2) -> Option<Subject> {
+        let named = self.named_at(cursor);
+        let named = named.filter(|it| !matches!(it, Subject::Person(_)));
+        named.or_else(|| self.mill_at(cursor)).or_else(|| {
+            let place = meet(&self.map, self.viewpoint.sight(cursor))?.xz();
+            let mut cities = self.cities.iter();
+            let city = cities.find(|(_, city)| city.distance(place) <= 0.0)?;
+            Some(Subject::City(city.0.0))
+        })
+    }
+
+    /// Where a click would send whoever is selected, if they can get there.
+    fn goal_at(&self, cursor: Vec2, travel: &Travel) -> Option<Goal> {
+        let (_, reach) = travel.reach.as_ref()?;
+        let place = meet(&self.map, self.viewpoint.sight(cursor))?;
+        let close = CLOSE.max(CLOSE_IN_WINDOW / self.viewpoint.scale_at(place));
+        reach.goal_near(&self.map, place.xz(), close)
     }
 
     /// The sawmill that is right under the cursor.
@@ -183,12 +215,16 @@ impl Subjects<'_, '_> {
         if let Some(person) = person {
             return Some(Subject::Person(person.0));
         }
-        let city = anchors.find_map(|it| self.city_names.get(*it).ok())?.0;
-        Some(Subject::City(self.cities.get(city).ok()?.0.0))
+        let city = anchors.clone().find_map(|it| self.city_names.get(*it).ok());
+        if let Some((town, _)) = city.and_then(|it| self.cities.get(it.0).ok()) {
+            return Some(Subject::City(town.0));
+        }
+        let mill = anchors.find_map(|it| self.mill_signs.get(*it).ok())?;
+        Some(Subject::Sawmill(mill.0))
     }
 
     /// The city or the sawmill that is on the ground there, or close enough to it.
-    fn nearest_to(&self, cursor: Vec2) -> Option<Subject> {
+    pub fn nearest_to(&self, cursor: Vec2) -> Option<Subject> {
         let place = meet(&self.map, self.viewpoint.sight(cursor))?;
         let easy = EASY / self.viewpoint.scale_at(place);
         let cities = self.cities.iter().map(|(town, city)| {
@@ -256,10 +292,32 @@ fn use_click(
     founding: Res<Founding>,
     mut clicks: Clicks,
     subjects: Subjects,
+    travel: Res<Travel>,
     mut selected: ResMut<Selected>,
+    mut commands: Commands,
 ) {
-    if let Some(cursor) = clicks.next(founding.step.is_none()) {
-        selected.set_if_neq(Selected(subjects.at(cursor)));
+    let Some(cursor) = clicks.next(founding.step.is_none()) else {
+        return;
+    };
+    let there = subjects.right_at(cursor);
+    let goal = there.is_none().then(|| subjects.goal_at(cursor, &travel));
+    if let Some(goal) = goal.flatten() {
+        commands.run_system_cached_with(moves::send, goal);
+        return;
+    }
+    let there = there.or_else(|| subjects.nearest_to(cursor));
+    selected.set_if_neq(Selected(there));
+}
+
+/// Finds out where a click would send whoever is selected.
+fn find_goal(pointer: Pointer, subjects: Subjects, mut travel: ResMut<Travel>) {
+    let cursor = pointer.position().filter(|_| pointer.is_on_map());
+    let cursor = cursor.filter(|_| travel.reach.is_some());
+    let cursor = cursor.filter(|it| subjects.right_at(*it).is_none());
+    let goal = cursor.and_then(|it| subjects.goal_at(it, &travel));
+    let goal = goal.map(|it| it.place);
+    if travel.goal != goal {
+        travel.goal = goal;
     }
 }
 
@@ -311,8 +369,15 @@ fn fill_layer(layer: &mut ChildSpawnerCommands, about: About) {
     spawn_label(layer, 0, BRASS, |label| {
         label.spawn((bold(about.name, 15.0, PAPER), single_line()));
     });
-    spawn_label(layer, 1, LINE, |label| {
-        if let Some((what, value)) = about.facts.first() {
+    let edge = if about.trouble.is_some() {
+        WARNING
+    } else {
+        LINE
+    };
+    spawn_label(layer, 1, edge, |label| {
+        if let Some(trouble) = about.trouble {
+            label.spawn((bold(trouble, 13.0, WARNING), single_line()));
+        } else if let Some((what, value)) = about.facts.first() {
             label.spawn((text(*what, 12.0, MUTED), single_line()));
             label.spawn((bold(value, 13.0, PAPER), single_line()));
         }
@@ -418,6 +483,7 @@ fn place_labels(
     subjects: Subjects,
     time: Res<Time<Real>>,
     window: Single<&Window, With<PrimaryWindow>>,
+    travel: Res<Travel>,
     (mut taken, mut disc): (ResMut<Taken>, ResMut<Disc>),
     mut fan: Single<&mut Fan>,
     mut labels: Query<
@@ -473,10 +539,11 @@ fn place_labels(
         places,
     } = arrange(outline, share, &sizes, free);
     taken.set_if_neq(Taken(arrange(outline, 1.0, &sizes, free).places));
-    // Up to the ring, which covers the edge.
+    // Up to the ring, which covers the edge. The ground that somebody can go to has to stay sharp.
     disc.set_if_neq(Disc {
         middle,
         radius: share * radius,
+        is_clear: travel.reach.is_some(),
     });
     if let Some(ring) = ring {
         let (mut node, mut transform, mut visibility) = ring.into_inner();
@@ -515,6 +582,23 @@ fn place_labels(
             rotation: Rot2::radians((end - start).to_angle()),
         });
         visibility.set_if_neq(Visibility::Inherited);
+    }
+}
+
+/// Hides the names on the map that would make it hard to read the labels in front of them.
+fn hide_names(
+    disc: Res<Disc>,
+    plates: Query<(&ComputedNode, &UiGlobalTransform, &ChildOf), With<Plate>>,
+    mut anchors: Query<&mut Visibility>,
+) {
+    for (node, transform, parent) in &plates {
+        let scale = node.inverse_scale_factor();
+        let place = Rect::from_center_size(scale * transform.translation, scale * node.size());
+        if disc.hides(place)
+            && let Ok(mut visibility) = anchors.get_mut(parent.parent())
+        {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
     }
 }
 
@@ -589,17 +673,14 @@ mod tests {
             tests::{app, click_at, day, press_on_map},
         },
         game::tests::founded_game,
+        people::tests::load_figures,
         sawmills::tests::mill_app,
     };
 
     fn radial_app(folder: &Folder) -> App {
         drop(founded_game(folder));
         let mut app = app(folder);
-        let figure = find::<Somebody>(&mut app);
-        // Nothing loads the file here.
-        let corners = [Vec3::new(-0.2, 0.0, -0.2), Vec3::new(0.2, 0.8, 0.2)];
-        let shape = Shape::around(&corners).unwrap();
-        app.world_mut().entity_mut(figure).insert(shape);
+        load_figures(&mut app);
         app
     }
 
@@ -711,6 +792,16 @@ mod tests {
         .unwrap();
         app.update();
         assert_eq!(shown(&mut app)[1], ["Size", "Medium"]);
+
+        // It is offline when the city isn't there anymore.
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.change(|day| {
+            day.cities.clear();
+            Ok(())
+        })
+        .unwrap();
+        app.update();
+        assert_eq!(shown(&mut app)[1], ["Offline"]);
     }
 
     #[test]
@@ -761,6 +852,38 @@ mod tests {
 
         press_on_map(&mut app, KeyCode::Escape);
         assert_eq!(taken(&app), []);
+    }
+
+    #[test]
+    fn names_behind_the_labels_are_hidden_where_the_ground_stays_sharp() {
+        let mut app = App::new();
+        app.init_resource::<Disc>().add_systems(Update, hide_names);
+        let mut spawn = |x: f32| {
+            let node = ComputedNode {
+                size: Vec2::new(80.0, 24.0),
+                inverse_scale_factor: 1.0,
+                ..default()
+            };
+            let place = UiGlobalTransform::from_xy(x, 300.0);
+            let anchor = app.world_mut().spawn(Visibility::Inherited).id();
+            app.world_mut().spawn((Plate, node, place, ChildOf(anchor)));
+            anchor
+        };
+        let [near, far] = [450.0, 600.0].map(&mut spawn);
+        for is_clear in [false, true] {
+            app.insert_resource(Disc {
+                middle: Vec2::new(400.0, 300.0),
+                radius: 90.0,
+                is_clear,
+            });
+            app.update();
+            let is_hidden = |anchor| {
+                let visibility = app.world().get::<Visibility>(anchor).unwrap();
+                *visibility == Visibility::Hidden
+            };
+            // The others are blurred.
+            assert_eq!([near, far].map(is_hidden), [is_clear, false]);
+        }
     }
 
     #[test]

@@ -30,11 +30,60 @@ pub fn check(map: &WorldMap, place: Vec2) -> Result<(), Obstacle> {
     if !map.is_land(index) || map.fresh_at(index) >= SHORE {
         return Err(Obstacle::Water);
     }
-    let kind = map.region_at(index).map(|it| it.kind());
-    if map.landform(index) == Landform::Mountains || kind == Some(RegionKind::Mountains) {
+    if is_mountain(map, index) {
         return Err(Obstacle::Mountains);
     }
     Ok(())
+}
+
+fn is_mountain(map: &WorldMap, index: usize) -> bool {
+    let kind = map.region_at(index).map(|it| it.kind());
+    map.landform(index) == Landform::Mountains || kind == Some(RegionKind::Mountains)
+}
+
+/// Whether somebody can walk over a place. This follows the shores and the feet of the mountains as
+/// they are on the map, where they are rounder than the pixels.
+pub fn is_open(map: &WorldMap, place: Vec2) -> bool {
+    let is_low = |index| map.is_land(index) && !is_mountain(map, index);
+    is_on_map(map, place)
+        && mixed(map, place, |index| share(is_low(index))) >= 0.5
+        && !is_wet(map, place)
+}
+
+/// Whether there is water at a place, in the same way.
+pub fn is_wet(map: &WorldMap, place: Vec2) -> bool {
+    mixed(map, place, |index| share(map.is_land(index))) < 0.5
+        || mixed(map, place, |index| f32::from(map.fresh_at(index))) >= f32::from(SHORE)
+}
+
+/// How hard it is to walk at a place, from 0 on open land to 1 in hills or in woods, and to 2 where
+/// there are both.
+pub fn roughness(map: &WorldMap, place: Vec2) -> f32 {
+    mixed(map, place, |index| {
+        let is_hilly = map.landform(index) == Landform::Hills;
+        share(is_hilly) + share(map.cover_at(index).is_wooded)
+    })
+}
+
+/// 1 for what is true, and 0 for what isn't.
+fn share(is_true: bool) -> f32 {
+    f32::from(u8::from(is_true))
+}
+
+/// Mixes the numbers of the four pixels around a place.
+fn mixed(map: &WorldMap, place: Vec2, number: impl Fn(usize) -> f32) -> f32 {
+    let place = place - 0.5;
+    let first = place.floor();
+    let share = place - first;
+    let last = map.area().max.as_ivec2() - 1;
+    let at = |x: i32, y: i32| {
+        let pixel = first.as_ivec2() + IVec2::new(x, y);
+        let pixel = pixel.clamp(IVec2::ZERO, last).as_uvec2();
+        number(map.index(pixel.x, pixel.y))
+    };
+    let north = at(0, 0).lerp(at(1, 0), share.x);
+    let south = at(0, 1).lerp(at(1, 1), share.x);
+    north.lerp(south, share.y)
 }
 
 /// The region there. Only land counts, because nothing else can belong to a country.
@@ -110,6 +159,23 @@ mod tests {
         assert_eq!(at(200.0), (Err(Obstacle::Water), false));
         assert_eq!(at(201.0), (Err(Obstacle::Edge), false));
         assert_eq!(rounded(Vec2::new(1.23456, 70.0)), Vec2::new(1.23, 70.0));
+    }
+
+    #[test]
+    fn people_can_walk_on_low_land() {
+        let map = map();
+        let at = |x: f32| {
+            let place = Vec2::new(x, 70.0);
+            (is_open(&map, place), is_wet(&map, place))
+        };
+        assert_eq!(at(50.0), (true, false));
+        // The mountains begin at 100, and the sea at 150.
+        assert_eq!(at(99.8), (true, false));
+        assert_eq!(at(100.2), (false, false));
+        assert_eq!(at(149.8), (false, false));
+        assert_eq!(at(150.2), (false, true));
+        assert!(!at(-0.5).0);
+        assert_eq!(roughness(&map, Vec2::new(50.0, 70.0)), 0.0);
     }
 
     #[test]

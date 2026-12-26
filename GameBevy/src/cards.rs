@@ -48,7 +48,7 @@ pub struct Notice;
 
 /// A card that isn't in its place yet. This goes from 0 to 1.
 #[derive(Component, Default)]
-struct Arriving(f32);
+pub struct Arriving(f32);
 
 /// What is around a card in the middle, with how far it is on the way to being dark.
 #[derive(Component, Default)]

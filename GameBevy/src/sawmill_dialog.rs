@@ -7,7 +7,9 @@ use bevy::{
     ui::InteractionDisabled,
     ui_widgets::Activate,
 };
-use world_view_bevy::widgets::{BRASS, INK, LINE, Look, MUTED, PAPER, bold, button, text};
+use world_view_bevy::widgets::{
+    BRASS, GREEN, INK, LINE, Look, MUTED, PAPER, WARNING, bold, button, text,
+};
 
 use crate::{
     cards::{Notice, column, spawn_end},
@@ -15,7 +17,7 @@ use crate::{
     dialogs::{Close, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
     game::Game,
     ids::SawmillId,
-    tiles,
+    supply, tiles,
 };
 
 /// How wide the dialog is, how wide a tile in it at least, and what is between them, in window
@@ -112,7 +114,12 @@ pub fn open(
     };
     spawn_dialog(&mut commands, SawmillDialog(id), size, |card| {
         spawn_heading(card, owner.map(|it| it.color), "Sawmill");
-        card.spawn((text(whose(owner), 13.0, MUTED), below));
+        card.spawn((text(whose(owner), 13.0, MUTED), below.clone()));
+        let (state, color) = match supply::check(day, mill.region) {
+            Ok(()) => ("Online".into(), GREEN),
+            Err(why) => (format!("Offline. {why}"), WARNING),
+        };
+        card.spawn((text(state, 13.0, color), below));
         card.spawn(scrolling(0.0))
             .insert(list)
             .with_children(|list| {
@@ -276,6 +283,7 @@ mod tests {
             let now = words.iter().position(|it| it == "What it is now").unwrap();
             assert_eq!(words[now - 1], size);
             assert!(words[1].contains("Aldoria"));
+            assert_eq!(words[2], "Online");
             let node = app.world().get::<Node>(button).unwrap();
             assert_eq!(node.display != Display::None, caption.is_some());
             if let Some(caption) = caption {
@@ -305,7 +313,9 @@ mod tests {
     fn everybody_can_upgrade_one_without_an_owner() {
         let folder = Folder::new("mill-of-nobody");
         let mut app = dialog_app(&folder, |day| day.cities.clear());
-        assert!(words(&mut app)[1].contains("nobody"));
+        let words = words(&mut app);
+        assert!(words[1].contains("nobody"));
+        assert_eq!(words[2], "Offline. Nobody owns this region.");
         let button = find::<UpgradeButton>(&mut app);
         click(&mut app, button);
         assert_eq!(day(&app).sawmills[0].size, MillSize::Medium);

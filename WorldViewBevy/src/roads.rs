@@ -333,11 +333,25 @@ impl RoadPlans {
         known.or_insert_with(find).clone()
     }
 
-    /// How far a road is from a map position. Only those that have been found before count.
-    pub fn distance(&self, segment: Segment, place: Vec2) -> Option<f32> {
+    /// The way that a road takes, if somebody has asked for it before.
+    fn known_course(&self, segment: Segment) -> Option<&Course> {
         let town = self.towns.get(&segment.region);
         let layout = town.map_or(0, |town| town.plan.layout);
-        let course = self.courses.get(&(segment, layout))?.as_ref()?;
+        self.courses.get(&(segment, layout))?.as_deref()
+    }
+
+    /// The places that a road goes through, from one end to the other. In a city, it begins at a
+    /// street. Only roads that have been found before count.
+    pub fn line(&self, segment: Segment) -> Option<Vec<Vec2>> {
+        let course = self.known_course(segment)?;
+        let mut line = self.way_in(segment, course);
+        line.extend(course.places.iter().map(|it| it.place));
+        Some(line)
+    }
+
+    /// How far a road is from a map position. Only those that have been found before count.
+    pub fn distance(&self, segment: Segment, place: Vec2) -> Option<f32> {
+        let course = self.known_course(segment)?;
         let parts = course.places.windows(2).map(|ends| {
             let [from, to] = [ends[0].place, ends[1].place];
             let way = to - from;
@@ -1016,6 +1030,10 @@ mod tests {
         let length = stage.plans().measure(segment).unwrap();
         assert!((15.0..30.0).contains(&length), "{length}");
         assert!(stage.plans().distance(segment, place).unwrap() < 8.0);
+        let line = stage.plans().line(segment).unwrap();
+        for place in line {
+            assert!(stage.plans().distance(segment, place).unwrap() < 1e-3);
+        }
 
         stage.plans().forget();
         assert!(stage.plans().is_needed && !stage.plans().are_ready());

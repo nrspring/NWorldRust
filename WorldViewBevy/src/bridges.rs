@@ -38,6 +38,9 @@ const OVER_WATER: f32 = 0.4;
 const OVER_GROUND: f32 = 0.06;
 const STEP: f32 = 0.02;
 
+/// How far from the middle of the road somebody can be and still stand on it, in map pixels.
+const HALF_WIDTH: f32 = 0.45;
+
 /// How much higher the middle of a bridge is, as a share of how long the arches are, and the most
 /// that it can be. In map pixels.
 const HUMP: f32 = 0.06;
@@ -245,6 +248,18 @@ pub fn build_bridges(
     }
 }
 
+impl Crossing {
+    /// How high somebody stands on this bridge at a map position, if they are on it. Like all
+    /// heights, that is in map pixels above the sea.
+    pub fn height_at(&self, map: &WorldMap, place: Vec2) -> Option<f32> {
+        let offset = place - self.middle;
+        let way = offset.dot(self.ahead);
+        let is_on_it =
+            way.abs() <= self.reach + END && offset.dot(self.ahead.perp()).abs() <= HALF_WIDTH;
+        is_on_it.then(|| Deck::new(self, map).at(way).0)
+    }
+}
+
 /// How high the road on a bridge is from one end to the other.
 struct Deck {
     /// Half of how long the arches are together.
@@ -435,6 +450,22 @@ mod tests {
             }
             assert!(deck.at(0.0).0 > deck.at(-crossing.reach).0.min(deck.at(crossing.reach).0));
         }
+    }
+
+    #[test]
+    fn people_on_it_are_above_the_water() {
+        let map = valley(4.0, [0.0, 0.0]);
+        let crossing = crossing(&map);
+        let at = |way: f32, aside: f32| {
+            let offset = way * crossing.ahead + aside * crossing.ahead.perp();
+            let place = crossing.middle + offset;
+            Some(crossing.height_at(&map, place)? - height_at(&map, place))
+        };
+        assert!(at(0.0, 0.0).unwrap() > OVER_WATER);
+        assert_eq!(at(0.0, 0.3), at(0.0, 0.0));
+        let end = crossing.reach + END;
+        assert!(at(0.999 * end, 0.0).unwrap() < 0.05);
+        assert_eq!((at(1.01 * end, 0.0), at(0.0, 0.6)), (None, None));
     }
 
     /// Models that are nothing but a flat road.

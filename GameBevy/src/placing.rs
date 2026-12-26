@@ -8,6 +8,7 @@ use world_view_bevy::{controls::Clicks, figures::Figure, map::WorldMap, models::
 use crate::{
     aim::{Aim, Aiming, Ring, spawn_hint},
     cards::{spawn_low_card, spawn_low_title},
+    claims::Visited,
     day::Day,
     founding::{ForStep, Founding, Step},
     game::Game,
@@ -105,7 +106,7 @@ fn use_click(
         commands
             .entity(preview)
             .remove::<(ForStep, Preview)>()
-            .insert((Somebody(id), Visibility::Inherited));
+            .insert((Somebody(id), Visited::default(), Visibility::Inherited));
     }
     founding.step = Step::after(game.day());
     *aim = Aim::default();

@@ -58,6 +58,8 @@ pub struct RegionView {
     pub owners: Vec<Owner>,
     /// Whether their regions are in their colors, with a line around them.
     pub shows_owners: bool,
+    /// One that somebody could get now, with their color. It stands out whatever else is shown.
+    pub offered: Option<(RegionId, Color)>,
     /// Whether the B key turns the lines on and off. A program can have another use for it.
     pub has_key: bool,
 }
@@ -70,6 +72,7 @@ impl Default for RegionView {
             marked: None,
             owners: Vec::new(),
             shows_owners: true,
+            offered: None,
             has_key: true,
         }
     }

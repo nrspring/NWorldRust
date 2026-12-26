@@ -7,6 +7,7 @@ import package::air::through_air;
 import package::drape::{drawn_height, toward};
 import package::land::{look, slope_at, cover_near, weather_in, light_on};
 import package::noise::{noise, detail, visible};
+import package::range::{reached_at, with_range};
 import package::sunlight::sunlight_at;
 
 /// How far everything reaches beyond its edges, and how far the ground around yards does.
@@ -93,6 +94,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let position = in.world.xz + look.size / 2.0;
     let footprint = max(length(dpdx(position)), length(dpdy(position)));
     let pixel = sqrt(dpdx(in.offset) * dpdx(in.offset) + dpdy(in.offset) * dpdy(in.offset));
+    let there = reached_at(position);
     if in.is_roof > 0.5 {
         return roof(in, pixel);
     }
@@ -130,7 +132,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let slope = slope_at(position);
     let up = normalize(vec3(-slope.x, 1.0, -slope.y) - 0.02 * vec3(fine.y, 0.0, fine.z));
     color *= light_on(up, sunlight_at(in.world, vec3(0.0, 1.0, 0.0), in.position.xy));
-    color = through_air(color, way, look.sun, look.air);
+    color = through_air(with_range(color, there), way, look.sun, look.air);
 
     let beyond = abs(in.offset) - in.half;
     let outside = length(max(beyond, vec2(0.0))) + min(max(beyond.x, beyond.y), 0.0);
