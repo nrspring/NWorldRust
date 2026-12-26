@@ -23,16 +23,23 @@ impl Plugin for OverlaysPlugin {
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum Overlay {
     RegionBoundaries,
+    /// Regions are in the colors of the countries that they belong to.
+    CountryAreas,
     TopographicMap,
 }
 
 impl Overlay {
     /// In the order in which they are in the menu.
-    const ALL: [Self; 2] = [Self::RegionBoundaries, Self::TopographicMap];
+    const ALL: [Self; 3] = [
+        Self::RegionBoundaries,
+        Self::CountryAreas,
+        Self::TopographicMap,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::RegionBoundaries => "Region boundaries",
+            Self::CountryAreas => "Country areas",
             Self::TopographicMap => "Topographic map",
         }
     }
@@ -41,6 +48,7 @@ impl Overlay {
     fn key(self) -> &'static str {
         match self {
             Self::RegionBoundaries => "B",
+            Self::CountryAreas => "O",
             Self::TopographicMap => "C",
         }
     }
@@ -57,6 +65,7 @@ impl Overlays<'_> {
     fn has(&self, overlay: Overlay) -> bool {
         match overlay {
             Overlay::RegionBoundaries => self.regions.has_borders,
+            Overlay::CountryAreas => self.regions.shows_owners,
             Overlay::TopographicMap => self.topography.is_shown,
         }
     }
@@ -64,6 +73,7 @@ impl Overlays<'_> {
     fn set(&mut self, overlay: Overlay, is_shown: bool) {
         match overlay {
             Overlay::RegionBoundaries => self.regions.has_borders = is_shown,
+            Overlay::CountryAreas => self.regions.shows_owners = is_shown,
             Overlay::TopographicMap => self.topography.is_shown = is_shown,
         }
     }
@@ -102,9 +112,14 @@ pub fn spawn_overlay_menu(footer: &mut ChildSpawnerCommands) {
 
 /// The key for region boundaries works in every program, so `world_view_bevy` takes care of it.
 fn use_key(keys: Keys, mut overlays: Overlays) {
-    if keys.just_pressed(KeyCode::KeyC) {
-        let is_shown = overlays.has(Overlay::TopographicMap);
-        overlays.set(Overlay::TopographicMap, !is_shown);
+    for (key, overlay) in [
+        (KeyCode::KeyO, Overlay::CountryAreas),
+        (KeyCode::KeyC, Overlay::TopographicMap),
+    ] {
+        if keys.just_pressed(key) {
+            let is_shown = overlays.has(overlay);
+            overlays.set(overlay, !is_shown);
+        }
     }
 }
 
@@ -159,17 +174,22 @@ mod tests {
         found.unwrap().1
     }
 
-    fn shown(app: &mut App) -> [bool; 2] {
+    fn shown(app: &mut App) -> [bool; 3] {
         app.update();
         let shown = Overlay::ALL.map(|overlay| is_on(app, overlay));
         let light = find::<Light>(app);
         let world = app.world();
         let color = world.get::<BackgroundColor>(light).unwrap().0;
         assert_eq!(color, if shown.contains(&true) { GREEN } else { MUTED });
-        let has_borders = world.resource::<RegionView>().has_borders;
+        let regions = world.resource::<RegionView>();
+        let topography = world.resource::<Topography>();
         assert_eq!(
             shown,
-            [has_borders, world.resource::<Topography>().is_shown]
+            [
+                regions.has_borders,
+                regions.shows_owners,
+                topography.is_shown
+            ]
         );
         shown
     }
@@ -189,20 +209,28 @@ mod tests {
     #[test]
     fn switches_turn_overlays_on_and_off() {
         let mut app = app();
-        assert_eq!(shown(&mut app), [true, false]);
+        assert_eq!(shown(&mut app), [true, true, false]);
         switch_to(&mut app, Overlay::TopographicMap, true);
-        assert_eq!(shown(&mut app), [true, true]);
+        assert_eq!(shown(&mut app), [true, true, true]);
         switch_to(&mut app, Overlay::RegionBoundaries, false);
-        assert_eq!(shown(&mut app), [false, true]);
+        assert_eq!(shown(&mut app), [false, true, true]);
+        switch_to(&mut app, Overlay::CountryAreas, false);
+        assert_eq!(shown(&mut app), [false, false, true]);
         switch_to(&mut app, Overlay::TopographicMap, false);
-        assert_eq!(shown(&mut app), [false, false]);
+        assert_eq!(shown(&mut app), [false; 3]);
 
         // Keys do the same. The one for region boundaries isn't part of this.
         app.world_mut().resource_mut::<RegionView>().has_borders = true;
-        assert_eq!(shown(&mut app), [true, false]);
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyC);
-        assert_eq!(shown(&mut app), [true, true]);
+        assert_eq!(shown(&mut app), [true, false, false]);
+        for (key, expected) in [
+            (KeyCode::KeyC, [true, false, true]),
+            (KeyCode::KeyO, [true, true, true]),
+        ] {
+            let world = app.world_mut();
+            let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(key);
+            assert_eq!(shown(&mut app), expected);
+        }
     }
 }

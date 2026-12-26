@@ -1,6 +1,7 @@
-//! Shows the regions that the map is divided into, with lines between them and with colors.
+//! Shows the regions that the map is divided into, with lines between them and with colors, and who
+//! they belong to.
 
-import package::land::{look, regions};
+import package::land::{look, regions, owners};
 
 /// How many bits of the number of a region aren't for its kind, as in `region.rs`.
 const NUMBER_BITS: u32 = 14u;
@@ -24,6 +25,22 @@ const BETWEEN_KINDS: f32 = 0.4;
 const HIDDEN: f32 = 1.5;
 const CLEAR: f32 = 6.0;
 
+/// How many pixels there are along each side of the picture of the owners, as in
+/// `region_view.rs`.
+const OWNERS_SIDE: u32 = 128u;
+
+/// How much of the land the color of its owner hides, and how much more that is where their land
+/// ends. Both are for places that are close up, and for those far away.
+const OWNED: vec2<f32> = vec2(0.07, 0.24);
+const AT_EDGE: vec2<f32> = vec2(0.2, 0.34);
+
+/// It gets more over about this many map pixels.
+const TOWARD_EDGE: i32 = 4;
+
+/// The line around somebody's land: how much wider it is than others, and how much it hides.
+const WIDER: f32 = 2.2;
+const EDGE_LINE: f32 = 0.9;
+
 /// A place on the map, and the nearest border between two regions.
 struct Place {
     region: u32,
@@ -40,12 +57,15 @@ fn region_at(position: vec2<f32>) -> u32 {
     return textureLoad(regions, vec2<i32>(position), 0).r;
 }
 
-/// `footprint` is how many map pixels there are in a pixel of the window.
+/// From afar, only every second pixel counts, or every fourth, and so on. All of them would
+/// flicker. `footprint` is how many map pixels there are in a pixel of the window.
+fn cell_for(footprint: f32) -> i32 {
+    return 1 << u32(clamp(round(log2(max(footprint, 1.0))), 0.0, 6.0));
+}
+
+/// The region at a map position, and the border next to it.
 fn place_at(position: vec2<f32>, footprint: f32) -> Place {
-    // From afar, only every second pixel counts, or every fourth, and so on. All of them would
-    // flicker.
-    let level = u32(clamp(round(log2(max(footprint, 1.0))), 0.0, 6.0));
-    let cell = f32(1u << level);
+    let cell = f32(cell_for(footprint));
     let place = position / cell;
     let share = fract(place) - 0.5;
     let first = (vec2<i32>(floor(place)) - 1) * i32(cell) + i32(cell) / 2;
@@ -119,16 +139,81 @@ fn with_region_color(color: vec3<f32>, region: u32) -> vec3<f32> {
     return mix(tinted, LINE_COLOR, select(0.0, 0.35, is_marked(region)));
 }
 
+/// The color of the owner of a region, and their number as a share of 255. That is 0 if there is
+/// none, or if owners don't show.
+fn owner_of(region: u32) -> vec4<f32> {
+    if look.region_owners <= 0.0 {
+        return vec4(0.0);
+    }
+    let number = region & ((1u << NUMBER_BITS) - 1u);
+    return textureLoad(owners, vec2(number % OWNERS_SIDE, number / OWNERS_SIDE), 0);
+}
+
+/// How close a place in somebody's land is to where that ends, from 0 to 1.
+fn closeness_to_edge(position: vec2<f32>, owner: vec4<f32>, footprint: f32) -> f32 {
+    let cell = TOWARD_EDGE * cell_for(footprint);
+    let place = position / f32(cell);
+    let share = fract(place) - 0.5;
+    let first = (vec2<i32>(floor(place)) - 1) * cell + cell / 2;
+    let weights = array<vec2<f32>, 3>(
+        0.5 * (0.5 - share) * (0.5 - share),
+        0.75 - share * share,
+        0.5 * (0.5 + share) * (0.5 + share),
+    );
+    // How much of what is around it belongs to others.
+    var others = 0.0;
+    for (var index = 0; index < 9; index++) {
+        let near = vec2(index % 3, index / 3);
+        let pixel = clamp(first + near * cell, vec2(0), vec2<i32>(look.size) - 1);
+        let is_other = owner_of(textureLoad(regions, pixel, 0).r).a != owner.a;
+        others += select(0.0, weights[near.x].x * weights[near.y].y, is_other);
+    }
+    return smoothstep(0.0, 0.5, others);
+}
+
+/// Something in somebody's land has a bit of their color, and more of it where that ends. From
+/// close up, it is easier to see what it looks like otherwise.
+fn with_owner(
+    color: vec3<f32>,
+    position: vec2<f32>,
+    owner: vec4<f32>,
+    footprint: f32,
+) -> vec3<f32> {
+    if owner.a <= 0.0 {
+        return color;
+    }
+    let shares = mix(
+        vec2(OWNED.x, AT_EDGE.x),
+        vec2(OWNED.y, AT_EDGE.y),
+        smoothstep(0.03, 0.35, footprint),
+    );
+    let share = shares.x + shares.y * closeness_to_edge(position, owner, footprint);
+    // What is dark, such as a forest, stays that way.
+    let brightness = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    return mix(color, owner.rgb * min(0.25 + 3.5 * brightness, 1.0), share);
+}
+
+/// The color of the line between two regions of which only one belongs to an owner, or both to
+/// different ones. Each has half of it then.
+fn edge_color(owner: vec4<f32>, neighbor: vec4<f32>) -> vec3<f32> {
+    return select(neighbor.rgb, owner.rgb, owner.a > 0.0);
+}
+
 /// Makes something lighter that stands on a border, because it hides the line.
 fn with_glow(color: vec3<f32>, position: vec2<f32>) -> vec3<f32> {
-    if look.region_borders <= 0.0 {
+    if look.region_borders <= 0.0 && look.region_owners <= 0.0 {
         return color;
     }
     let region = region_at(position);
+    let owner = owner_of(region);
     var glow = 0.0;
     for (var index = 0; index < 4; index++) {
         let way = vec2(f32(index % 2), f32(index / 2)) - 0.5;
         let other = region_at(clamp(position + 1.3 * way, vec2(0.0), look.size - 1.0));
+        let neighbor = owner_of(other);
+        if neighbor.a != owner.a {
+            return mix(color, edge_color(owner, neighbor), 0.35);
+        }
         let is_border = other != region && other >> NUMBER_BITS == region >> NUMBER_BITS;
         glow = max(glow, select(0.0, 0.35, is_border));
     }
@@ -142,12 +227,15 @@ fn with_regions(
     footprint: f32,
     steps: mat2x2<f32>,
 ) -> vec3<f32> {
-    if look.region_borders <= 0.0 {
+    if look.region_borders <= 0.0 && look.region_owners <= 0.0 {
         return color;
     }
     let place = place_at(position, footprint);
+    let owner = owner_of(place.region);
+    let neighbor = owner_of(place.other);
+    let is_edge = owner.a != neighbor.a;
     let pixel = length(place.way * steps);
-    let width = max(LINE, LINE_IN_WINDOW * pixel);
+    let width = max(LINE, LINE_IN_WINDOW * pixel) * select(1.0, WIDER, is_edge);
     let sharp = 1.0 - smoothstep(width - 0.5 * pixel, width + 0.5 * pixel, place.inside);
     let glow = 0.5 * pow(1.0 - smoothstep(0.0, GLOW, place.inside), 1.5);
     // On a topographic map, nobody would take it for a road.
@@ -159,10 +247,12 @@ fn with_regions(
     // Seen from the side, they measure less from front to back.
     let longest = max(length(steps[0]), length(steps[1]));
     let size = look.region_widths[place.region >> NUMBER_BITS] / max(longest, 1e-6);
-    let strength = look.region_borders
+    let usual_strength = look.region_borders
         * smoothstep(HIDDEN, CLEAR, size)
         * select(BETWEEN_KINDS, 1.0, is_same_kind || is_next_to_marked);
-    let tinted = with_region_color(color, place.region);
+    let strength = select(usual_strength, EDGE_LINE, is_edge);
+    var tinted = with_region_color(color, place.region);
+    tinted = with_owner(tinted, position, owner, footprint);
     let dark = mix(tinted, vec3(0.0), 0.35 * shade * strength);
-    return mix(dark, LINE_COLOR, line * strength);
+    return mix(dark, select(LINE_COLOR, edge_color(owner, neighbor), is_edge), line * strength);
 }

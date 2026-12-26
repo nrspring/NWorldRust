@@ -34,7 +34,7 @@ use crate::{
         color_of_mineral, color_of_region, snow_line, step_height,
     },
     region::{RegionKind, RegionMap},
-    region_view::RegionView,
+    region_view::{OwnerPicture, RegionView},
     sky::{Air, linear, linear_color, shader_path},
     topography::Topography,
 };
@@ -119,6 +119,7 @@ struct Look {
     marked_region: u32,
     region_colors: [Vec4; RegionKind::ALL.len()],
     region_widths: Vec4,
+    region_owners: f32,
     contours: f32,
 }
 
@@ -132,6 +133,7 @@ impl Look {
     ) -> Self {
         let has_colors = view.has_colors && !regions.is_empty();
         let has_borders = has_colors || view.has_borders && !regions.is_empty();
+        let has_owners = view.shows_owners && !view.owners.is_empty() && !regions.is_empty();
         let map = viewpoint.map();
         let from_picture = |color: Vec3| {
             let [red, green, blue] = color.to_array().map(|part| part / 255.0);
@@ -188,6 +190,7 @@ impl Look {
                 linear(Color::srgb_u8(red, green, blue)).extend(share)
             }),
             region_widths: RegionKind::ALL.map(|kind| regions.width(kind)).into(),
+            region_owners: if has_owners { 1.0 } else { 0.0 },
             contours: topography.contours(map),
         }
     }
@@ -226,6 +229,8 @@ pub struct LandMaterial<T: OnMap> {
     cover: Handle<Image>,
     #[texture(6, sample_type = "u_int")]
     regions: Handle<Image>,
+    #[texture(7)]
+    owners: Handle<Image>,
     drawn: PhantomData<T>,
 }
 
@@ -320,7 +325,7 @@ pub fn show_look<T: OnMap>(
     viewpoint: Res<Viewpoint>,
     window: Single<&Window, With<PrimaryWindow>>,
     mark: Res<Mark>,
-    region_view: Res<RegionView>,
+    (region_view, owners): (Res<RegionView>, Res<OwnerPicture>),
     topography: Res<Topography>,
     mut current: ResMut<MaterialFor<T>>,
     mut materials: ResMut<Assets<LandMaterial<T>>>,
@@ -340,6 +345,7 @@ pub fn show_look<T: OnMap>(
             && material.fresh == pictures.fresh
             && material.cover == pictures.cover
             && material.regions == pictures.regions
+            && material.owners == owners.image
     });
     if is_up_to_date {
         return;
@@ -351,6 +357,7 @@ pub fn show_look<T: OnMap>(
         fresh: pictures.fresh.clone(),
         cover: pictures.cover.clone(),
         regions: pictures.regions.clone(),
+        owners: owners.image.clone(),
         drawn: PhantomData,
     };
     if let Some(mut outdated) = materials.get_mut(&current.0) {

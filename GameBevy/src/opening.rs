@@ -93,7 +93,11 @@ enum Work {
 fn read(folder: &Path) -> Result<(WorldMap, Game), String> {
     let map = saved_map::read(&data_folder::map(folder))
         .map_err(|why| format!("Couldn't open the map. {why}"))?;
-    let game = Game::open(folder).map_err(|why| format!("Couldn't open the saved game. {why}"))?;
+    let game = Game::open(folder).and_then(|mut game| {
+        game.survey(&map)?;
+        Ok(game)
+    });
+    let game = game.map_err(|why| format!("Couldn't open the saved game. {why}"))?;
     Ok((map, game))
 }
 

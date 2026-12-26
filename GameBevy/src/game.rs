@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
+use world_view_bevy::{map::WorldMap, region::RegionKind};
 
 use crate::{
     calendar::Date,
@@ -123,6 +124,25 @@ impl Game {
         Ok(result)
     }
 
+    /// Finds out which regions the cities are in on this map. Somebody may have replaced it since
+    /// the last time, and regions have other numbers on every map.
+    pub fn survey(&mut self, map: &WorldMap) -> Result<(), String> {
+        let place_cities = |day: &mut Day| {
+            for city in &mut day.cities {
+                city.region = region_at(map, city.place());
+            }
+        };
+        let mut day = self.day.clone();
+        place_cities(&mut day);
+        if day == self.day {
+            return Ok(());
+        }
+        self.change(|day| {
+            place_cities(day);
+            Ok(())
+        })
+    }
+
     /// Goes on to the next day. The file of this one stays as it is from now on.
     pub fn end_day(&mut self) -> Result<(), String> {
         let next = self.day.next();
@@ -134,6 +154,16 @@ impl Game {
         self.day = next;
         Ok(())
     }
+}
+
+/// The region that a city at some place is in. Only land counts, because that is where cities are.
+pub fn region_at(map: &WorldMap, place: Vec2) -> Option<u16> {
+    if !Rect::from_corners(Vec2::ZERO, map.size()).contains(place) {
+        return None;
+    }
+    let pixel = place.as_uvec2().min(map.area().max - 1);
+    let region = map.region_at(map.index(pixel.x, pixel.y))?;
+    (region.kind() == RegionKind::Land).then_some(region.raw())
 }
 
 fn day_file(folder: &Path, date: Date) -> PathBuf {
@@ -159,7 +189,7 @@ pub mod tests {
     use std::fs;
 
     use super::*;
-    use crate::{data_folder::tests::Folder, day::tests::founded};
+    use crate::{data_folder::tests::Folder, day::tests::founded, founding::tests::map};
 
     /// A game that is saved in a folder, with everything that the player has to begin with.
     pub fn founded_game(folder: &Folder) -> Game {
@@ -220,6 +250,34 @@ pub mod tests {
         assert!(result.unwrap_err().contains("couldn't be saved"));
         assert!(game.end_day().is_err());
         assert_eq!(game.day, before);
+    }
+
+    #[test]
+    fn cities_are_in_the_regions_of_the_map() {
+        let folder = Folder::new("survey");
+        let mut game = founded_game(&folder);
+        let file = file_of(&folder, Date::FIRST);
+        let place = |game: &mut Game, x: f32| {
+            game.change(|day| {
+                day.cities[0].x = x;
+                Ok(())
+            })
+            .unwrap();
+            game.survey(&map()).unwrap();
+            assert_eq!(json::read(&file), Ok(Some(game.day.clone())));
+            game.day.cities[0].region
+        };
+        let land = map().region_at(0).unwrap();
+        assert_eq!(land.kind(), RegionKind::Land);
+        assert_eq!(place(&mut game, 12.34), Some(land.raw()));
+        // Where there is sea now, or nothing at all, it can't have any.
+        assert_eq!(place(&mut game, 180.0), None);
+        assert_eq!(place(&mut game, 1000.0), None);
+
+        // It doesn't write anything if nothing is different.
+        fs::remove_file(&file).unwrap();
+        game.survey(&map()).unwrap();
+        assert!(!file.exists());
     }
 
     #[test]

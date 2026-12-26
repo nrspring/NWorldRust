@@ -51,6 +51,8 @@ struct Look {
     region_colors: array<vec4<f32>, 4>,
     /// How wide the regions of each kind are on average, in map pixels.
     region_widths: vec4<f32>,
+    /// 1 if regions have the colors of their owners, and otherwise 0.
+    region_owners: f32,
     /// How far apart the lines on a topographic map are in height, or 0 for the usual look.
     contours: f32,
 }
@@ -62,6 +64,7 @@ struct Look {
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var shores: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var covers: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var regions: texture_2d<u32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var owners: texture_2d<f32>;
 
 /// How many bits of a ground code are for the height. `picture.rs` has the same number.
 const HEIGHT_BITS: u32 = 14u;

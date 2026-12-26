@@ -9,7 +9,7 @@ import package::land::{
     light_on,
 };
 import package::noise::{random, noise};
-import package::regions::{region_at, with_region_color, with_glow};
+import package::regions::{region_at, owner_of, with_region_color, with_owner, with_glow};
 import package::sunlight::sunlight_at;
 import package::topography::is_topographic;
 
@@ -133,7 +133,13 @@ fn vertex(
     color *= mix(0.5, 1.12, profile.x);
     let snow = weather.snow * mix(0.1, 0.85, smoothstep(0.15, 0.9, profile.x)) * (0.7 + 0.5 * chances.z);
     color = mix(color, look.snow, min(snow, 0.9));
-    color = with_region_color(select(color, TRUNK, ring < 2), region_at(spot));
+    let region = region_at(spot);
+    color = with_region_color(select(color, TRUNK, ring < 2), region);
+    // From afar, they get as much of the color of their owner as the ground. From close up it is
+    // less, so that they stay green.
+    let footprint = 2.0 * distance / (view.clip_from_view[1][1] * view.viewport.w);
+    let owned = with_owner(color, spot, owner_of(region), footprint);
+    color = mix(color, owned, mix(0.4, 1.0, smoothstep(THINNING, FADE_FROM, distance)));
     out.color = with_glow(color, spot);
     return out;
 }

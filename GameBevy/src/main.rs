@@ -8,6 +8,7 @@
 mod calendar;
 mod cards;
 mod colors;
+mod country_areas;
 mod data_folder;
 mod day;
 mod day_menu;
@@ -27,6 +28,7 @@ mod site;
 mod towns;
 
 use bevy::prelude::*;
+use country_areas::CountryAreasPlugin;
 use flag::FlagPlugin;
 use footer::FooterPlugin;
 use founding::FoundingPlugin;
@@ -52,7 +54,7 @@ fn main() {
         .add_plugins((
             WorldViewPlugin,
             (MenusPlugin, HeaderPlugin, FooterPlugin),
-            (FlagPlugin, TownsPlugin, FoundingPlugin),
+            (FlagPlugin, TownsPlugin, CountryAreasPlugin, FoundingPlugin),
             OpeningPlugin {
                 settings: settings::file(),
             },

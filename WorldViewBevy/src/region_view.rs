@@ -1,6 +1,10 @@
 //! Decides how the regions show on the map. `regions.wesl` draws them.
 
-use bevy::prelude::*;
+use bevy::{
+    asset::RenderAssetUsages,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
 
 use crate::{
     Step,
@@ -10,18 +14,34 @@ use crate::{
     region::RegionId,
 };
 
+/// How many pixels the picture of the owners has along each side. There is one for each number that
+/// a region can have. `regions.wesl` has the same number.
+const SIDE: usize = 128;
+
 pub struct RegionViewPlugin;
 
 impl Plugin for RegionViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RegionView>().add_systems(
-            Update,
-            (use_key, mark_region)
-                .after(Step::Navigate)
-                .before(Step::Show)
-                .run_if(resource_exists::<WorldMap>),
-        );
+        app.init_resource::<RegionView>()
+            .init_resource::<OwnerPicture>()
+            .add_systems(
+                Update,
+                (
+                    (use_key, mark_region)
+                        .after(Step::Navigate)
+                        .before(Step::Show),
+                    draw_owners.in_set(Step::Draw),
+                )
+                    .run_if(resource_exists::<WorldMap>),
+            );
     }
+}
+
+/// Somebody who regions belong to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Owner {
+    pub color: Color,
+    pub regions: Vec<RegionId>,
 }
 
 /// How the user wants to see regions.
@@ -34,6 +54,10 @@ pub struct RegionView {
     pub has_colors: bool,
     /// The one under the cursor, which stands out as long as there are colors.
     pub marked: Option<RegionId>,
+    /// Those who have regions. No region has more than one owner.
+    pub owners: Vec<Owner>,
+    /// Whether their regions are in their colors, with a line around them.
+    pub shows_owners: bool,
 }
 
 impl Default for RegionView {
@@ -42,6 +66,8 @@ impl Default for RegionView {
             has_borders: true,
             has_colors: false,
             marked: None,
+            owners: Vec::new(),
+            shows_owners: true,
         }
     }
 }
@@ -67,5 +93,87 @@ fn mark_region(
     });
     if view.marked != marked {
         view.marked = marked;
+    }
+}
+
+/// Says who owns which region, for the graphics card.
+#[derive(Resource)]
+pub struct OwnerPicture {
+    pub image: Handle<Image>,
+    /// The owners that are on it.
+    drawn: Vec<Owner>,
+}
+
+impl FromWorld for OwnerPicture {
+    fn from_world(world: &mut World) -> Self {
+        // In tests, there may be no images.
+        let images = world.get_resource_mut::<Assets<Image>>();
+        Self {
+            image: images.map_or_else(Handle::default, |mut it| it.add(picture_of(&[]))),
+            drawn: Vec::new(),
+        }
+    }
+}
+
+fn draw_owners(
+    view: Res<RegionView>,
+    mut picture: ResMut<OwnerPicture>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    if picture.drawn != view.owners {
+        *picture = OwnerPicture {
+            image: images.add(picture_of(&view.owners)),
+            drawn: view.owners.clone(),
+        };
+    }
+}
+
+/// Every region has the pixel with its number, in the color of its owner. Instead of how much
+/// shines through, there is the number of the owner, or 0 for nobody.
+fn picture_of(owners: &[Owner]) -> Image {
+    let mut pixels = vec![[0; 4]; SIDE * SIDE];
+    for (index, owner) in owners.iter().enumerate() {
+        let [red, green, blue, _] = Srgba::from(owner.color).to_u8_array();
+        // Only neighbors have to have different numbers, so it does no harm to use them again.
+        let number = (index % usize::from(u8::MAX) + 1) as u8;
+        for region in &owner.regions {
+            pixels[region.number()] = [red, green, blue, number];
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: SIDE as u32,
+            height: SIDE as u32,
+            ..default()
+        },
+        TextureDimension::D2,
+        pixels.into_flattened(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::region::RegionKind;
+
+    #[test]
+    fn every_region_has_the_color_of_its_owner() {
+        let region = |number| RegionId::new(RegionKind::Land, number);
+        let owner = |color, numbers: &[usize]| Owner {
+            color,
+            regions: numbers.iter().copied().map(region).collect(),
+        };
+        let red = owner(Color::srgb_u8(200, 10, 20), &[1, 300]);
+        let blue = owner(Color::srgb_u8(0, 30, 250), &[RegionId::MOST]);
+        let picture = picture_of(&[red, blue]);
+        let pixels = picture.data.unwrap();
+        let pixel = |number: usize| &pixels[4 * number..4 * number + 4];
+        assert_eq!(pixel(1), [200, 10, 20, 1]);
+        assert_eq!(pixel(300), [200, 10, 20, 1]);
+        assert_eq!(pixel(RegionId::MOST), [0, 30, 250, 2]);
+        assert_eq!(pixel(2), [0; 4]);
+        assert_eq!(pixels.len(), 4 * (RegionId::MOST + 1));
     }
 }

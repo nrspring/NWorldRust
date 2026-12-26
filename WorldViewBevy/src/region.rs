@@ -57,6 +57,11 @@ impl RegionId {
     pub fn kind(self) -> RegionKind {
         RegionKind::ALL[usize::from(self.raw() >> Self::NUMBER_BITS)]
     }
+
+    /// No other region on the map has the same number, whatever its kind is.
+    pub fn number(self) -> usize {
+        usize::from(self.raw()) & Self::MOST
+    }
 }
 
 /// The regions of a whole map, or none at all.
@@ -128,7 +133,7 @@ mod tests {
         for kind in RegionKind::ALL {
             for number in [1, 77, RegionId::MOST] {
                 let id = RegionId::new(kind, number);
-                assert_eq!(id.kind(), kind);
+                assert_eq!((id.kind(), id.number()), (kind, number));
                 assert_eq!(RegionId::from_raw(id.raw()), Some(id));
             }
         }

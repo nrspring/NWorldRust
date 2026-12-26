@@ -558,11 +558,15 @@ pub mod tests {
         mark::Mark,
         minimap::Minimap,
         region::{RegionId, RegionKind, RegionMap},
+        region_view::RegionView,
         widgets::CoversMap,
     };
 
     use super::*;
-    use crate::{data_folder::tests::Folder, day::tests::founded, towns::TownsPlugin};
+    use crate::{
+        country_areas::CountryAreasPlugin, data_folder::tests::Folder, day::tests::founded,
+        towns::TownsPlugin,
+    };
 
     pub const SIZE: UVec2 = UVec2::new(200, 150);
 
@@ -597,9 +601,10 @@ pub mod tests {
             .init_resource::<InputFocusVisible>()
             .init_resource::<LeftButton>()
             .init_resource::<Mark>()
+            .init_resource::<RegionView>()
             .init_resource::<Time<Real>>()
             .insert_resource(Viewpoint::new(SIZE.as_vec2(), SIZE.as_vec2()))
-            .add_plugins((MapPlugin, TownsPlugin, FoundingPlugin));
+            .add_plugins((MapPlugin, TownsPlugin, CountryAreasPlugin, FoundingPlugin));
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut()
             .spawn((Minimap, RelativeCursorPosition::default(), Node::default()));

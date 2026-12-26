@@ -64,7 +64,8 @@ pub struct City {
     /// Where it was founded, as a map position.
     pub x: f32,
     pub y: f32,
-    /// The region there, as the map has it. A city never grows beyond that.
+    /// The region there, as the map has it. It belongs to the country of the city, which never
+    /// grows beyond it.
     pub region: Option<u16>,
     /// Makes it look different from others.
     pub seed: u32,
@@ -140,6 +141,19 @@ impl Day {
         (!has_city).then_some(Missing::City)
     }
 
+    /// The country that a region belongs to: the one with a city in it. If there are cities of two
+    /// countries, because somebody has replaced the map, the older one counts.
+    pub fn owner_of(&self, region: u16) -> Option<&Country> {
+        let city = self.cities.iter().find(|it| it.region == Some(region))?;
+        self.countries.iter().find(|it| it.id == city.country)
+    }
+
+    /// All regions that belong to a country.
+    pub fn regions_of(&self, country: CountryId) -> impl Iterator<Item = u16> {
+        let regions = self.cities.iter().filter_map(|it| it.region);
+        regions.filter(move |it| self.owner_of(*it).is_some_and(|it| it.id == country))
+    }
+
     /// Founds a country for the player to lead.
     pub fn found_country(&mut self, name: &str, color: CountryColor) -> Result<(), String> {
         let country = Country {
@@ -180,9 +194,13 @@ impl Day {
         id
     }
 
-    /// Founds a city of the player's country.
+    /// Founds a city of the player's country. From then on, its region belongs to them.
     pub fn found_city(&mut self, name: &str, ground: Ground) -> Result<CityId, String> {
         let country = self.country().ok_or("It needs a country first.")?.id;
+        let owner = ground.region.and_then(|it| self.owner_of(it));
+        if let Some(owner) = owner.filter(|it| it.id != country) {
+            return Err(format!("This region belongs to {}.", owner.name));
+        }
         let id = CityId::new();
         self.cities.push(City {
             id,
@@ -243,6 +261,47 @@ pub mod tests {
         day.found_city("Port Aldor", GROUND).unwrap();
         assert_eq!(day.missing(), None);
         assert_eq!(day.cities[0].population, 100);
+    }
+
+    #[test]
+    fn a_region_belongs_to_the_country_of_the_city_in_it() {
+        let ground = |region| Ground {
+            region: Some(region),
+            ..GROUND
+        };
+        let mut day = Day::new(Date::FIRST);
+        day.found_country("Aldoria", CountryColor::ALL[0]).unwrap();
+        let aldoria = day.player.unwrap();
+        assert_eq!(day.owner_of(5), None);
+        day.found_city("Port Aldor", ground(5)).unwrap();
+        day.found_city("Aldhaven", ground(9)).unwrap();
+        assert_eq!(day.owner_of(5).unwrap().id, aldoria);
+        assert_eq!(day.owner_of(6), None);
+
+        // Nobody else can have a city there.
+        day.found_country("Borduria", CountryColor::ALL[1]).unwrap();
+        let borduria = day.player.unwrap();
+        let error = day.found_city("Szohod", ground(5)).unwrap_err();
+        assert_eq!(error, "This region belongs to Aldoria.");
+        day.found_city("Szohod", ground(6)).unwrap();
+        assert_eq!(day.owner_of(6).unwrap().id, borduria);
+
+        // There are maps without regions.
+        let nowhere = Ground {
+            region: None,
+            ..GROUND
+        };
+        day.found_city("Niederdorf", nowhere).unwrap();
+        let regions = |country| day.regions_of(country).collect::<Vec<_>>();
+        assert_eq!(regions(aldoria), [5, 9]);
+        assert_eq!(regions(borduria), [6]);
+
+        // On another map, they can be in the same region.
+        for city in &mut day.cities {
+            city.region = Some(7);
+        }
+        assert_eq!(day.owner_of(7).unwrap().id, aldoria);
+        assert_eq!(day.regions_of(borduria).count(), 0);
     }
 
     #[test]

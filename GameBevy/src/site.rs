@@ -17,10 +17,10 @@ use world_view_bevy::{
 use crate::{
     cards::{spawn_low_card, spawn_low_title},
     colors::CountryColor,
-    day::{Ground, SETTLERS},
+    day::{Day, Ground, SETTLERS},
     flag::small_flag,
     founding::{ForStep, Founding, Step},
-    game::Game,
+    game::{Game, region_at},
     ids,
     towns::NameSign,
 };
@@ -81,11 +81,25 @@ pub struct Draft {
 
 /// Where the next click would put the city.
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
-struct Aim {
+pub struct Aim {
     /// The map position under the cursor. There is none if the cursor isn't on the map.
     cursor: Option<Vec2>,
     /// The middle of the city, or why it can't be there.
     middle: Option<Result<Vec2, &'static str>>,
+    /// The region that the city would be in.
+    pub region: Option<u16>,
+}
+
+impl Aim {
+    fn at(cursor: Option<Vec2>, map: &WorldMap) -> Self {
+        let middle = cursor.map(|place| middle_near(map, place));
+        let place = middle.and_then(Result::ok);
+        Self {
+            cursor,
+            middle,
+            region: place.and_then(|it| region_at(map, it)),
+        }
+    }
 }
 
 /// Where the middle of a city would be that is founded at a place.
@@ -111,8 +125,12 @@ fn middle_near(map: &WorldMap, place: Vec2) -> Result<Vec2, &'static str> {
 #[derive(Component)]
 struct Hint;
 
-fn hint() -> String {
-    format!("Click on dry land to place it. It starts with {SETTLERS} people.")
+fn hint(day: &Day) -> String {
+    let country = day.country().map_or("you", |it| &it.name);
+    format!(
+        "Click on dry land to place it. It starts with {SETTLERS} people, and the region around it \
+         will belong to {country}."
+    )
 }
 
 /// The flag that shows where the city would be. It has no size, and the foot of its pole is there.
@@ -129,7 +147,7 @@ fn spawn_prompt(founding: Res<Founding>, game: Res<Game>, mut commands: Commands
     };
     spawn_low_card(&mut commands, ForStep, (), |card| {
         spawn_low_title(card, 3, "Found your first city");
-        card.spawn((Hint, text(hint(), 14.0, MUTED), below));
+        card.spawn((Hint, text(hint(game.day()), 14.0, MUTED), below));
     });
 
     let country = game.day().country();
@@ -185,10 +203,7 @@ fn take_aim(
     let cursor = place.map(Vec3::xz);
     // This takes a moment, so it only happens when the cursor has moved.
     if aim.cursor != cursor {
-        *aim = Aim {
-            cursor,
-            middle: cursor.map(|place| middle_near(&map, place)),
-        };
+        *aim = Aim::at(cursor, &map);
     }
 }
 
@@ -210,14 +225,13 @@ fn use_click(
     let seed = ids::random();
     let Some(city) = City::new(&map, place, seed, SETTLERS) else {
         aim.middle = Some(Err(TOO_TIGHT));
+        aim.region = None;
         return;
     };
-    let pixel = place.as_uvec2().min(map.area().max - 1);
-    let region = map.region_at(map.index(pixel.x, pixel.y));
     let draft = Draft {
         ground: Ground {
             place,
-            region: region.map(|it| it.raw()),
+            region: aim.region,
             seed,
         },
         before: viewpoint.shot(),
@@ -236,6 +250,7 @@ fn use_click(
 
 fn show_aim(
     founding: Res<Founding>,
+    game: Res<Game>,
     aim: Res<Aim>,
     viewpoint: Res<Viewpoint>,
     map: Res<WorldMap>,
@@ -263,7 +278,7 @@ fn show_aim(
         let (mut words, mut color) = hint.into_inner();
         let (content, wanted) = match aim.middle {
             Some(Err(why)) => (why.into(), WARNING),
-            _ => (self::hint(), MUTED),
+            _ => (self::hint(game.day()), MUTED),
         };
         words.set_if_neq(Text(content));
         color.set_if_neq(TextColor(wanted));
