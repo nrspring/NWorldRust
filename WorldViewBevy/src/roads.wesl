@@ -105,7 +105,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let seen = mix(1.0, smoothstep(0.22, 0.4, footprint), in.is_bridge);
     if is_new {
         let color = select(NEW, WRONG, in.finish == CROSSED);
-        return vec4(through_air(color, way, look.sun, look.air), 0.85 * shape);
+        return vec4(through_air(color, way, look.sun, look.air), 0.85 * shape * seen);
     }
 
     let near = visible(5.0, footprint);

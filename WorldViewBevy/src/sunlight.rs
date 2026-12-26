@@ -7,7 +7,7 @@ use bevy::{
     shader::load_shader_library,
 };
 
-use crate::{Step, bridges::Bridge, camera::Viewpoint, cities::City, models::Model, picture::SUN};
+use crate::{Step, bridges::Span, camera::Viewpoint, cities::City, models::Model, picture::SUN};
 
 /// From this distance on, in map pixels, the shadows would be too small to see.
 const FARTHEST: f32 = 500.0;
@@ -38,7 +38,7 @@ struct Sunlight;
 
 fn shine(
     viewpoint: Res<Viewpoint>,
-    models: Query<(), Or<(With<Model>, With<City>, With<Bridge>)>>,
+    models: Query<(), Or<(With<Model>, With<City>, With<Span>)>>,
     light: Option<Single<(Entity, &mut CascadeShadowConfig), With<Sunlight>>>,
     mut commands: Commands,
 ) {

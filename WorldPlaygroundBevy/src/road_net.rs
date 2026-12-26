@@ -75,16 +75,16 @@ fn network(plans: &RoadPlans, cities: &[(RegionId, u32)]) -> Vec<(Segment, RoadK
     let ways: Vec<Vec<(Place, f32)>> = regions
         .iter()
         .map(|region| {
-            let ways = plans.neighbors(*region).iter().filter_map(|neighbor| {
-                let edge = plans.place(Joint::edge(*region, *neighbor))?;
-                let [here, there] = [*region, *neighbor].map(|it| plans.place(Joint::Middle(it)));
-                let toll = if plans.has_bridge(*region, *neighbor) {
+            let ways = plans.neighbors(*region).into_iter().filter_map(|neighbor| {
+                let edge = plans.place(Joint::edge(*region, neighbor))?;
+                let [here, there] = [*region, neighbor].map(|it| plans.place(Joint::Middle(it)));
+                let toll = if plans.needs_bridge(*region, neighbor) {
                     RIVER
                 } else {
                     0.0
                 };
                 let length = edge.distance(here?) + edge.distance(there?) + toll;
-                Some((*number.get(neighbor)?, length))
+                Some((*number.get(&neighbor)?, length))
             });
             ways.collect()
         })

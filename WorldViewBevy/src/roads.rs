@@ -1,10 +1,11 @@
 //! Roads and paths on the map. The program says which joints they connect, and this finds the way
-//! there and draws them, with the bridges that they need.
+//! there and draws them, with the bridges that they need. The program can also build bridges
+//! itself, and roads use those.
 //!
-//! What a road looks like only depends on its joints and its kind, on the map, and on the city
-//! in its region if there is one. So there is nothing else to save. `road_map.rs` says where the
-//! joints are, `road_course.rs` how a road gets from one to the other, and `road_ground.rs` and
-//! `bridges.rs` draw it.
+//! What a road looks like only depends on its joints and its kind, on the map, on the city in its
+//! region if there is one, and on those bridges. So there is nothing else to save. `road_map.rs`
+//! says where the joints are, `road_course.rs` how a road gets from one to the other, and
+//! `road_ground.rs` and `bridges.rs` draw it.
 
 use std::{
     collections::HashMap,
@@ -39,7 +40,8 @@ use crate::{
 
 pub use crate::{
     bridges::{Bridge, missing_parts},
-    road_map::{Joint, Segment},
+    crossing::Crossing,
+    road_map::{Joint, NoBridge, Segment},
 };
 
 /// How much time in each frame can be used for drawing roads anew. There is always at least one
@@ -52,6 +54,12 @@ const SPACE: f32 = 0.45;
 /// How much further from its places a road can be drawn, in map pixels. From afar, it is wider.
 const MARGIN: f32 = 6.0;
 
+/// How far a bridge stays away from the ground of a city, in map pixels.
+const HOUSES: f32 = 0.4;
+
+/// How far the pavement goes on behind both ends of a bridge, in map pixels.
+const APRON: f32 = 0.25;
+
 pub struct RoadsPlugin;
 
 impl Plugin for RoadsPlugin {
@@ -63,16 +71,17 @@ impl Plugin for RoadsPlugin {
                 Update,
                 RoadLooks
                     .in_set(Step::Show)
-                    .run_if(any_with_component::<Road>),
+                    .run_if(any_with_component::<Road>.or_else(any_with_component::<Bridge>)),
             )
             .add_systems(
                 Update,
                 (
-                    (prepare, find_towns)
+                    (prepare, find_towns, find_bridges)
                         .chain()
                         .after(Step::Navigate)
                         .before(make_room),
-                    draw_roads
+                    (draw_roads, draw_bridges, gather_bridges)
+                        .chain()
                         .in_set(Step::Show)
                         .after(RoadLooks)
                         .before(build_bridges)
@@ -92,8 +101,8 @@ pub enum RoadKind {
     Paved,
 }
 
-/// What a road is drawn like.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a road or a bridge is drawn like.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RoadLook {
     #[default]
     Built,
@@ -137,7 +146,9 @@ pub struct RoadPlans {
     map: Option<RoadMap>,
     looking: Option<Task<RoadMap>>,
     towns: HashMap<RegionId, Town>,
-    /// Changes when a city does.
+    /// How many maps there have been.
+    maps: u32,
+    /// Changes when roads could take other ways, because of a city or a bridge.
     version: u32,
     /// The ways that have been found so far, for the layouts of the city there. Without a city,
     /// that is 0.
@@ -149,6 +160,7 @@ impl RoadPlans {
     pub fn on(map: &WorldMap) -> Self {
         Self {
             map: Some(look_at(map)()),
+            maps: 1,
             version: 1,
             ..default()
         }
@@ -157,6 +169,7 @@ impl RoadPlans {
     fn forget(&mut self) {
         *self = Self {
             is_needed: self.is_needed,
+            maps: self.maps,
             version: self.version + 1,
             ..default()
         };
@@ -183,17 +196,28 @@ impl RoadPlans {
     }
 
     /// The regions that a road can get to from another one, always in the same order.
-    pub fn neighbors(&self, region: RegionId) -> &[RegionId] {
+    pub fn neighbors(&self, region: RegionId) -> Vec<RegionId> {
         let map = self.map.as_ref();
-        let district = map.and_then(|map| map.district(region));
-        district.map_or(&[], |it| &it.neighbors)
+        map.map_or(Vec::new(), |map| map.neighbors(region))
     }
 
-    /// Whether a road needs a bridge to get from one region to a neighbor.
-    pub fn has_bridge(&self, region: RegionId, neighbor: RegionId) -> bool {
-        let map = self.map.as_ref();
-        let gate = map.and_then(|map| map.gate(Joint::edge(region, neighbor)));
-        gate.is_some_and(|gate| gate.bridge.is_some())
+    /// Whether a road needs a bridge to get from one region to a neighbor, and there is none yet.
+    pub fn needs_bridge(&self, region: RegionId, neighbor: RegionId) -> bool {
+        self.map.as_ref().is_some_and(|map| {
+            let gate = map.gate(Joint::edge(region, neighbor));
+            let bridge = gate.and_then(|gate| gate.bridge);
+            bridge.is_some_and(|bridge| !map.is_built(&bridge))
+        })
+    }
+
+    /// The best place for a bridge close to a map position, no further away than `reach`, or why
+    /// there is none. It never ends in the middle of a city.
+    pub fn bridge_at(&self, place: Vec2, reach: f32) -> Result<Crossing, NoBridge> {
+        let map = self.map.as_ref().ok_or(NoBridge::NoWater)?;
+        map.bridge_at(place, reach, |end| {
+            let town = map.region_at(end).and_then(|it| self.towns.get(&it));
+            town.is_none_or(|town| town.plan.ground().all(|it| it.distance(end) > HOUSES))
+        })
     }
 
     /// The places where roads can meet in a region.
@@ -218,11 +242,13 @@ impl RoadPlans {
         self.map.as_ref()?.place(joint)
     }
 
-    /// How long a road would be, in map pixels, and how many bridges it would need. There is
-    /// nothing if there is no way.
+    /// How long a road would be, in map pixels, and how many bridges it would need that aren't
+    /// there yet. There is nothing if there is no way.
     pub fn measure(&mut self, segment: Segment) -> Option<(f32, usize)> {
         let course = self.course(segment)?;
-        Some((course.length(), course.bridges.len()))
+        let map = self.map.as_ref()?;
+        let new = course.bridges.iter().filter(|it| !map.is_built(it));
+        Some((course.length(), new.count()))
     }
 
     fn course(&mut self, segment: Segment) -> Option<Arc<Course>> {
@@ -277,7 +303,11 @@ fn look_at(map: &WorldMap) -> impl FnOnce() -> RoadMap + Send + 'static {
 }
 
 /// Looks for the joints if they aren't known yet.
-fn prepare(mut plans: ResMut<RoadPlans>, map: Res<WorldMap>, roads: Query<(), With<Road>>) {
+fn prepare(
+    mut plans: ResMut<RoadPlans>,
+    map: Res<WorldMap>,
+    roads: Query<(), Or<(With<Road>, With<Bridge>)>>,
+) {
     let is_needed = plans.is_needed || !roads.is_empty();
     if plans.map.is_none() && plans.looking.is_none() && is_needed {
         let look = look_at(&map);
@@ -288,6 +318,7 @@ fn prepare(mut plans: ResMut<RoadPlans>, map: Res<WorldMap>, roads: Query<(), Wi
     if let Some(found) = plans.looking.as_mut().and_then(check_ready) {
         plans.map = Some(found);
         plans.looking = None;
+        plans.maps += 1;
         plans.version += 1;
     }
 }
@@ -301,7 +332,7 @@ fn find_towns(
     mut seen: Local<u32>,
 ) {
     let is_removed = removed.read().count() > 0;
-    let is_new = *seen != plans.version;
+    let is_new = *seen != plans.maps;
     if plans.map.is_none() || !is_new && !is_removed && changed.is_empty() {
         return;
     }
@@ -322,7 +353,34 @@ fn find_towns(
     }
     plans.towns = towns;
     plans.version += 1;
-    *seen = plans.version;
+    *seen = plans.maps;
+}
+
+/// Finds out which bridges there are already. Some roads take other ways because of them.
+fn find_bridges(
+    mut plans: ResMut<RoadPlans>,
+    bridges: Query<&Bridge>,
+    changed: Query<(), Changed<Bridge>>,
+    mut removed: RemovedComponents<Bridge>,
+    mut seen: Local<u32>,
+) {
+    let is_removed = removed.read().count() > 0;
+    let is_new = *seen != plans.maps;
+    if !is_new && !is_removed && changed.is_empty() {
+        return;
+    }
+    let plans = plans.bypass_change_detection();
+    let Some(map) = &mut plans.map else {
+        return;
+    };
+    let built = bridges.iter().filter(|it| it.look != RoadLook::Planned);
+    let affected = map.set_bridges(built.map(|it| it.crossing).collect());
+    *seen = plans.maps;
+    if !affected.is_empty() {
+        let courses = &mut plans.courses;
+        courses.retain(|(segment, _), _| !affected.contains(&segment.region));
+        plans.version += 1;
+    }
 }
 
 /// What a road was drawn like the last time.
@@ -339,7 +397,6 @@ struct Drawn {
 fn draw_roads(
     mut plans: ResMut<RoadPlans>,
     mut roads: Query<(Entity, Ref<Road>, &mut Drawn, &mut Room)>,
-    mut removed: RemovedComponents<Road>,
     map: Res<WorldMap>,
     pictures: Option<Res<MapPictures>>,
     (paths, paved, planned): (
@@ -348,10 +405,8 @@ fn draw_roads(
         Res<MaterialFor<PlannedRoads>>,
     ),
     mut meshes: ResMut<Assets<Mesh>>,
-    mut bridges: ResMut<Bridges>,
     mut commands: Commands,
 ) {
-    let mut has_changed = removed.read().count() > 0;
     if plans.map.is_none() {
         return;
     }
@@ -374,7 +429,6 @@ fn draw_roads(
         if drawn.road == Some(*road) && drawn.course == course && drawn.way_in == way_in {
             continue;
         }
-        has_changed = true;
         let mut entity = commands.entity(entity);
         entity.remove::<(
             Mesh3d,
@@ -382,42 +436,19 @@ fn draw_roads(
             MeshMaterial3d<LandMaterial<PavedRoads>>,
             MeshMaterial3d<LandMaterial<PlannedRoads>>,
         )>();
-        let is_built = road.look != RoadLook::Planned;
         let mut clearings = Vec::new();
         if let Some(course) = &course {
             let way_in_places = way_in.iter().copied().map(Waypoint::on_ground);
             let places: Vec<Waypoint> = way_in_places.chain(course.places.clone()).collect();
-            let all = || places.iter().map(|it| it.place);
-            let min = all().fold(Vec2::INFINITY, Vec2::min);
-            let max = all().fold(Vec2::NEG_INFINITY, Vec2::max);
-            let origin = min.midpoint(max);
-            let reach = (max - min) / 2.0 + MARGIN;
-            let bounds = Aabb::from_min_max(
-                Vec3::new(-reach.x, 0.0, -reach.y),
-                Vec3::new(reach.x, highest + 1.0, reach.y),
-            );
             let is_paved = road.kind == RoadKind::Paved;
-            let finish = match (road.look, is_paved) {
-                (RoadLook::Built, true) => Finish::Paved,
-                (RoadLook::Built, false) => Finish::Dirt,
-                (RoadLook::Planned, _) => Finish::Planned,
-                (RoadLook::Marked, _) => Finish::Crossed,
-            };
-            entity.insert((
-                Mesh3d(meshes.add(road_mesh(&places, is_paved, finish, origin))),
-                Transform::from_translation(to_world(
-                    Vec3::new(origin.x, 0.0, origin.y),
-                    map.size(),
-                )),
-                bounds,
-                NoAutoAabb,
-            ));
+            let (mesh, place, bounds) = ground(&places, is_paved, road.look, map.size(), highest);
+            entity.insert((Mesh3d(meshes.add(mesh)), place, bounds, NoAutoAabb));
             match (road.look, is_paved) {
                 (RoadLook::Built, false) => entity.insert(MeshMaterial3d(paths.0.clone())),
                 (RoadLook::Built, true) => entity.insert(MeshMaterial3d(paved.0.clone())),
                 _ => entity.insert(MeshMaterial3d(planned.0.clone())),
             };
-            if is_built {
+            if road.look != RoadLook::Planned {
                 let reach = SPACE + if is_paved { ROAD } else { PATH };
                 clearings = clear_along(&places, reach);
             }
@@ -430,12 +461,120 @@ fn draw_roads(
             way_in,
         };
     }
-    if has_changed {
-        let built = roads.iter().filter_map(|(_, road, drawn, _)| {
-            let course = drawn.course.as_ref()?;
-            (road.look != RoadLook::Planned).then_some(&course.bridges)
-        });
-        bridges.wanted = built.flatten().copied().collect();
+}
+
+/// The ground of a road along some places, where that is in the world, and how large.
+fn ground(
+    places: &[Waypoint],
+    is_paved: bool,
+    look: RoadLook,
+    map: Vec2,
+    highest: f32,
+) -> (Mesh, Transform, Aabb) {
+    let all = || places.iter().map(|it| it.place);
+    let min = all().fold(Vec2::INFINITY, Vec2::min);
+    let max = all().fold(Vec2::NEG_INFINITY, Vec2::max);
+    let origin = min.midpoint(max);
+    let reach = (max - min) / 2.0 + MARGIN;
+    let finish = match (look, is_paved) {
+        (RoadLook::Built, true) => Finish::Paved,
+        (RoadLook::Built, false) => Finish::Dirt,
+        (RoadLook::Planned, _) => Finish::Planned,
+        (RoadLook::Marked, _) => Finish::Crossed,
+    };
+    let place = to_world(Vec3::new(origin.x, 0.0, origin.y), map);
+    (
+        road_mesh(places, is_paved, finish, origin),
+        Transform::from_translation(place),
+        Aabb::from_min_max(
+            Vec3::new(-reach.x, 0.0, -reach.y),
+            Vec3::new(reach.x, highest + 1.0, reach.y),
+        ),
+    )
+}
+
+/// Draws the ground at both ends of the bridges that don't belong to a road. From afar, it is a
+/// line that shows where the bridge is.
+fn draw_bridges(
+    mut bridges: Query<(Entity, &Bridge, &mut Room), Changed<Bridge>>,
+    map: Res<WorldMap>,
+    pictures: Option<Res<MapPictures>>,
+    paved: Res<MaterialFor<PavedRoads>>,
+    planned: Res<MaterialFor<PlannedRoads>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut commands: Commands,
+) {
+    let highest = pictures.map_or(0.0, |pictures| pictures.highest);
+    for (entity, Bridge { crossing, look }, mut room) in &mut bridges {
+        let [from, to] = crossing.ends();
+        let apron = APRON * crossing.ahead;
+        let places = [
+            Waypoint::on_ground(from - apron),
+            Waypoint {
+                place: from,
+                is_bridge: true,
+            },
+            Waypoint::on_ground(to),
+            Waypoint::on_ground(to + apron),
+        ];
+        let (mesh, place, bounds) = ground(&places, true, *look, map.size(), highest);
+        let mut entity = commands.entity(entity);
+        entity.insert((Mesh3d(meshes.add(mesh)), place, bounds, NoAutoAabb));
+        if *look == RoadLook::Built {
+            entity.remove::<MeshMaterial3d<LandMaterial<PlannedRoads>>>();
+            entity.insert(MeshMaterial3d(paved.0.clone()));
+        } else {
+            entity.remove::<MeshMaterial3d<LandMaterial<PavedRoads>>>();
+            entity.insert(MeshMaterial3d(planned.0.clone()));
+        }
+        let clearings = match look {
+            RoadLook::Planned => Vec::new(),
+            _ => clear_along(&places, SPACE + ROAD),
+        };
+        room.set_if_neq(Room(clearings));
+    }
+}
+
+/// Finds out which bridges there should be, and what they look like.
+fn gather_bridges(
+    roads: Query<&Drawn, With<Road>>,
+    own: Query<&Bridge>,
+    changed: Query<(), Or<(Changed<Drawn>, Changed<Bridge>)>>,
+    mut removed_roads: RemovedComponents<Road>,
+    mut removed_bridges: RemovedComponents<Bridge>,
+    mut bridges: ResMut<Bridges>,
+) {
+    let removed = removed_roads.read().count() + removed_bridges.read().count();
+    if changed.is_empty() && removed == 0 {
+        return;
+    }
+    let of_roads = roads.iter().flat_map(|drawn| {
+        let look = drawn.road.map(|road| road.look).unwrap_or_default();
+        let bridges = drawn.course.iter().flat_map(|course| &course.bridges);
+        bridges.map(move |bridge| (*bridge, look, false))
+    });
+    let own = own.iter().map(|it| (it.crossing, it.look, true));
+    let mut wanted: Vec<(Crossing, RoadLook)> = Vec::new();
+    // Several roads can need the same one. It only goes away if all of them do.
+    let mut known: HashMap<[u32; 2], (u32, usize)> = HashMap::new();
+    for (crossing, look, is_own) in of_roads.chain(own) {
+        let rank = match (look, is_own) {
+            (RoadLook::Marked, true) => 3,
+            (RoadLook::Built, _) => 2,
+            (RoadLook::Marked, false) => 1,
+            (RoadLook::Planned, _) => 0,
+        };
+        let new = (rank, wanted.len());
+        let (highest, index) = known.entry(crossing.key()).or_insert(new);
+        if *index == wanted.len() {
+            wanted.push((crossing, look));
+        } else if rank > *highest {
+            *highest = rank;
+            wanted[*index].1 = look;
+        }
+    }
+    if bridges.wanted != wanted {
+        bridges.wanted = wanted;
     }
 }
 
@@ -481,7 +620,10 @@ mod tests {
             let systems = vec![
                 world.register_system(prepare),
                 world.register_system(find_towns),
+                world.register_system(find_bridges),
                 world.register_system(draw_roads),
+                world.register_system(draw_bridges),
+                world.register_system(gather_bridges),
             ];
             Self { world, systems }
         }
@@ -515,8 +657,10 @@ mod tests {
             self.world.get(road).unwrap()
         }
 
-        fn bridges(&self) -> usize {
-            self.world.resource::<Bridges>().wanted.len()
+        /// What the bridges look like that there should be.
+        fn bridges(&self) -> Vec<RoadLook> {
+            let bridges = self.world.resource::<Bridges>().wanted.iter();
+            bridges.map(|(_, look)| *look).collect()
         }
     }
 
@@ -535,7 +679,7 @@ mod tests {
         assert!(!stage.plans().are_ready());
         let [dry, wet] = [road(2, 5), road(2, 1)].map(|road| stage.world.spawn(road).id());
         stage.wait();
-        assert_eq!(stage.bridges(), 1);
+        assert_eq!(stage.bridges(), [RoadLook::Built]);
         for road in [dry, wet] {
             let road = stage.world.entity(road);
             assert!(road.contains::<Mesh3d>());
@@ -548,14 +692,14 @@ mod tests {
             ..road(2, 5)
         };
         stage.world.entity_mut(dry).insert(paved);
-        // The bridge isn't there yet if the road is only a plan.
+        // The bridge is only a plan as long as the road is.
         let plan = Road {
             look: RoadLook::Planned,
             ..road(2, 1)
         };
         stage.world.entity_mut(wet).insert(plan);
         stage.wait();
-        assert_eq!(stage.bridges(), 0);
+        assert_eq!(stage.bridges(), [RoadLook::Planned]);
         let world = &stage.world;
         assert!(
             world
@@ -576,10 +720,10 @@ mod tests {
 
         stage.world.entity_mut(wet).insert(road(2, 1));
         stage.wait();
-        assert_eq!(stage.bridges(), 1);
+        assert_eq!(stage.bridges(), [RoadLook::Built]);
         stage.world.despawn(wet);
         stage.wait();
-        assert_eq!(stage.bridges(), 0);
+        assert_eq!(stage.bridges(), []);
         // There is no way there.
         let nowhere = stage.world.spawn(road(1, 4)).id();
         stage.wait();
@@ -618,6 +762,79 @@ mod tests {
     }
 
     #[test]
+    fn roads_use_the_bridges_that_are_there() {
+        let mut stage = Stage::new();
+        stage.plans().is_needed = true;
+        stage.wait();
+        let road = road(2, 1);
+        let edge = Joint::edge(region(1), region(2));
+        let before = stage.plans().place(edge).unwrap();
+        assert_eq!(stage.plans().measure(road.segment).unwrap().1, 1);
+
+        // A bridge that is only planned makes no difference.
+        let place = Vec2::new(40.0, 8.0);
+        let crossing = stage.plans().bridge_at(place, 2.0).unwrap();
+        assert!(crossing.middle.distance(place) < 2.5);
+        let plan = Bridge {
+            look: RoadLook::Planned,
+            ..Bridge::new(crossing)
+        };
+        let bridge = stage.world.spawn(plan).id();
+        stage.wait();
+        assert_eq!(stage.bridges(), [RoadLook::Planned]);
+        assert_eq!(stage.plans().place(edge), Some(before));
+        assert!(stage.world.get::<Room>(bridge).unwrap().0.is_empty());
+
+        // The road leads to where the bridge is, instead of building another one.
+        let way = stage.world.spawn(road).id();
+        stage.world.entity_mut(bridge).insert(Bridge::new(crossing));
+        stage.wait();
+        assert_eq!(stage.plans().place(edge), Some(crossing.middle));
+        assert!(!stage.plans().needs_bridge(region(1), region(2)));
+        assert_eq!(stage.plans().measure(road.segment).unwrap().1, 0);
+        assert_eq!(stage.bridges(), [RoadLook::Built]);
+        let course = stage.drawn(way).course.clone().unwrap();
+        let end = course.places[course.places.len() - 1].place;
+        assert_eq!(end, crossing.middle);
+        assert!(!stage.world.get::<Room>(bridge).unwrap().0.is_empty());
+        let too_close = stage.plans().bridge_at(place + Vec2::Y, 2.0);
+        assert_eq!(too_close, Err(NoBridge::TooClose));
+
+        // Without it, everything is as before.
+        let marked = Bridge {
+            look: RoadLook::Marked,
+            ..Bridge::new(crossing)
+        };
+        stage.world.entity_mut(bridge).insert(marked);
+        stage.wait();
+        assert_eq!(stage.bridges(), [RoadLook::Marked]);
+        stage.world.despawn(bridge);
+        stage.wait();
+        assert_eq!(stage.plans().place(edge), Some(before));
+        assert_eq!(stage.bridges(), [RoadLook::Built]);
+        assert_eq!(stage.plans().measure(road.segment).unwrap().1, 1);
+    }
+
+    #[test]
+    fn cities_leave_no_room_for_bridges() {
+        let mut stage = Stage::new();
+        stage.plans().is_needed = true;
+        stage.wait();
+        let free = stage.plans().bridge_at(Vec2::new(40.0, 62.0), 2.0).unwrap();
+        let city = City::new(stage.world.resource(), Vec2::new(44.0, 62.0), 0, 5000).unwrap();
+        let grounds: Vec<_> = city.plan().ground().collect();
+        let is_free = |crossing: &Crossing| {
+            let mut ends = crossing.ends().into_iter();
+            ends.all(|end| grounds.iter().all(|it| it.distance(end) > HOUSES))
+        };
+        assert!(!is_free(&free));
+        stage.world.spawn(city);
+        stage.wait();
+        let other = stage.plans().bridge_at(Vec2::new(40.0, 62.0), 2.0);
+        assert!(other.is_err() || is_free(&other.unwrap()), "{other:?}");
+    }
+
+    #[test]
     fn plans_are_for_a_single_map() {
         let mut stage = Stage::new();
         stage.plans().is_needed = true;
@@ -630,8 +847,8 @@ mod tests {
         let (length, bridges) = stage.plans().measure(segment).unwrap();
         assert!((19.0..30.0).contains(&length) && bridges == 1);
         assert!(stage.plans().distance(segment, place).unwrap() < 8.0);
-        assert!(stage.plans().has_bridge(region(1), region(2)));
-        assert!(!stage.plans().has_bridge(region(2), region(3)));
+        assert!(stage.plans().needs_bridge(region(1), region(2)));
+        assert!(!stage.plans().needs_bridge(region(2), region(3)));
 
         stage.plans().forget();
         assert!(stage.plans().is_needed && !stage.plans().are_ready());

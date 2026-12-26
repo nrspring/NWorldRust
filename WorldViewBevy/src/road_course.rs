@@ -3,7 +3,8 @@
 //! it crosses a river on a bridge.
 //!
 //! The same road always takes the same way on a map, no matter which other roads there are. Only
-//! cities make a difference: a road goes around the houses, and ends at one of the streets.
+//! cities and bridges make a difference: a road goes around the houses and ends at one of the
+//! streets, and it uses a bridge that is there already if it isn't too far away.
 
 use std::{
     cmp::{Ordering, Reverse},
@@ -306,11 +307,10 @@ impl<'a> Finder<'a> {
         let at_least = |pixel: usize| EASIEST * self.middle_of(pixel).distance(aim);
 
         let mut bridges: HashMap<usize, Vec<(usize, f32, Crossing)>> = HashMap::new();
-        for crossing in self.map.crossings(self.region) {
-            for crossing in [*crossing, crossing.turned()] {
+        for (crossing, toll) in self.map.crossings(self.region) {
+            for crossing in [crossing, crossing.turned()] {
                 let [from, to] = crossing.ends().map(|end| self.pixel(end));
                 if let (Some(from), Some(to)) = (from, to) {
-                    let toll = crossing.toll(&self.map.land);
                     bridges.entry(from).or_default().push((to, toll, crossing));
                 }
             }

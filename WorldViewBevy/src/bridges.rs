@@ -21,6 +21,8 @@ use crate::{
     model_files::ModelFiles,
     model_parts::{Contents, Corner, Finish, Part, Pictures, Piece, read},
     models::{ModelMaterial, Outside},
+    roads::RoadLook,
+    room::Room,
     sight::height_at,
 };
 
@@ -40,6 +42,10 @@ const STEP: f32 = 0.02;
 /// that it can be. In map pixels.
 const HUMP: f32 = 0.06;
 const HIGHEST_HUMP: f32 = 0.45;
+
+/// The colors of a bridge that could be there, and of one that could be removed.
+const PLANNED: Vec3 = Vec3::new(3.2, 1.7, 0.25);
+const MARKED: Vec3 = Vec3::new(2.4, 0.25, 0.15);
 
 pub struct BridgesPlugin;
 
@@ -68,15 +74,33 @@ pub fn missing_parts(files: &ModelFiles) -> impl Iterator<Item = &'static str> {
     NAMES.into_iter().filter(move |name| !has(name))
 }
 
-/// A bridge that is drawn at the moment.
-#[derive(Component)]
-pub struct Bridge;
+/// A bridge that the program has put on the map. Roads use it if it is on their way. Where there
+/// is none, they bring their own ones along.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[require(Transform, Visibility, Room)]
+pub struct Bridge {
+    pub crossing: Crossing,
+    pub look: RoadLook,
+}
 
-/// All places that there should be a bridge at, and those that there are.
+impl Bridge {
+    pub fn new(crossing: Crossing) -> Self {
+        Self {
+            crossing,
+            look: RoadLook::Built,
+        }
+    }
+}
+
+/// The stones of a bridge that is drawn at the moment, whoever it belongs to.
+#[derive(Component)]
+pub struct Span;
+
+/// All bridges that there should be, and those that are drawn.
 #[derive(Resource, Default)]
 pub struct Bridges {
-    pub wanted: Vec<Crossing>,
-    built: HashMap<[u32; 2], Entity>,
+    pub wanted: Vec<(Crossing, RoadLook)>,
+    built: HashMap<([u32; 2], RoadLook), Entity>,
     /// Which version of the models they were made with.
     version: u32,
 }
@@ -162,9 +186,9 @@ pub fn build_bridges(
         built,
         version,
     } = bridges.bypass_change_detection();
-    let key = |crossing: &Crossing| crossing.middle.to_array().map(f32::to_bits);
+    let key = |(crossing, look): &(Crossing, RoadLook)| (crossing.key(), *look);
     let is_new = *version != models.version;
-    let keys: HashSet<[u32; 2]> = wanted.iter().map(key).collect();
+    let keys: HashSet<_> = wanted.iter().map(key).collect();
     built.retain(|key, bridge| {
         let stays = !is_new && keys.contains(key);
         if !stays {
@@ -173,10 +197,17 @@ pub fn build_bridges(
         stays
     });
     *version = models.version;
-    for crossing in wanted {
-        if built.contains_key(&key(crossing)) {
+    for bridge in wanted {
+        let key = key(bridge);
+        if built.contains_key(&key) {
             continue;
         }
+        let (crossing, look) = bridge;
+        let tint = match look {
+            RoadLook::Built => Vec3::ONE,
+            RoadLook::Planned => PLANNED,
+            RoadLook::Marked => MARKED,
+        };
         let Some((pieces, highest)) = put_together(crossing, &models, &map) else {
             // The models aren't there yet.
             return;
@@ -189,7 +220,7 @@ pub fn build_bridges(
         );
         let bridge = commands.spawn((
             Name::new("Bridge"),
-            Bridge,
+            Span,
             Transform::from_translation(to_world(origin, map.size())),
             Visibility::default(),
         ));
@@ -204,13 +235,13 @@ pub fn build_bridges(
             });
             commands.spawn((
                 ChildOf(bridge),
-                Mesh3d(meshes.add(piece.mesh(|_: Part| Vec3::ONE))),
+                Mesh3d(meshes.add(piece.mesh(|_: Part| tint))),
                 MeshMaterial3d(material.clone()),
                 bounds,
                 NoAutoAabb,
             ));
         }
-        built.insert(key(crossing), bridge);
+        built.insert(key, bridge);
     }
 }
 
@@ -475,6 +506,7 @@ mod tests {
             middle: one.middle + 8.0 * Vec2::Y,
             ..one
         };
+        let look = RoadLook::Built;
         let mut world = World::new();
         world.insert_resource(Viewpoint::new(map.size(), map.size()));
         world.insert_resource(map);
@@ -483,13 +515,13 @@ mod tests {
         world.init_resource::<Assets<ModelMaterial>>();
         world.insert_resource(Bridges {
             // Two roads can share one.
-            wanted: vec![one, other, one.turned()],
+            wanted: vec![(one, look), (other, look), (one.turned(), look)],
             ..default()
         });
         let build = world.register_system(build_bridges);
         let count = |world: &mut World| {
             world.run_system(build).unwrap();
-            let mut bridges = world.query_filtered::<Entity, With<Bridge>>();
+            let mut bridges = world.query_filtered::<Entity, With<Span>>();
             let bridges: Vec<Entity> = bridges.iter(world).collect();
             bridges
         };
@@ -498,13 +530,17 @@ mod tests {
         world.insert_resource(models());
         let both = count(&mut world);
         assert_eq!(both.len(), 2);
-        world.resource_mut::<Bridges>().wanted = vec![other];
+        world.resource_mut::<Bridges>().wanted = vec![(other, look)];
         let left = count(&mut world);
         assert!(left.len() == 1 && both.contains(&left[0]));
+        // It gets another color before it goes.
+        world.resource_mut::<Bridges>().wanted = vec![(other, RoadLook::Marked)];
+        let marked = count(&mut world);
+        assert!(marked.len() == 1 && marked != left);
         // A model has changed.
         world.resource_mut::<BridgeModels>().version += 1;
         let new = count(&mut world);
-        assert!(new.len() == 1 && new != left);
+        assert!(new.len() == 1 && new != marked);
         world.resource_mut::<Bridges>().wanted.clear();
         assert!(count(&mut world).is_empty());
         assert!(!world.resource::<Bridges>().is_needed());

@@ -13,7 +13,7 @@ use std::{
 use bevy::{math::DVec2, prelude::*};
 
 use crate::{
-    crossing::Crossing,
+    crossing::{Crossing, is_too_wide},
     region::{RegionId, RegionKind, RegionMap},
     road_land::RoadLand,
 };
@@ -32,6 +32,9 @@ const BEYOND_POCKET: f32 = 40.0;
 
 /// How many places along a river there are to choose from for a bridge.
 const PLACES: usize = 40;
+
+/// How far around a bridge others can depend on it, in map pixels.
+const NEARBY: f32 = 20.0;
 
 /// How far around a joint the direction of an edge depends on, in map pixels.
 const AROUND: f32 = 3.5;
@@ -141,6 +144,18 @@ impl Gate {
     }
 }
 
+/// Why there can't be a bridge at a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoBridge {
+    /// There is no lake or river.
+    NoWater,
+    TooWide,
+    /// There has to be solid and even ground on both sides, and the water has to go on.
+    NoGround,
+    /// There is another one already.
+    TooClose,
+}
+
 /// What there is to know about a region.
 #[derive(Debug, Default)]
 pub struct District {
@@ -148,18 +163,22 @@ pub struct District {
     pub area: IRect,
     /// Its middle, unless there is no ground for a road anywhere.
     pub middle: Option<Vec2>,
-    /// The regions that one can get to from here, in the order of their numbers.
-    pub neighbors: Vec<RegionId>,
-    /// Where there can be bridges in it. Those at its edges aren't among them.
+    /// The regions that one can get to from here, not counting the bridges that are there already.
+    neighbors: Vec<RegionId>,
+    /// Where roads can build bridges in it. Those at its edges aren't among them.
     crossings: OnceLock<Vec<Crossing>>,
 }
 
-/// All joints on a map. They only depend on the map.
+/// All joints on a map. They only depend on the map, and on the bridges that are there before
+/// there are any roads.
 pub struct RoadMap {
     pub land: RoadLand,
     regions: Arc<RegionMap>,
     districts: HashMap<RegionId, District>,
     gates: HashMap<Joint, Gate>,
+    /// Those bridges, and the edges that they lead over.
+    built: Vec<Crossing>,
+    built_gates: HashMap<Joint, Gate>,
 }
 
 /// The pixels of a region: how many there are, all of them added up, and their area.
@@ -247,7 +266,100 @@ impl RoadMap {
             regions,
             districts,
             gates,
+            built: Vec::new(),
+            built_gates: HashMap::new(),
         }
+    }
+
+    /// Says which bridges there are already. Roads don't need others there. Returns the regions
+    /// where they could take another way because of that.
+    pub fn set_bridges(&mut self, mut built: Vec<Crossing>) -> HashSet<RegionId> {
+        built.sort_by(|a, b| {
+            let [a, b] = [a, b].map(|it| it.middle);
+            a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
+        });
+        let new = built.iter().filter(|it| !self.built.contains(it));
+        let gone = self.built.iter().filter(|it| !built.contains(it));
+        let changed: Vec<Vec2> = new.chain(gone).map(|it| it.middle).collect();
+        let is_near = |district: &District| {
+            let IRect { min, max } = district.area;
+            let area = Rect::from_corners(min.as_vec2(), max.as_vec2()).inflate(NEARBY);
+            changed.iter().any(|it| area.contains(*it))
+        };
+        let affected = self.districts.iter().filter(|(_, it)| is_near(it));
+        let affected = affected.map(|(region, _)| *region).collect();
+
+        self.built_gates.clear();
+        for bridge in &built {
+            let [Some(one), Some(other)] = bridge.ends().map(|end| self.region_at(end)) else {
+                continue;
+            };
+            let are_known = [one, other].map(|it| self.districts.contains_key(&it));
+            if one == other || are_known != [true; 2] {
+                continue;
+            }
+            let bridge = match one.raw() < other.raw() {
+                true => *bridge,
+                false => bridge.turned(),
+            };
+            let gate = Gate {
+                place: bridge.middle,
+                ahead: bridge.ahead,
+                bridge: Some(bridge),
+            };
+            // Of several bridges, the one that is the closest to the middle of the edge counts.
+            let edge = Joint::edge(one, other);
+            let middle = self.gates.get(&edge).map(|gate| gate.place);
+            let away = |gate: &Gate| middle.map_or(0.0, |middle| gate.place.distance(middle));
+            let before = self.built_gates.get(&edge);
+            if before.is_none_or(|before| away(&gate) < away(before)) {
+                self.built_gates.insert(edge, gate);
+            }
+        }
+        self.built = built;
+        affected
+    }
+
+    /// Whether a bridge is one of those that are there already.
+    pub fn is_built(&self, bridge: &Crossing) -> bool {
+        self.built.iter().any(|it| it.key() == bridge.key())
+    }
+
+    /// The best bridge close to a place, no further away than `reach`. Nothing can be built where
+    /// it isn't free.
+    pub fn bridge_at(
+        &self,
+        place: Vec2,
+        reach: f32,
+        is_free: impl Fn(Vec2) -> bool,
+    ) -> Result<Crossing, NoBridge> {
+        let steps = (2.0 * reach).ceil() as i32;
+        let around = (-steps..=steps).flat_map(|y| (-steps..=steps).map(move |x| (x, y)));
+        let water = around
+            .map(|(x, y)| Vec2::new(x as f32, y as f32) / 2.0)
+            .filter(|step| step.length() <= reach && self.land.inside_fresh(place + step) > 0.05)
+            .min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
+        let water = place + water.ok_or(NoBridge::NoWater)?;
+
+        let is_solid = |end: &Vec2| {
+            let region = self.region_at(*end);
+            region.is_some_and(|it| self.districts.contains_key(&it) && self.is_open(it, *end))
+                && is_free(*end)
+        };
+        let can_stand = |it: &Crossing| it.ends().iter().all(is_solid);
+        let has_room = |it: &Crossing| !self.built.iter().any(|other| other.is_close(it));
+        let best = |is_fine: &dyn Fn(&Crossing) -> bool| {
+            Crossing::all(&self.land, std::iter::once(water), &[], is_fine).pop()
+        };
+        best(&|it| can_stand(it) && has_room(it)).ok_or_else(|| {
+            if best(&can_stand).is_some() {
+                NoBridge::TooClose
+            } else if is_too_wide(&self.land, water) {
+                NoBridge::TooWide
+            } else {
+                NoBridge::NoGround
+            }
+        })
     }
 
     /// Whether there are any regions that roads could connect.
@@ -271,7 +383,22 @@ impl RoadMap {
     }
 
     pub fn gate(&self, edge: Joint) -> Option<&Gate> {
-        self.gates.get(&edge)
+        self.built_gates
+            .get(&edge)
+            .or_else(|| self.gates.get(&edge))
+    }
+
+    /// The regions that one can get to from another one, in the order of their numbers.
+    pub fn neighbors(&self, region: RegionId) -> Vec<RegionId> {
+        let district = self.district(region);
+        let mut neighbors = district.map_or(Vec::new(), |it| it.neighbors.clone());
+        for neighbor in self.built_gates.keys().filter_map(|it| it.beyond(region)) {
+            if !neighbors.contains(&neighbor) {
+                neighbors.push(neighbor);
+            }
+        }
+        neighbors.sort_unstable_by_key(|it| it.raw());
+        neighbors
     }
 
     /// Whether a road through a region can be at a place.
@@ -280,8 +407,22 @@ impl RoadMap {
         pixel.is_some_and(|it| self.regions.ids()[it] == region && self.land.effort(it).is_some())
     }
 
-    /// Where there can be bridges in a region. All roads there share them.
-    pub fn crossings(&self, region: RegionId) -> &[Crossing] {
+    /// The bridges that roads in a region can use or build, and how much that takes.
+    pub fn crossings(&self, region: RegionId) -> Vec<(Crossing, f32)> {
+        let is_inside = |it: &&Crossing| {
+            let ends = it.ends().map(|end| self.region_at(end));
+            ends == [Some(region); 2]
+        };
+        let built = self.built.iter().filter(is_inside);
+        let built = built.map(|it| (*it, it.length()));
+        let others = self.places_for_bridges(region).iter();
+        let others = others.filter(|it| !self.built.iter().any(|other| other.is_close(it)));
+        let others = others.map(|it| (*it, it.toll(&self.land)));
+        built.chain(others).collect()
+    }
+
+    /// Where roads can build bridges in a region. All of them share these places.
+    fn places_for_bridges(&self, region: RegionId) -> &[Crossing] {
         let Some(district) = self.district(region) else {
             return &[];
         };
@@ -294,7 +435,8 @@ impl RoadMap {
                 inside > 0.0 && inside < 1.5 && self.region_at(*place) == Some(region)
             });
             let edges = district.neighbors.iter().map(|it| Joint::edge(region, *it));
-            let there: Vec<Crossing> = edges.filter_map(|edge| self.gate(edge)?.bridge).collect();
+            let gates = edges.filter_map(|edge| self.gates.get(&edge));
+            let there: Vec<Crossing> = gates.filter_map(|gate| gate.bridge).collect();
             Crossing::all(&self.land, shores, &there, |crossing| {
                 crossing.ends().iter().all(|end| self.is_open(region, *end))
             })
@@ -307,7 +449,8 @@ impl RoadMap {
             return Vec::new();
         };
         let middle = district.middle.map(|_| Joint::Middle(region));
-        let edges = district.neighbors.iter().map(|it| Joint::edge(region, *it));
+        let neighbors = self.neighbors(region).into_iter();
+        let edges = neighbors.map(|it| Joint::edge(region, it));
         middle.into_iter().chain(edges).collect()
     }
 
@@ -505,7 +648,7 @@ mod tests {
         let pass = map.gate(edge(2, 5)).unwrap();
         assert!(pass.place.distance(Vec2::new(64.0, 40.0)) < 2.0);
 
-        let neighbors = |number| map.district(region(number)).unwrap().neighbors.clone();
+        let neighbors = |number| map.neighbors(region(number));
         // The lake in between is too wide.
         assert_eq!(neighbors(1), [region(2)]);
         assert_eq!(neighbors(2), [1, 3, 5].map(region));
@@ -541,11 +684,86 @@ mod tests {
         assert!(map.crossings(region(2)).is_empty());
         let crossings = map.crossings(region(3));
         assert!(crossings.len() > 2);
-        for crossing in crossings {
+        for (crossing, _) in crossings {
             assert!((crossing.middle.x - 93.0).abs() < 0.5);
             let ends = crossing.ends();
             assert!(ends.iter().all(|end| map.is_open(region(3), *end)));
         }
+    }
+
+    #[test]
+    fn says_why_there_is_no_bridge() {
+        let map = road_map(&five_regions());
+        let at = |x, y| map.bridge_at(Vec2::new(x, y), 2.0, |_| true);
+        let bridge = at(94.0, 20.0).unwrap();
+        assert!(bridge.middle.distance(Vec2::new(93.0, 20.0)) < 2.0);
+        assert_eq!(at(20.0, 15.0), Err(NoBridge::NoWater));
+        assert_eq!(at(20.0, 40.0), Err(NoBridge::TooWide));
+        // The mountains are too close to the river there.
+        let is_high = |place: Vec2| place.x > 32.0;
+        let river = |place: Vec2| 1.5 - (place.x - 30.0).abs();
+        let gorge = flat_map(UVec2::new(60, 60), river, is_high, |_| 1);
+        let gorge = road_map(&gorge).bridge_at(Vec2::splat(30.0), 2.0, |_| true);
+        assert_eq!(gorge, Err(NoBridge::NoGround));
+        let nowhere = map.bridge_at(Vec2::new(94.0, 20.0), 2.0, |_| false);
+        assert_eq!(nowhere, Err(NoBridge::NoGround));
+    }
+
+    #[test]
+    fn bridges_move_the_joints() {
+        let mut map = road_map(&five_regions());
+        let before = *map.gate(edge(1, 2)).unwrap();
+        let at = |map: &RoadMap, x, y| map.bridge_at(Vec2::new(x, y), 2.0, |_| true).unwrap();
+        let [far, near, inside] = [(40.0, 5.0), (40.0, 14.0), (93.0, 30.0)];
+        let [far, near, inside] = [far, near, inside].map(|(x, y)| at(&map, x, y));
+        assert_eq!(
+            map.crossings(region(3))
+                .iter()
+                .filter(|(it, _)| *it == inside)
+                .count(),
+            0
+        );
+        let affected = map.set_bridges(vec![inside, near.turned(), far]);
+        assert!([1, 2, 3].map(region).iter().all(|it| affected.contains(it)));
+        assert!(affected.len() < 5);
+        assert!([far, near, inside].iter().all(|it| map.is_built(it)));
+
+        // The one closer to the middle counts, whichever way it was built.
+        let gate = *map.gate(edge(1, 2)).unwrap();
+        assert_eq!(gate.place, near.middle);
+        for (here, there) in [(1, 2), (2, 1)] {
+            let (place, _) = gate.seen_from(region(here), region(there));
+            assert_eq!(map.region_at(place), Some(region(here)));
+        }
+        // It takes much less to use a bridge than to build one, and there is only one of them.
+        let crossings = map.crossings(region(3));
+        let (_, toll) = crossings.iter().find(|(it, _)| *it == inside).unwrap();
+        assert!(*toll < 0.5 * inside.toll(&map.land));
+        let close = crossings.iter().filter(|(it, _)| it.is_close(&inside));
+        assert_eq!(close.count(), 1);
+
+        assert!(map.set_bridges(vec![far, inside, near.turned()]).is_empty());
+        assert!(!map.set_bridges(Vec::new()).is_empty());
+        assert_eq!(map.gate(edge(1, 2)), Some(&before));
+    }
+
+    #[test]
+    fn a_bridge_can_open_a_new_way() {
+        // There are mountains along the river, except in the far north.
+        let fresh = |place: Vec2| 1.5 - (place.x - 100.0).abs();
+        let is_high = |place: Vec2| place.y > 10.0 && (place.x - 100.0).abs() < 5.0;
+        let number = |place: Vec2| 1 + usize::from(place.x > 100.0);
+        let map = flat_map(UVec2::new(200, 200), fresh, is_high, number);
+        let mut map = road_map(&map);
+        assert!(map.neighbors(region(1)).is_empty());
+        let bridge = map.bridge_at(Vec2::new(100.0, 5.0), 2.0, |_| true).unwrap();
+        map.set_bridges(vec![bridge]);
+        assert_eq!(map.neighbors(region(1)), [region(2)]);
+        assert_eq!(
+            map.joints(region(2)),
+            [Joint::Middle(region(2)), edge(1, 2)]
+        );
+        assert_eq!(map.place(edge(1, 2)), Some(bridge.middle));
     }
 
     #[test]

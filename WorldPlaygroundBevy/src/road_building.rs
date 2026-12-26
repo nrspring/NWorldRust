@@ -168,9 +168,6 @@ fn aim(
     roads: Query<(Entity, &Road), With<Laid>>,
 ) {
     let tools = tools.bypass_change_detection();
-    if plans.is_needed != tools.active {
-        plans.is_needed = tools.active;
-    }
     let cursor = pointer
         .position()
         .filter(|_| tools.active && pointer.is_on_map());

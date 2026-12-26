@@ -138,10 +138,7 @@ impl Crossing {
     ) -> Vec<Self> {
         let mut found = Vec::new();
         for shore in shores {
-            let directions = (0..DIRECTIONS).map(|number| {
-                let turn = number as f32 / DIRECTIONS as f32 * std::f32::consts::PI;
-                Vec2::from_angle(turn)
-            });
+            let directions = (0..DIRECTIONS).map(direction);
             let crossings = directions.filter_map(|ahead| Self::straight(land, shore, ahead));
             let rated = crossings
                 .filter(&is_fine)
@@ -179,6 +176,16 @@ impl Crossing {
         6.0 + 3.0 * self.width + 1.5 * (rise.max(fall) + (rise - fall).abs())
     }
 
+    /// How long the bridge is from one end to the other, in map pixels.
+    pub fn length(&self) -> f32 {
+        2.0 * (self.reach + END)
+    }
+
+    /// What tells it apart from all others on the map. It is the same from both sides.
+    pub fn key(&self) -> [u32; 2] {
+        self.middle.to_array().map(f32::to_bits)
+    }
+
     /// How high the water is, in map pixels.
     pub fn water(&self, land: &RoadLand) -> f32 {
         let places = [-0.4, 0.0, 0.4].map(|share| self.middle + share * self.width * self.ahead);
@@ -206,7 +213,7 @@ impl Crossing {
     }
 
     /// Whether there is not enough room for both.
-    fn is_close(&self, other: &Self) -> bool {
+    pub fn is_close(&self, other: &Self) -> bool {
         let far = self.reach + other.reach + 2.0 * END + APART;
         if self.middle.distance(other.middle) > far {
             return false;
@@ -237,6 +244,22 @@ fn arches_over(width: f32) -> Vec<Arch> {
     let side = || std::iter::repeat_n(Arch::Single, pairs);
     let middle = std::iter::repeat_n(Arch::Wide, count);
     side().chain(middle).chain(side()).collect()
+}
+
+/// Whether the water at a place is too wide for a bridge in all directions.
+pub fn is_too_wide(land: &RoadLand, water: Vec2) -> bool {
+    let mut directions = (0..DIRECTIONS).map(direction);
+    directions.all(|ahead| {
+        let ways = [ahead, -ahead].map(|ahead| shore(land, water, ahead));
+        let [Some(there), Some(back)] = ways else {
+            return true;
+        };
+        there + back >= LONGEST
+    })
+}
+
+fn direction(number: usize) -> Vec2 {
+    Vec2::from_angle(number as f32 / DIRECTIONS as f32 * std::f32::consts::PI)
 }
 
 /// How far it is from a place in the water to the shore, unless that is too far.

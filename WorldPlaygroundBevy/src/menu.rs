@@ -1,10 +1,11 @@
-//! What is at the top of the window: a button to open a map, others for putting models, cities and
-//! roads on it, and one for an explanation of how to move around.
+//! What is at the top of the window: a button to open a map, others for putting models, cities,
+//! roads and bridges on it, and one for an explanation of how to move around.
 
 use bevy::{input_focus::tab_navigation::TabGroup, prelude::*, ui_widgets::Activate};
 use world_view_bevy::{
     controls::explain_controls,
     map::WorldMap,
+    roads::RoadPlans,
     widgets::{
         CoversMap, GAP, Lit, Look, MUTED, PAPER, WARNING, bold, button, chevron, panel, shadow,
         text,
@@ -12,7 +13,8 @@ use world_view_bevy::{
 };
 
 use crate::{
-    city_menu,
+    bridge_building::BridgeTools,
+    bridge_menu, city_menu,
     files::{ChooseMap, MapFile},
     founding::Founding,
     model_menu,
@@ -46,6 +48,7 @@ enum Menu {
     Models,
     Cities,
     Roads,
+    Bridges,
     Controls,
 }
 
@@ -98,6 +101,7 @@ fn spawn_menus(mut commands: Commands) {
                         (Menu::Models, "Models"),
                         (Menu::Cities, "Cities"),
                         (Menu::Roads, "Roads"),
+                        (Menu::Bridges, "Bridges"),
                         (Menu::Controls, "Controls"),
                     ] {
                         bar.spawn((button(Look::Menu), shadow(), MenuButton(menu)))
@@ -126,6 +130,9 @@ fn spawn_menus(mut commands: Commands) {
                 .spawn((MenuPanel(Menu::Roads), panel(WIDTH)))
                 .with_children(road_menu::fill);
             column
+                .spawn((MenuPanel(Menu::Bridges), panel(WIDTH)))
+                .with_children(bridge_menu::fill);
+            column
                 .spawn((MenuPanel(Menu::Controls), panel(WIDTH)))
                 .with_children(explain_controls);
         });
@@ -138,6 +145,8 @@ fn show_menus(
     mut tools: ResMut<Tools>,
     mut founding: ResMut<Founding>,
     mut roads: ResMut<RoadTools>,
+    mut bridges: ResMut<BridgeTools>,
+    mut plans: ResMut<RoadPlans>,
     mut commands: Commands,
 ) {
     for (button, MenuButton(menu)) in &buttons {
@@ -157,6 +166,8 @@ fn show_menus(
     tools.active = open.0 == Some(Menu::Models);
     founding.active = open.0 == Some(Menu::Cities);
     roads.active = open.0 == Some(Menu::Roads);
+    bridges.active = open.0 == Some(Menu::Bridges);
+    plans.is_needed = roads.active || bridges.active;
 }
 
 fn show_message(

@@ -3,6 +3,8 @@
 //!
 //! A map can also be opened right at the start, by giving its file as an argument.
 
+mod bridge_building;
+mod bridge_menu;
 mod city_menu;
 mod files;
 mod founding;
@@ -14,6 +16,8 @@ mod road_menu;
 mod road_net;
 
 use bevy::prelude::*;
+use bridge_building::BridgeBuildingPlugin;
+use bridge_menu::BridgeMenuPlugin;
 use city_menu::CityMenuPlugin;
 use files::FilesPlugin;
 use founding::FoundingPlugin;
@@ -44,8 +48,11 @@ fn main() {
                 PlacingPlugin,
                 FoundingPlugin,
                 RoadBuildingPlugin,
+                BridgeBuildingPlugin,
             ),
-            (MenuPlugin, ModelMenuPlugin, CityMenuPlugin, RoadMenuPlugin),
+            MenuPlugin,
+            (ModelMenuPlugin, CityMenuPlugin),
+            (RoadMenuPlugin, BridgeMenuPlugin),
             FpsPlugin,
         ))
         .run();
