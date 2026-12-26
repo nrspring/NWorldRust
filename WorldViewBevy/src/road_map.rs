@@ -1,13 +1,17 @@
 //! Where roads can go. They lead from the middle of a region to the middle of one of its edges,
-//! or from one of its edges to another one. Such places are called joints. Where two roads have
-//! the same joint, they are connected.
+//! or from one of its edges to another one. The bridges that the program has built are such
+//! places too. All of them are called joints. Where two roads have the same joint, they are
+//! connected.
+//!
+//! Roads never build bridges. An edge that runs along a river, with no dry way across it, only
+//! has a joint once there is a bridge over it.
 //!
 //! So a road is nothing but the numbers of a few regions. `road_course.rs` finds out how it gets
 //! from one joint to the other.
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 
 use bevy::{math::DVec2, prelude::*};
@@ -22,16 +26,13 @@ use crate::{
 /// easier to build on. In map pixels, for each unit of effort.
 const WORTH: f32 = 1.2;
 
-/// How much further it can be if that saves a bridge.
-const BRIDGE: f32 = 3.0;
+/// How much further it can be if a road can go straight on from there.
+const BLOCKED: f32 = 3.0;
 
 /// Ground that is surrounded by water or mountains is of no use if it has fewer map pixels, and
 /// it only becomes a joint if there is nothing within this distance.
 const POCKET: usize = 60;
 const BEYOND_POCKET: f32 = 40.0;
-
-/// How many places along a river there are to choose from for a bridge.
-const PLACES: usize = 40;
 
 /// How far around a bridge others can depend on it, in map pixels.
 const NEARBY: f32 = 20.0;
@@ -46,6 +47,9 @@ pub enum Joint {
     Middle(RegionId),
     /// The middle of the edge between two regions, the one with the lower number first.
     Edge(RegionId, RegionId),
+    /// A bridge that is there already: what tells it apart from the others, and the regions at its
+    /// ends, the one with the lower number first. Both can be the same.
+    Bridge([u32; 2], RegionId, RegionId),
 }
 
 impl Joint {
@@ -53,6 +57,21 @@ impl Joint {
         match one.raw() < other.raw() {
             true => Self::Edge(one, other),
             false => Self::Edge(other, one),
+        }
+    }
+
+    fn bridge(bridge: &Crossing, one: RegionId, other: RegionId) -> Self {
+        match one.raw() < other.raw() {
+            true => Self::Bridge(bridge.key(), one, other),
+            false => Self::Bridge(bridge.key(), other, one),
+        }
+    }
+
+    /// The regions that one can get to from there. If it is only one, it is there twice.
+    pub fn regions(self) -> [RegionId; 2] {
+        match self {
+            Self::Middle(region) => [region; 2],
+            Self::Edge(one, other) | Self::Bridge(_, one, other) => [one, other],
         }
     }
 
@@ -64,60 +83,53 @@ impl Joint {
             _ => None,
         }
     }
+
+    /// Roads in a region begin at the joint for which this is lower.
+    fn order(self, region: RegionId) -> (u8, u32, u32) {
+        match self {
+            Self::Middle(_) => (0, 0, 0),
+            Self::Bridge([x, y], ..) => (1, x, y),
+            Self::Edge(..) => {
+                let beyond = self.beyond(region).map_or(0, |it| it.raw());
+                (2, u32::from(u16::MAX - beyond), 0)
+            }
+        }
+    }
 }
 
 /// A part of a road. It is in a single region and leads from one joint there to another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Segment {
     pub region: RegionId,
-    /// It ends at the edge to this region.
-    pub neighbor: RegionId,
-    /// It begins at the edge to this one, which has a higher number, or in the middle.
-    pub other: Option<RegionId>,
+    /// It is the same road from both sides, so they are always in the same order.
+    ends: [Joint; 2],
 }
 
 impl Segment {
+    fn new(region: RegionId, mut ends: [Joint; 2]) -> Self {
+        ends.sort_by_key(|joint| joint.order(region));
+        Self { region, ends }
+    }
+
     pub fn to_edge(region: RegionId, neighbor: RegionId) -> Self {
-        Self {
-            region,
-            neighbor,
-            other: None,
-        }
+        let edge = Joint::edge(region, neighbor);
+        Self::new(region, [Joint::Middle(region), edge])
     }
 
     pub fn across(region: RegionId, one: RegionId, other: RegionId) -> Self {
-        let (low, high) = match one.raw() < other.raw() {
-            true => (one, other),
-            false => (other, one),
-        };
-        Self {
-            region,
-            neighbor: low,
-            other: Some(high),
-        }
+        Self::new(region, [one, other].map(|it| Joint::edge(region, it)))
     }
 
     /// The one that connects two joints, if they belong to the same region.
     pub fn between(one: Joint, other: Joint) -> Option<Self> {
-        match (one, other) {
-            (Joint::Middle(region), edge) | (edge, Joint::Middle(region)) => {
-                Some(Self::to_edge(region, edge.beyond(region)?))
-            }
-            (Joint::Edge(a, b), edge) if one != other => [a, b].into_iter().find_map(|region| {
-                let [from, to] = [one, edge].map(|it| it.beyond(region));
-                Some(Self::across(region, from?, to?))
-            }),
-            _ => None,
-        }
+        let mut regions = one.regions().into_iter();
+        let region = regions.find(|it| other.regions().contains(it))?;
+        (one != other).then(|| Self::new(region, [one, other]))
     }
 
     /// Where it begins and where it ends.
     pub fn ends(&self) -> [Joint; 2] {
-        let first = match self.other {
-            None => Joint::Middle(self.region),
-            Some(other) => Joint::edge(self.region, other),
-        };
-        [first, Joint::edge(self.region, self.neighbor)]
+        self.ends
     }
 }
 
@@ -127,7 +139,7 @@ pub struct Gate {
     pub place: Vec2,
     /// The direction from the region with the lower number to the other one.
     pub ahead: Vec2,
-    /// If the edge runs along a river, there is a bridge.
+    /// If the edge runs along a river, the bridge that leads over it.
     pub bridge: Option<Crossing>,
 }
 
@@ -165,18 +177,17 @@ pub struct District {
     pub middle: Option<Vec2>,
     /// The regions that one can get to from here, not counting the bridges that are there already.
     neighbors: Vec<RegionId>,
-    /// Where roads can build bridges in it. Those at its edges aren't among them.
-    crossings: OnceLock<Vec<Crossing>>,
 }
 
-/// All joints on a map. They only depend on the map, and on the bridges that are there before
-/// there are any roads.
+/// All joints on a map. They only depend on the map, and on the bridges that have been built.
 pub struct RoadMap {
     pub land: RoadLand,
     regions: Arc<RegionMap>,
     districts: HashMap<RegionId, District>,
     gates: HashMap<Joint, Gate>,
-    /// Those bridges, and the edges that they lead over.
+    /// The place that is halfway along each edge.
+    halfways: HashMap<Joint, Vec2>,
+    /// Those bridges, and the edges that only they lead over.
     built: Vec<Crossing>,
     built_gates: HashMap<Joint, Gate>,
 }
@@ -233,9 +244,13 @@ impl RoadMap {
             land: &land,
             region_at: &|place| Some(ids[land.pixel_at(place)?]),
         };
+        let halfways: HashMap<Joint, Vec2> = borders
+            .iter()
+            .map(|(edge, border)| (*edge, halfway(border)))
+            .collect();
         let gates: HashMap<Joint, Gate> = borders
             .iter()
-            .filter_map(|(edge, border)| Some((*edge, finder.gate(*edge, border)?)))
+            .filter_map(|(edge, border)| Some((*edge, finder.gate(border, halfways[edge])?)))
             .collect();
         let mut districts: HashMap<RegionId, District> = extents
             .into_iter()
@@ -266,13 +281,14 @@ impl RoadMap {
             regions,
             districts,
             gates,
+            halfways,
             built: Vec::new(),
             built_gates: HashMap::new(),
         }
     }
 
-    /// Says which bridges there are already. Roads don't need others there. Returns the regions
-    /// where they could take another way because of that.
+    /// Says which bridges there are. Returns the regions where roads could take another way
+    /// because of that.
     pub fn set_bridges(&mut self, mut built: Vec<Crossing>) -> HashSet<RegionId> {
         built.sort_by(|a, b| {
             let [a, b] = [a, b].map(|it| it.middle);
@@ -289,35 +305,68 @@ impl RoadMap {
         let affected = self.districts.iter().filter(|(_, it)| is_near(it));
         let affected = affected.map(|(region, _)| *region).collect();
 
-        self.built_gates.clear();
-        for bridge in &built {
-            let [Some(one), Some(other)] = bridge.ends().map(|end| self.region_at(end)) else {
+        self.built = built;
+        let mut gates: HashMap<Joint, Gate> = HashMap::new();
+        for joint in self.built.iter().filter_map(|it| self.joint_of(it)) {
+            let [one, other] = joint.regions();
+            let Some(bridge) = self.bridge(joint).filter(|_| one != other) else {
                 continue;
-            };
-            let are_known = [one, other].map(|it| self.districts.contains_key(&it));
-            if one == other || are_known != [true; 2] {
-                continue;
-            }
-            let bridge = match one.raw() < other.raw() {
-                true => *bridge,
-                false => bridge.turned(),
             };
             let gate = Gate {
                 place: bridge.middle,
                 ahead: bridge.ahead,
                 bridge: Some(bridge),
             };
-            // Of several bridges, the one that is the closest to the middle of the edge counts.
+            // A bridge never takes a dry way away. Of several bridges, the one that is the closest
+            // to the middle of the edge counts.
             let edge = Joint::edge(one, other);
-            let middle = self.gates.get(&edge).map(|gate| gate.place);
-            let away = |gate: &Gate| middle.map_or(0.0, |middle| gate.place.distance(middle));
-            let before = self.built_gates.get(&edge);
+            if self.gates.contains_key(&edge) {
+                continue;
+            }
+            let middle = self.halfways.get(&edge);
+            let away = |gate: &Gate| middle.map_or(0.0, |middle| gate.place.distance(*middle));
+            let before = gates.get(&edge);
             if before.is_none_or(|before| away(&gate) < away(before)) {
-                self.built_gates.insert(edge, gate);
+                gates.insert(edge, gate);
             }
         }
-        self.built = built;
+        self.built_gates = gates;
         affected
+    }
+
+    /// The joint of a bridge that is there already, as long as roads can get to both of its ends.
+    pub fn joint_of(&self, bridge: &Crossing) -> Option<Joint> {
+        let [one, other] = bridge.ends().map(|end| {
+            let region = self.region_at(end)?;
+            self.districts.contains_key(&region).then_some(region)
+        });
+        let joint = Joint::bridge(bridge, one?, other?);
+        self.is_built(bridge).then_some(joint)
+    }
+
+    /// The bridge of a joint. It leads from the region with the lower number to the other one.
+    pub fn bridge(&self, joint: Joint) -> Option<Crossing> {
+        let Joint::Bridge(key, first, _) = joint else {
+            return None;
+        };
+        let bridge = self.built.iter().find(|it| it.key() == key)?;
+        let [start, _] = bridge.ends();
+        Some(match self.region_at(start) == Some(first) {
+            true => *bridge,
+            false => bridge.turned(),
+        })
+    }
+
+    /// The joint that a road really leads to: at some edges, that is a bridge.
+    pub fn at_bridge(&self, joint: Joint) -> Joint {
+        let bridge = self.built_gates.get(&joint).and_then(|gate| gate.bridge);
+        let bridge = bridge.and_then(|bridge| self.joint_of(&bridge));
+        bridge.unwrap_or(joint)
+    }
+
+    /// The bridges that there are.
+    pub fn built(&self) -> &[Crossing] {
+        &self.built
     }
 
     /// Whether a bridge is one of those that are there already.
@@ -407,40 +456,13 @@ impl RoadMap {
         pixel.is_some_and(|it| self.regions.ids()[it] == region && self.land.effort(it).is_some())
     }
 
-    /// The bridges that roads in a region can use or build, and how much that takes.
-    pub fn crossings(&self, region: RegionId) -> Vec<(Crossing, f32)> {
-        let is_inside = |it: &&Crossing| {
+    /// The bridges that lead from one part of a region to another one.
+    pub fn bridges_inside(&self, region: RegionId) -> impl Iterator<Item = Crossing> {
+        let is_inside = move |it: &Crossing| {
             let ends = it.ends().map(|end| self.region_at(end));
             ends == [Some(region); 2]
         };
-        let built = self.built.iter().filter(is_inside);
-        let built = built.map(|it| (*it, it.length()));
-        let others = self.places_for_bridges(region).iter();
-        let others = others.filter(|it| !self.built.iter().any(|other| other.is_close(it)));
-        let others = others.map(|it| (*it, it.toll(&self.land)));
-        built.chain(others).collect()
-    }
-
-    /// Where roads can build bridges in a region. All of them share these places.
-    fn places_for_bridges(&self, region: RegionId) -> &[Crossing] {
-        let Some(district) = self.district(region) else {
-            return &[];
-        };
-        district.crossings.get_or_init(|| {
-            let IRect { min, max } = district.area;
-            let pixels = (min.y..max.y).flat_map(|y| (min.x..max.x).map(move |x| (x, y)));
-            let places = pixels.map(|(x, y)| Vec2::new(x as f32, y as f32) + 0.5);
-            let shores = places.filter(|place| {
-                let inside = self.land.inside_fresh(*place);
-                inside > 0.0 && inside < 1.5 && self.region_at(*place) == Some(region)
-            });
-            let edges = district.neighbors.iter().map(|it| Joint::edge(region, *it));
-            let gates = edges.filter_map(|edge| self.gates.get(&edge));
-            let there: Vec<Crossing> = gates.filter_map(|gate| gate.bridge).collect();
-            Crossing::all(&self.land, shores, &there, |crossing| {
-                crossing.ends().iter().all(|end| self.is_open(region, *end))
-            })
-        })
+        self.built.iter().copied().filter(is_inside)
     }
 
     /// All joints of a region.
@@ -451,16 +473,17 @@ impl RoadMap {
         let middle = district.middle.map(|_| Joint::Middle(region));
         let neighbors = self.neighbors(region).into_iter();
         let edges = neighbors.map(|it| Joint::edge(region, it));
-        middle.into_iter().chain(edges).collect()
+        // Where a road over an edge would use a bridge, there is only the joint of the bridge.
+        let edges = edges.filter(|edge| !self.built_gates.contains_key(edge));
+        let bridges = self.built.iter().filter_map(|it| self.joint_of(it));
+        let bridges = bridges.filter(|bridge| bridge.regions().contains(&region));
+        middle.into_iter().chain(edges).chain(bridges).collect()
     }
 
     /// The joints that a segment can lead to from another one.
     pub fn joints_after(&self, joint: Joint) -> Vec<Joint> {
-        let regions = match joint {
-            Joint::Middle(region) => vec![region],
-            Joint::Edge(one, other) => vec![one, other],
-        };
-        let all = regions.into_iter().flat_map(|region| self.joints(region));
+        let regions = joint.regions().into_iter();
+        let all = regions.flat_map(|region| self.joints(region));
         let mut found = HashSet::new();
         all.filter(|it| Segment::between(joint, *it).is_some() && found.insert(*it))
             .collect()
@@ -471,6 +494,7 @@ impl RoadMap {
         match joint {
             Joint::Middle(region) => self.district(region)?.middle,
             Joint::Edge(..) => Some(self.gate(joint)?.place),
+            Joint::Bridge(..) => Some(self.bridge(joint)?.middle),
         }
     }
 }
@@ -529,65 +553,31 @@ impl Finder<'_> {
         BEYOND_POCKET * pockets.count() as f32
     }
 
-    /// The best place to get from one region to the other, close to the middle of the edge.
-    fn gate(&self, edge: Joint, border: &[Border]) -> Option<Gate> {
-        let Joint::Edge(first, second) = edge else {
-            return None;
-        };
-        let halfway = halfway(border);
-        let mut rated: Vec<(f32, Gate)> = Vec::new();
-        let mut wet: Vec<&Border> = Vec::new();
-        for it in border {
-            let (place, ahead) = *it;
-            let sides = [-0.5, 0.5].map(|side| place + side * ahead);
+    /// The best place to get from one region to the other on dry land, close to the middle of
+    /// the edge.
+    fn gate(&self, border: &[Border], halfway: Vec2) -> Option<Gate> {
+        let rated = border.iter().filter_map(|(place, ahead)| {
+            let sides = [-0.5, 0.5].map(|side| *place + side * *ahead);
             let [one, other] = sides.map(|side| self.land.effort_at(side));
-            if let (Some(one), Some(other)) = (one, other)
-                && self.land.climb(sides[0], sides[1]).is_some()
-            {
-                let gate = Gate {
-                    place,
-                    ahead: direction_at(border, place),
-                    bridge: None,
-                };
-                // A road goes straight ahead for a while.
-                let ahead = [-1.0, 1.0].map(|side| place + side * gate.ahead);
-                let blocked = ahead
-                    .iter()
-                    .filter(|it| self.land.effort_at(**it).is_none());
-                let away = place.distance(halfway)
-                    + WORTH * (one + other) / 2.0
-                    + BRIDGE * blocked.count() as f32
-                    + self.blocked(sides);
-                rated.push((away, gate));
-            } else if sides
-                .iter()
-                .any(|side| self.land.inside_fresh(*side) > -0.5)
-            {
-                wet.push(it);
-            }
-        }
-        // Those closest to the middle are enough.
-        wet.sort_by(|(a, _), (b, _)| a.distance(halfway).total_cmp(&b.distance(halfway)));
-        for (place, _) in wet.into_iter().take(PLACES) {
-            let ahead = direction_at(border, *place);
-            let bridge = Crossing::near(self.land, *place, ahead, |bridge| {
-                bridge.ends().map(self.region_at) == [Some(first), Some(second)]
-            });
-            let Some(bridge) = bridge else {
-                continue;
-            };
-            let efforts = bridge.ends().map(|end| self.land.effort_at(end));
-            let effort = efforts.into_iter().flatten().sum::<f32>() / 2.0;
+            let (one, other) = (one?, other?);
+            self.land.climb(sides[0], sides[1])?;
             let gate = Gate {
-                place: bridge.middle,
-                ahead: bridge.ahead,
-                bridge: Some(bridge),
+                place: *place,
+                ahead: direction_at(border, *place),
+                bridge: None,
             };
-            let away =
-                bridge.middle.distance(halfway) + WORTH * effort + self.blocked(bridge.ends());
-            rated.push((away + BRIDGE + bridge.width, gate));
-        }
-        let best = rated.into_iter().min_by(|(a, _), (b, _)| a.total_cmp(b));
+            // A road goes straight ahead for a while.
+            let ahead = [-1.0, 1.0].map(|side| *place + side * gate.ahead);
+            let blocked = ahead
+                .iter()
+                .filter(|it| self.land.effort_at(**it).is_none());
+            let away = place.distance(halfway)
+                + WORTH * (one + other) / 2.0
+                + BLOCKED * blocked.count() as f32
+                + self.blocked(sides);
+            Some((away, gate))
+        });
+        let best = rated.min_by(|(a, _), (b, _)| a.total_cmp(b));
         best.map(|(_, gate)| gate)
     }
 }
@@ -649,22 +639,26 @@ mod tests {
         assert!(pass.place.distance(Vec2::new(64.0, 40.0)) < 2.0);
 
         let neighbors = |number| map.neighbors(region(number));
-        // The lake in between is too wide.
-        assert_eq!(neighbors(1), [region(2)]);
-        assert_eq!(neighbors(2), [1, 3, 5].map(region));
+        // There is a river in between, and no bridge.
+        assert_eq!(neighbors(1), []);
+        assert_eq!(neighbors(2), [3, 5].map(region));
         assert_eq!(neighbors(3), [region(2)]);
-        assert_eq!(neighbors(4), [region(5)]);
+        assert_eq!(neighbors(4), []);
         assert_eq!(
             map.joints(region(3)),
             [Joint::Middle(region(3)), edge(2, 3)]
         );
         let sea = map.region_at(Vec2::new(100.0, 60.0)).unwrap();
-        assert!(map.joints(sea).is_empty() && map.crossings(sea).is_empty());
+        assert!(map.joints(sea).is_empty() && map.bridges_inside(sea).next().is_none());
     }
 
     #[test]
-    fn a_river_between_two_regions_gets_a_bridge() {
-        let map = road_map(&five_regions());
+    fn a_river_between_two_regions_needs_a_bridge() {
+        let mut map = road_map(&five_regions());
+        assert_eq!(map.gate(edge(1, 2)), None);
+        assert_eq!(map.place(edge(1, 2)), None);
+        let bridge = map.bridge_at(Vec2::new(40.0, 20.0), 2.0, |_| true);
+        map.set_bridges(vec![bridge.unwrap()]);
         let gate = map.gate(edge(1, 2)).unwrap();
         assert!(gate.place.distance(Vec2::new(40.0, 20.0)) < 3.0);
         let bridge = gate.bridge.unwrap();
@@ -679,16 +673,21 @@ mod tests {
     }
 
     #[test]
-    fn a_river_in_a_region_can_be_crossed() {
-        let map = road_map(&five_regions());
-        assert!(map.crossings(region(2)).is_empty());
-        let crossings = map.crossings(region(3));
-        assert!(crossings.len() > 2);
-        for (crossing, _) in crossings {
-            assert!((crossing.middle.x - 93.0).abs() < 0.5);
-            let ends = crossing.ends();
-            assert!(ends.iter().all(|end| map.is_open(region(3), *end)));
-        }
+    fn a_river_in_a_region_needs_a_bridge() {
+        let mut map = road_map(&five_regions());
+        let inside = |map: &RoadMap, number| {
+            let bridges = map.bridges_inside(region(number));
+            bridges.collect::<Vec<_>>()
+        };
+        assert_eq!(inside(&map, 3), []);
+        let bridge = map.bridge_at(Vec2::new(93.0, 20.0), 2.0, |_| true);
+        let bridge = bridge.unwrap();
+        assert!((bridge.middle.x - 93.0).abs() < 0.5);
+        let ends = bridge.ends();
+        assert!(ends.iter().all(|end| map.is_open(region(3), *end)));
+        map.set_bridges(vec![bridge]);
+        assert_eq!(inside(&map, 3), [bridge]);
+        assert_eq!(inside(&map, 2), []);
     }
 
     #[test]
@@ -712,17 +711,9 @@ mod tests {
     #[test]
     fn bridges_move_the_joints() {
         let mut map = road_map(&five_regions());
-        let before = *map.gate(edge(1, 2)).unwrap();
         let at = |map: &RoadMap, x, y| map.bridge_at(Vec2::new(x, y), 2.0, |_| true).unwrap();
         let [far, near, inside] = [(40.0, 5.0), (40.0, 14.0), (93.0, 30.0)];
         let [far, near, inside] = [far, near, inside].map(|(x, y)| at(&map, x, y));
-        assert_eq!(
-            map.crossings(region(3))
-                .iter()
-                .filter(|(it, _)| *it == inside)
-                .count(),
-            0
-        );
         let affected = map.set_bridges(vec![inside, near.turned(), far]);
         assert!([1, 2, 3].map(region).iter().all(|it| affected.contains(it)));
         assert!(affected.len() < 5);
@@ -735,16 +726,38 @@ mod tests {
             let (place, _) = gate.seen_from(region(here), region(there));
             assert_eq!(map.region_at(place), Some(region(here)));
         }
-        // It takes much less to use a bridge than to build one, and there is only one of them.
-        let crossings = map.crossings(region(3));
-        let (_, toll) = crossings.iter().find(|(it, _)| *it == inside).unwrap();
-        assert!(*toll < 0.5 * inside.toll(&map.land));
-        let close = crossings.iter().filter(|(it, _)| it.is_close(&inside));
-        assert_eq!(close.count(), 1);
+        let crossings: Vec<_> = map.bridges_inside(region(3)).collect();
+        assert_eq!(crossings, [inside]);
 
-        assert!(map.set_bridges(vec![far, inside, near.turned()]).is_empty());
+        // All three are joints now, instead of the edge.
+        let [far, near, inside] = [far, near, inside].map(|it| map.joint_of(&it).unwrap());
+        assert_eq!(far.regions(), [1, 2].map(region));
+        assert_eq!(inside.regions(), [region(3); 2]);
+        assert_eq!(map.at_bridge(edge(1, 2)), near);
+        assert_eq!(map.at_bridge(edge(2, 3)), edge(2, 3));
+        let middle = |number| Joint::Middle(region(number));
+        assert_eq!(map.joints(region(1)), [middle(1), far, near]);
+        assert_eq!(map.joints(region(3)), [middle(3), edge(2, 3), inside]);
+        let after = [middle(1), near, middle(2), edge(2, 3), edge(2, 5)];
+        assert_eq!(map.joints_after(far), after);
+        assert_eq!(map.joints_after(inside), [middle(3), edge(2, 3)]);
+        for joint in [far, near, inside] {
+            let bridge = map.bridge(joint).unwrap();
+            assert_eq!(map.place(joint), Some(bridge.middle));
+            let ends = bridge.ends().map(|end| map.region_at(end).unwrap());
+            assert_eq!(ends, joint.regions());
+        }
+        let built = [far, near, inside].map(|it| map.bridge(it).unwrap());
+
+        let [far, near, there] = built;
+        assert!(map.set_bridges(vec![far, there, near]).contains(&region(1)));
+        assert!(map.set_bridges(vec![there, near, far]).is_empty());
         assert!(!map.set_bridges(Vec::new()).is_empty());
-        assert_eq!(map.gate(edge(1, 2)), Some(&before));
+        assert_eq!(map.gate(edge(1, 2)), None);
+        // Without the bridges, their joints lead nowhere.
+        assert_eq!(map.joint_of(&far), None);
+        assert_eq!(map.place(inside), None);
+        assert_eq!(map.joints(region(1)), [middle(1)]);
     }
 
     #[test]
@@ -759,11 +772,33 @@ mod tests {
         let bridge = map.bridge_at(Vec2::new(100.0, 5.0), 2.0, |_| true).unwrap();
         map.set_bridges(vec![bridge]);
         assert_eq!(map.neighbors(region(1)), [region(2)]);
-        assert_eq!(
-            map.joints(region(2)),
-            [Joint::Middle(region(2)), edge(1, 2)]
-        );
+        let joints = [Joint::Middle(region(2)), map.joint_of(&bridge).unwrap()];
+        assert_eq!(map.joints(region(2)), joints);
         assert_eq!(map.place(edge(1, 2)), Some(bridge.middle));
+    }
+
+    #[test]
+    fn a_bridge_takes_no_dry_way_away() {
+        // The river between the two regions ends halfway.
+        let fresh = |place: Vec2| {
+            let river = 1.5 - (place.x - 100.0).abs();
+            river.min(100.0 - place.y)
+        };
+        let number = |place: Vec2| 1 + usize::from(place.x > 100.0);
+        let map = flat_map(UVec2::new(200, 200), fresh, |_| false, number);
+        let mut map = road_map(&map);
+        let dry = *map.gate(edge(1, 2)).unwrap();
+        assert!(dry.bridge.is_none());
+        let bridge = map
+            .bridge_at(Vec2::new(100.0, 40.0), 2.0, |_| true)
+            .unwrap();
+        map.set_bridges(vec![bridge]);
+        assert_eq!(map.gate(edge(1, 2)), Some(&dry));
+        // Both can be used.
+        let joint = map.joint_of(&bridge).unwrap();
+        let joints = [Joint::Middle(region(1)), edge(1, 2), joint];
+        assert_eq!(map.joints(region(1)), joints);
+        assert_eq!(map.at_bridge(edge(1, 2)), edge(1, 2));
     }
 
     #[test]
@@ -787,6 +822,13 @@ mod tests {
         ] {
             assert_eq!(Segment::between(from, to), None);
         }
+        let bridge = Joint::Bridge([7, 7], two, three);
+        for (from, region) in [(middle, two), (edge(1, 2), two), (edge(3, 5), three)] {
+            let segment = Segment::between(from, bridge).unwrap();
+            assert_eq!(segment.region, region);
+            assert_eq!(Segment::between(bridge, from), Some(segment));
+        }
+        assert_eq!(Segment::between(Joint::Middle(one), bridge), None);
 
         let map = road_map(&five_regions());
         for joint in map.regions().into_iter().flat_map(|it| map.joints(it)) {

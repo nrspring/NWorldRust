@@ -1,5 +1,5 @@
-//! Finds roads that connect all cities. No city is left out if there is a way to it over land,
-//! and nobody has to go a very long way round.
+//! Finds roads that connect all cities. No city is left out if there is a way to it over land and
+//! the bridges that there are, and nobody has to go a very long way round.
 
 use std::{
     cmp::Reverse,
@@ -22,9 +22,6 @@ const LARGE: u32 = 3000;
 /// their own.
 const DETOUR: f32 = 1.7;
 
-/// How much further from one region to the next a road can be if that saves a bridge.
-const RIVER: f32 = 8.0;
-
 /// Connects all cities on the map.
 pub fn connect_all(
     plans: Res<RoadPlans>,
@@ -45,58 +42,83 @@ pub fn connect_all(
     let connected = populations.iter().filter(|(city, _)| has_road(*city));
     tools.notice = match (populations.len(), connected.count()) {
         (0 | 1, _) => Some("There have to be at least two cities on the map for that."),
-        (_, 0) => Some("There is no way over land between any of the cities."),
+        (_, 0) => Some("There is no way between any of the cities over land and your bridges."),
         (all, some) if some < all => {
-            Some("Some cities have no road, because there is no way over land to any other.")
+            Some("Some cities have no road, because there is no way over land and your bridges.")
         }
         _ => None,
     };
     for (segment, kind) in network {
         let roads = roads.iter().map(|(entity, road)| (entity, *road));
-        lay(segment, kind, roads, &mut commands);
+        lay(segment, kind, roads, &plans, &mut commands);
     }
 }
 
-/// A way between two cities through other regions.
+/// A way between two cities through other joints.
 struct Link {
     length: f32,
     cities: [usize; 2],
     /// From one city to the other.
-    regions: Vec<RegionId>,
+    joints: Vec<Joint>,
 }
 
-/// The number of a region while the network is made. All lists have the same order.
+/// The number of a joint while the network is made. All lists have the same order.
 type Place = usize;
 
-fn network(plans: &RoadPlans, cities: &[(RegionId, u32)]) -> Vec<(Segment, RoadKind)> {
-    let regions = plans.regions();
-    let number: HashMap<RegionId, Place> = regions.iter().copied().zip(0..).collect();
-    // About how long the way is from the middle of a region to the middle of another one.
-    let ways: Vec<Vec<(Place, f32)>> = regions
-        .iter()
-        .map(|region| {
-            let ways = plans.neighbors(*region).into_iter().filter_map(|neighbor| {
-                let edge = plans.place(Joint::edge(*region, neighbor))?;
-                let [here, there] = [*region, neighbor].map(|it| plans.place(Joint::Middle(it)));
-                let toll = if plans.needs_bridge(*region, neighbor) {
-                    RIVER
-                } else {
-                    0.0
-                };
-                let length = edge.distance(here?) + edge.distance(there?) + toll;
-                Some((*number.get(&neighbor)?, length))
-            });
-            ways.collect()
-        })
-        .collect();
+/// All joints that roads can connect.
+#[derive(Default)]
+struct Web {
+    joints: Vec<Joint>,
+    numbers: HashMap<Joint, Place>,
+    /// The joints that each of them can be connected to, and how far that is.
+    ways: Vec<Vec<(Place, f32)>>,
+}
 
-    // The city that is the closest to each region, how far that is, and the way there.
-    let mut nearest: Vec<Option<(f32, usize, Place)>> = vec![None; regions.len()];
+impl Web {
+    fn new(plans: &RoadPlans) -> Self {
+        let mut web = Self::default();
+        for region in plans.regions() {
+            for ends in plans.links(region) {
+                let [Some(from), Some(to)] = ends.map(|end| plans.place(end)) else {
+                    continue;
+                };
+                let [one, other] = ends.map(|end| web.number(end));
+                let length = from.distance(to);
+                web.ways[one].push((other, length));
+                web.ways[other].push((one, length));
+            }
+        }
+        web
+    }
+
+    fn number(&mut self, joint: Joint) -> Place {
+        *self.numbers.entry(joint).or_insert_with(|| {
+            self.joints.push(joint);
+            self.ways.push(Vec::new());
+            self.joints.len() - 1
+        })
+    }
+
+    fn connects(&self, one: Joint, other: Joint) -> bool {
+        let [one, other] = [one, other].map(|joint| self.numbers.get(&joint));
+        let (Some(one), Some(other)) = (one, other) else {
+            return false;
+        };
+        self.ways[*one].iter().any(|(there, _)| there == other)
+    }
+}
+
+fn network(plans: &RoadPlans, cities: &[(RegionId, u32)]) -> Vec<(Segment, RoadKind)> {
+    let web = Web::new(plans);
+    let ways = &web.ways;
+
+    // The city that is the closest to each joint, how far that is, and the way there.
+    let mut nearest: Vec<Option<(f32, usize, Place)>> = vec![None; ways.len()];
     let mut next = BinaryHeap::new();
     for (city, (region, _)) in cities.iter().enumerate() {
-        if let Some(place) = number.get(region) {
-            nearest[*place] = Some((0.0, city, *place));
-            next.push(Reverse((0, *place)));
+        if let Some(&place) = web.numbers.get(&Joint::Middle(*region)) {
+            nearest[place] = Some((0.0, city, place));
+            next.push(Reverse((0, place)));
         }
     }
     while let Some(Reverse((far, here))) = next.pop() {
@@ -135,23 +157,23 @@ fn network(plans: &RoadPlans, cities: &[(RegionId, u32)]) -> Vec<(Segment, RoadK
         }
     }
     let way_to_city = |mut place: Place| {
-        let mut way = vec![regions[place]];
+        let mut way = vec![web.joints[place]];
         while let Some((_, _, before)) = nearest[place].filter(|it| it.2 != place) {
             place = before;
-            way.push(regions[place]);
+            way.push(web.joints[place]);
         }
         way
     };
     let mut links: Vec<Link> = links
         .into_iter()
         .map(|(cities, (length, [one, other]))| {
-            let mut regions = way_to_city(one);
-            regions.reverse();
-            regions.extend(way_to_city(other));
+            let mut joints = way_to_city(one);
+            joints.reverse();
+            joints.extend(way_to_city(other));
             Link {
                 length,
                 cities,
-                regions,
+                joints,
             }
         })
         .collect();
@@ -164,7 +186,7 @@ fn network(plans: &RoadPlans, cities: &[(RegionId, u32)]) -> Vec<(Segment, RoadK
             chosen.push(link);
         }
     }
-    segments(&chosen, cities)
+    segments(&web, &chosen, cities)
 }
 
 /// Lengths that can be compared with each other.
@@ -201,44 +223,62 @@ fn way_between(links: &[Link], count: usize, [from, to]: [usize; 2]) -> f32 {
     lengths[to]
 }
 
+/// Paved if one of them is.
+fn better(one: RoadKind, other: RoadKind) -> RoadKind {
+    match one {
+        RoadKind::Paved => one,
+        RoadKind::Path => other,
+    }
+}
+
 /// The parts of the roads in each region.
-fn segments(links: &[Link], cities: &[(RegionId, u32)]) -> Vec<(Segment, RoadKind)> {
-    // The neighbors that each region has a road to.
-    let mut used: BTreeMap<u16, (RegionId, BTreeMap<u16, (RegionId, RoadKind)>)> = BTreeMap::new();
+fn segments(web: &Web, links: &[Link], cities: &[(RegionId, u32)]) -> Vec<(Segment, RoadKind)> {
+    type Parts = Vec<(Segment, RoadKind)>;
+    let mut used: BTreeMap<u16, (RegionId, Parts)> = BTreeMap::new();
     for link in links {
         let is_large = link.cities.iter().all(|city| cities[*city].1 >= LARGE);
-        for ends in link.regions.windows(2) {
-            for (region, neighbor) in [(ends[0], ends[1]), (ends[1], ends[0])] {
-                let (_, neighbors) = used.entry(region.raw()).or_insert((region, default()));
-                let new = (neighbor, RoadKind::Path);
-                let (_, kind) = neighbors.entry(neighbor.raw()).or_insert(new);
-                if is_large {
-                    *kind = RoadKind::Paved;
-                }
+        let kind = if is_large {
+            RoadKind::Paved
+        } else {
+            RoadKind::Path
+        };
+        for ends in link.joints.windows(2) {
+            let Some(segment) = Segment::between(ends[0], ends[1]) else {
+                continue;
+            };
+            let region = segment.region;
+            let (_, parts) = used.entry(region.raw()).or_insert((region, Vec::new()));
+            match parts.iter_mut().find(|(it, _)| *it == segment) {
+                Some((_, before)) => *before = better(*before, kind),
+                None => parts.push((segment, kind)),
             }
         }
     }
     let mut found = Vec::new();
-    for (region, neighbors) in used.into_values() {
-        let neighbors: Vec<(RegionId, RoadKind)> = neighbors.into_values().collect();
-        let has_city = cities.iter().any(|(city, _)| *city == region);
-        if let [(one, kind), (other, other_kind)] = neighbors[..]
-            && !has_city
-        {
-            // It only passes through.
-            let is_paved = [kind, other_kind].contains(&RoadKind::Paved);
-            let kind = if is_paved {
-                RoadKind::Paved
-            } else {
-                RoadKind::Path
-            };
-            found.push((Segment::across(region, one, other), kind));
-            continue;
+    for (region, parts) in used.into_values() {
+        let middle = Joint::Middle(region);
+        // Where its roads lead to, apart from the middle.
+        let mut ends: Vec<(Joint, RoadKind)> = Vec::new();
+        for (segment, kind) in &parts {
+            for joint in segment.ends().into_iter().filter(|it| *it != middle) {
+                match ends.iter_mut().find(|(it, _)| *it == joint) {
+                    Some((_, before)) => *before = better(*before, *kind),
+                    None => ends.push((joint, *kind)),
+                }
+            }
         }
-        let to_edges = neighbors
-            .into_iter()
-            .map(|(neighbor, kind)| (Segment::to_edge(region, neighbor), kind));
-        found.extend(to_edges);
+        // In a city, and where roads branch, they all meet in the middle if that can be reached.
+        let has_city = cities.iter().any(|(city, _)| *city == region);
+        let meet = (has_city || ends.len() > 2)
+            && ends.iter().all(|(joint, _)| web.connects(middle, *joint));
+        if meet {
+            let spokes = ends
+                .into_iter()
+                .filter_map(|(joint, kind)| Some((Segment::between(middle, joint)?, kind)));
+            found.extend(spokes);
+        } else {
+            found.extend(parts);
+        }
     }
     found
 }
@@ -249,8 +289,9 @@ mod tests {
 
     use bevy::ecs::system::RunSystemOnce;
     use world_view_bevy::{
-        map::{Relief, WorldMap},
+        map::{FRESH_PER_PIXEL, Relief, SHORE, WorldMap},
         region::{RegionKind, RegionMap},
+        roads::Bridge,
     };
 
     use super::*;
@@ -266,14 +307,22 @@ mod tests {
 
     /// Four rows of regions, and an island in the east.
     fn map() -> WorldMap {
+        map_with_river(-100.0)
+    }
+
+    /// The same with a river that flows from the north to the south.
+    fn map_with_river(x: f32) -> WorldMap {
         let mut map = WorldMap::new(SIZE.x, SIZE.y);
         let pixels = SIZE.element_product();
         let place = |index: u32| UVec2::new(index % SIZE.x, index / SIZE.x) / REGION;
         let is_land = |index: u32| place(index).x != 5;
-        map.set_land(
-            (0..pixels).map(is_land).collect(),
-            Relief::flat(pixels as usize),
-        );
+        let mut relief = Relief::flat(pixels as usize);
+        for (index, pixel) in relief.fresh.iter_mut().enumerate() {
+            let place = (index % SIZE.x as usize) as f32 + 0.5;
+            let fresh = f32::from(SHORE) + FRESH_PER_PIXEL * (2.0 - (place - x).abs());
+            *pixel = fresh.clamp(0.0, 255.0) as u8;
+        }
+        map.set_land((0..pixels).map(is_land).collect(), relief);
         let regions = (0..pixels).map(|index| match is_land(index) {
             true => region(place(index).x as usize, place(index).y as usize),
             false => RegionId::new(RegionKind::DeepWater, 1),
@@ -373,11 +422,40 @@ mod tests {
     }
 
     #[test]
+    fn water_is_only_crossed_on_bridges() {
+        // There is a river between the second and the third column of regions.
+        let map = map_with_river(80.0);
+        let mut world = World::new();
+        world.insert_resource(RoadPlans::on(&map));
+        world.init_resource::<RoadTools>();
+        for place in [Vec2::new(60.0, 60.0), Vec2::new(100.0, 60.0)] {
+            world.spawn(City::new(&map, place, 0, 500).unwrap());
+        }
+        let connect = |world: &mut World| {
+            world.run_system_once(connect_all).unwrap();
+            let mut roads = world.query_filtered::<&Road, With<Laid>>();
+            roads.iter(world).copied().collect::<Vec<_>>()
+        };
+        assert_eq!(connect(&mut world), []);
+        let notice = world.resource::<RoadTools>().notice.unwrap();
+        assert!(notice.contains("your bridges"), "{notice}");
+
+        let mut plans = world.resource_mut::<RoadPlans>();
+        let bridge = plans.bridge_at(Vec2::new(80.0, 60.0), 2.0).unwrap();
+        plans.set_bridges(vec![bridge]);
+        let joint = plans.joint_of(&bridge).unwrap();
+        world.spawn(Bridge::new(bridge));
+        let roads = connect(&mut world);
+        assert_eq!(roads.len(), 2);
+        assert!(roads.iter().all(|it| it.segment.ends().contains(&joint)));
+    }
+
+    #[test]
     fn nobody_has_to_go_a_long_way_round() {
         let link = |length: f32, cities: [usize; 2]| Link {
             length,
             cities,
-            regions: Vec::new(),
+            joints: Vec::new(),
         };
         let links = [link(2.0, [0, 1]), link(3.0, [1, 2]), link(9.0, [0, 2])];
         assert_eq!(way_between(&links, 4, [0, 2]), 5.0);

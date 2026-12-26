@@ -3,8 +3,7 @@
 use bevy::{prelude::*, ui_widgets::Activate};
 use world_view_bevy::{
     map::WorldMap,
-    model_files::ModelFiles,
-    roads::{Joint, Road, RoadKind, RoadPlans, missing_parts},
+    roads::{Joint, Road, RoadKind, RoadPlans},
     widgets::{Lit, Look, MUTED, PAPER, WARNING, below, button, options, text},
 };
 
@@ -105,7 +104,6 @@ fn show_choices(
 fn show_notes(
     tools: Res<RoadTools>,
     plans: Res<RoadPlans>,
-    files: Res<ModelFiles>,
     map: Option<Res<WorldMap>>,
     roads: Query<&Road, With<Laid>>,
     mut notes: Query<(&Note, &mut Text, &mut Node)>,
@@ -115,7 +113,7 @@ fn show_notes(
     }
     for (note, mut content, mut node) in &mut notes {
         let words = match note {
-            Note::Problem => problem(&tools, &plans, &files, map.is_some()),
+            Note::Problem => problem(&tools, &plans, map.is_some()),
             Note::Help => help(&tools),
             Note::Count => count(roads.iter()),
         };
@@ -131,7 +129,7 @@ fn show_notes(
     }
 }
 
-fn problem(tools: &RoadTools, plans: &RoadPlans, files: &ModelFiles, has_map: bool) -> String {
+fn problem(tools: &RoadTools, plans: &RoadPlans, has_map: bool) -> String {
     if plans.are_ready() && !plans.has_regions() {
         return "This map isn't divided into regions, and roads go from region to region. You can \
             add them in the World Generator."
@@ -141,42 +139,33 @@ fn problem(tools: &RoadTools, plans: &RoadPlans, files: &ModelFiles, has_map: bo
         return "Looking for places where roads can go...".into();
     }
     if let Aim::End(_, None) = tools.aim {
-        return "There is no way for a road to get there.".into();
+        return "There is no way for a road to get there. To get over water, you have to build a \
+            bridge first."
+            .into();
     }
-    if let Some(notice) = tools.notice {
-        return notice.into();
-    }
-    let missing: Vec<_> = missing_parts(files).collect();
-    match missing.is_empty() {
-        true => String::new(),
-        false => format!(
-            "There can't be any bridges without these models: {}",
-            missing.join(", ")
-        ),
-    }
+    tools.notice.unwrap_or_default().into()
 }
 
 fn help(tools: &RoadTools) -> String {
-    if let Aim::End(_, Some((length, bridges))) = tools.aim {
-        let bridges = match bridges {
-            0 => String::new(),
-            1 => " and needs a bridge".into(),
-            count => format!(" and needs {count} bridges"),
-        };
-        return format!("Click to build this. It is {length:.0} map pixels long{bridges}.");
+    if let Aim::End(_, Some(length)) = tools.aim {
+        return format!("Click to build this. It is {length:.0} map pixels long.");
     }
     let words = match (tools.removes, tools.first) {
         (true, _) => "Click on a road to remove it.",
         (false, None) => {
             "Click on a marker to begin: the round one is the middle of a region, and the square \
-            ones are the middles of its edges."
+            ones are the middles of its edges and the bridges that you have built."
         }
         (false, Some(Joint::Middle(_))) => {
-            "Now click on one of the edges. Click anywhere else or press Esc to let go."
+            "Now click on one of the edges or bridges. Click anywhere else or press Esc to let go."
         }
         (false, Some(Joint::Edge(..))) => {
-            "Now click on the middle of one of both regions, or on another of their edges. Click \
-            anywhere else or press Esc to let go."
+            "Now click on the middle of one of both regions, or on another of their edges or \
+            bridges. Click anywhere else or press Esc to let go."
+        }
+        (false, Some(Joint::Bridge(..))) => {
+            "The road goes on from this bridge. Click on the middle of a region, on an edge or on \
+            another bridge. Click anywhere else or press Esc to let go."
         }
     };
     words.into()

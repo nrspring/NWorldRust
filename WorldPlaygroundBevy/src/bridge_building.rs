@@ -7,7 +7,7 @@ use world_view_bevy::{
     camera::Viewpoint,
     controls::{Clicks, Pointer},
     map::{MapOpened, WorldMap},
-    roads::{Bridge, Crossing, NoBridge, RoadLook, RoadPlans},
+    roads::{Bridge, Crossing, Joint, NoBridge, RoadLook, RoadPlans},
     sight::{height_at, meet},
 };
 
@@ -53,6 +53,8 @@ pub struct BridgeTools {
     pub removes: bool,
     /// What the cursor is on.
     pub aim: Aim,
+    /// The joint of the bridge that a click would remove. The roads that lead to it would go too.
+    pub doomed: Option<Joint>,
 }
 
 /// What a click would be about.
@@ -93,6 +95,7 @@ fn aim(
 ) {
     let tools = tools.bypass_change_detection();
     tools.aim = Aim::Nothing;
+    tools.doomed = None;
     let cursor = pointer
         .position()
         .filter(|_| tools.active && pointer.is_on_map());
@@ -100,13 +103,10 @@ fn aim(
         return;
     };
     if tools.removes {
-        let distances = bridges.iter().filter_map(|(entity, bridge)| {
-            let away = distance(&bridge.crossing, cursor, &viewpoint, &map)?;
-            Some((away, entity))
-        });
-        let nearest = distances.min_by(|(a, _), (b, _)| a.total_cmp(b));
-        if let Some((_, bridge)) = nearest.filter(|(away, _)| *away < 1.0) {
-            tools.aim = Aim::Bridge(bridge);
+        let bridge = nearest(bridges.iter(), cursor, &viewpoint, &map);
+        if let Some((entity, bridge)) = bridge {
+            tools.aim = Aim::Bridge(entity);
+            tools.doomed = plans.joint_of(&bridge.crossing);
         }
         return;
     }
@@ -121,6 +121,34 @@ fn aim(
     };
 }
 
+/// The bridge that the cursor is on.
+pub fn nearest<'a>(
+    bridges: impl Iterator<Item = (Entity, &'a Bridge)>,
+    cursor: Vec2,
+    viewpoint: &Viewpoint,
+    map: &WorldMap,
+) -> Option<(Entity, &'a Bridge)> {
+    let distances = bridges.filter_map(|(entity, bridge)| {
+        let away = distance(&bridge.crossing, cursor, viewpoint, map)?;
+        (away < 1.0).then_some((away, (entity, bridge)))
+    });
+    let nearest = distances.min_by(|(a, _), (b, _)| a.total_cmp(b));
+    nearest.map(|(_, bridge)| bridge)
+}
+
+/// About where the road on a bridge is: at one end, in the middle and at the other end. These are
+/// map positions with their heights.
+pub fn deck(crossing: &Crossing, map: &WorldMap) -> [Vec3; 3] {
+    let [from, to] = crossing.ends();
+    let ends = [from, to].map(|end| height_at(map, end));
+    let deck = [
+        (from, ends[0]),
+        (crossing.middle, ends[0].max(ends[1]) + HUMP),
+        (to, ends[1]),
+    ];
+    deck.map(|(place, height)| Vec3::new(place.x, height, place.y))
+}
+
 /// How far a bridge is from the cursor in the window. Everything below 1 is close enough. The
 /// ground that one sees behind a bridge can be quite far away from it.
 fn distance(
@@ -129,14 +157,7 @@ fn distance(
     viewpoint: &Viewpoint,
     map: &WorldMap,
 ) -> Option<f32> {
-    let [from, to] = crossing.ends();
-    let ends = [from, to].map(|end| height_at(map, end));
-    let arch = [
-        (from, ends[0]),
-        (crossing.middle, ends[0].max(ends[1]) + HUMP),
-        (to, ends[1]),
-    ];
-    let places = arch.map(|(place, height)| Vec3::new(place.x, height, place.y));
+    let places = deck(crossing, map);
     if !places.iter().all(|place| viewpoint.is_ahead(*place)) {
         return None;
     }

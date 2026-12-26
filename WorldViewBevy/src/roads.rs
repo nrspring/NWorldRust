@@ -1,6 +1,6 @@
-//! Roads and paths on the map. The program says which joints they connect, and this finds the way
-//! there and draws them, with the bridges that they need. The program can also build bridges
-//! itself, and roads use those.
+//! Roads, paths and bridges on the map. The program says which joints the roads connect, and this
+//! finds the way there and draws them. It also says where the bridges are. Roads never add any,
+//! so they only get over water where there is one.
 //!
 //! What a road looks like only depends on its joints and its kind, on the map, on the city in its
 //! region if there is one, and on those bridges. So there is nothing else to save. `road_map.rs`
@@ -28,7 +28,7 @@ use crate::{
     map::{Clearing, MapOpened, WorldMap},
     picture::MapPictures,
     region::RegionId,
-    road_course::{Course, Waypoint, without_corners},
+    road_course::{Course, Waypoint, links, without_corners},
     road_ground::{
         Finish, PATH, Paths, PavedRoads, PlannedRoads, ROAD, RoadGroundPlugin, RoadLooks, road_mesh,
     },
@@ -166,6 +166,19 @@ impl RoadPlans {
         }
     }
 
+    /// Says which bridges there are. This happens by itself for those on the map.
+    pub fn set_bridges(&mut self, built: Vec<Crossing>) {
+        let Some(map) = &mut self.map else {
+            return;
+        };
+        let affected = map.set_bridges(built);
+        if !affected.is_empty() {
+            let courses = &mut self.courses;
+            courses.retain(|(segment, _), _| !affected.contains(&segment.region));
+            self.version += 1;
+        }
+    }
+
     fn forget(&mut self) {
         *self = Self {
             is_needed: self.is_needed,
@@ -201,13 +214,59 @@ impl RoadPlans {
         map.map_or(Vec::new(), |map| map.neighbors(region))
     }
 
-    /// Whether a road needs a bridge to get from one region to a neighbor, and there is none yet.
-    pub fn needs_bridge(&self, region: RegionId, neighbor: RegionId) -> bool {
-        self.map.as_ref().is_some_and(|map| {
-            let gate = map.gate(Joint::edge(region, neighbor));
-            let bridge = gate.and_then(|gate| gate.bridge);
-            bridge.is_some_and(|bridge| !map.is_built(&bridge))
-        })
+    /// The joint of a bridge that the program has put on the map. Roads can lead to it.
+    pub fn joint_of(&self, bridge: &Crossing) -> Option<Joint> {
+        self.map.as_ref()?.joint_of(bridge)
+    }
+
+    /// The bridge of such a joint.
+    pub fn bridge(&self, joint: Joint) -> Option<Crossing> {
+        self.map.as_ref()?.bridge(joint)
+    }
+
+    /// Whether two segments are the same road. One can lead to an edge, and the other one to the
+    /// bridge that is there.
+    pub fn are_same(&self, one: Segment, other: Segment) -> bool {
+        let ends = |segment: Segment| {
+            let map = self.map.as_ref();
+            let ends = segment.ends();
+            ends.map(|end| map.map_or(end, |map| map.at_bridge(end)))
+        };
+        let [first, last] = ends(one);
+        let there = ends(other);
+        one.region == other.region && (there == [first, last] || there == [last, first])
+    }
+
+    /// Which joints of a region roads can connect through it.
+    pub fn links(&self, region: RegionId) -> Vec<[Joint; 2]> {
+        let city = self.towns.get(&region).map(|town| &*town.plan);
+        let map = self.map.as_ref();
+        map.map_or(Vec::new(), |map| links(map, region, city))
+    }
+
+    /// Whether a road that there is a way for now wouldn't have one without a bridge.
+    pub fn depends_on(&mut self, segment: Segment, bridge: Joint) -> bool {
+        let Some(crossing) = self.bridge(bridge) else {
+            return false;
+        };
+        let is_it = |other: &Crossing| other.key() == crossing.key();
+        let course = self.course(segment);
+        if !course.is_some_and(|course| course.bridges.iter().any(is_it)) {
+            return false;
+        }
+        let city = self
+            .towns
+            .get(&segment.region)
+            .map(|town| town.plan.clone());
+        let Some(map) = &mut self.map else {
+            return false;
+        };
+        // Takes it away for a moment.
+        let all = map.built().to_vec();
+        map.set_bridges(all.iter().copied().filter(|it| !is_it(it)).collect());
+        let is_lost = Course::find(map, segment, city.as_deref()).is_none();
+        map.set_bridges(all);
+        is_lost
     }
 
     /// The best place for a bridge close to a map position, no further away than `reach`, or why
@@ -242,13 +301,9 @@ impl RoadPlans {
         self.map.as_ref()?.place(joint)
     }
 
-    /// How long a road would be, in map pixels, and how many bridges it would need that aren't
-    /// there yet. There is nothing if there is no way.
-    pub fn measure(&mut self, segment: Segment) -> Option<(f32, usize)> {
-        let course = self.course(segment)?;
-        let map = self.map.as_ref()?;
-        let new = course.bridges.iter().filter(|it| !map.is_built(it));
-        Some((course.length(), new.count()))
+    /// How long a road would be, in map pixels. There is nothing if there is no way.
+    pub fn measure(&mut self, segment: Segment) -> Option<f32> {
+        Some(self.course(segment)?.length())
     }
 
     fn course(&mut self, segment: Segment) -> Option<Arc<Course>> {
@@ -277,7 +332,7 @@ impl RoadPlans {
     /// The part of a street that a road needs, but that the city hasn't built yet. The road begins
     /// right behind it.
     fn way_in(&self, segment: Segment, course: &Course) -> Vec<Vec2> {
-        if segment.other.is_some() {
+        if !matches!(segment.ends()[0], Joint::Middle(_)) {
             return Vec::new();
         }
         let town = self.towns.get(&segment.region);
@@ -370,17 +425,12 @@ fn find_bridges(
         return;
     }
     let plans = plans.bypass_change_detection();
-    let Some(map) = &mut plans.map else {
+    if !plans.are_ready() {
         return;
-    };
-    let built = bridges.iter().filter(|it| it.look != RoadLook::Planned);
-    let affected = map.set_bridges(built.map(|it| it.crossing).collect());
-    *seen = plans.maps;
-    if !affected.is_empty() {
-        let courses = &mut plans.courses;
-        courses.retain(|(segment, _), _| !affected.contains(&segment.region));
-        plans.version += 1;
     }
+    let built = bridges.iter().filter(|it| it.look != RoadLook::Planned);
+    plans.set_bridges(built.map(|it| it.crossing).collect());
+    *seen = plans.maps;
 }
 
 /// What a road was drawn like the last time.
@@ -493,8 +543,8 @@ fn ground(
     )
 }
 
-/// Draws the ground at both ends of the bridges that don't belong to a road. From afar, it is a
-/// line that shows where the bridge is.
+/// Draws the ground at both ends of the bridges. From afar, it is a line that shows where the
+/// bridge is.
 fn draw_bridges(
     mut bridges: Query<(Entity, &Bridge, &mut Room), Changed<Bridge>>,
     map: Res<WorldMap>,
@@ -537,42 +587,16 @@ fn draw_bridges(
 
 /// Finds out which bridges there should be, and what they look like.
 fn gather_bridges(
-    roads: Query<&Drawn, With<Road>>,
     own: Query<&Bridge>,
-    changed: Query<(), Or<(Changed<Drawn>, Changed<Bridge>)>>,
-    mut removed_roads: RemovedComponents<Road>,
-    mut removed_bridges: RemovedComponents<Bridge>,
+    changed: Query<(), Changed<Bridge>>,
+    mut removed: RemovedComponents<Bridge>,
     mut bridges: ResMut<Bridges>,
 ) {
-    let removed = removed_roads.read().count() + removed_bridges.read().count();
+    let removed = removed.read().count();
     if changed.is_empty() && removed == 0 {
         return;
     }
-    let of_roads = roads.iter().flat_map(|drawn| {
-        let look = drawn.road.map(|road| road.look).unwrap_or_default();
-        let bridges = drawn.course.iter().flat_map(|course| &course.bridges);
-        bridges.map(move |bridge| (*bridge, look, false))
-    });
-    let own = own.iter().map(|it| (it.crossing, it.look, true));
-    let mut wanted: Vec<(Crossing, RoadLook)> = Vec::new();
-    // Several roads can need the same one. It only goes away if all of them do.
-    let mut known: HashMap<[u32; 2], (u32, usize)> = HashMap::new();
-    for (crossing, look, is_own) in of_roads.chain(own) {
-        let rank = match (look, is_own) {
-            (RoadLook::Marked, true) => 3,
-            (RoadLook::Built, _) => 2,
-            (RoadLook::Marked, false) => 1,
-            (RoadLook::Planned, _) => 0,
-        };
-        let new = (rank, wanted.len());
-        let (highest, index) = known.entry(crossing.key()).or_insert(new);
-        if *index == wanted.len() {
-            wanted.push((crossing, look));
-        } else if rank > *highest {
-            *highest = rank;
-            wanted[*index].1 = look;
-        }
-    }
+    let wanted: Vec<_> = own.iter().map(|it| (it.crossing, it.look)).collect();
     if bridges.wanted != wanted {
         bridges.wanted = wanted;
     }
@@ -671,13 +695,26 @@ mod tests {
         )
     }
 
+    /// The best bridge close to a place.
+    fn bridge(stage: &mut Stage, x: f32, y: f32) -> Crossing {
+        stage.plans().bridge_at(Vec2::new(x, y), 2.0).unwrap()
+    }
+
     #[test]
-    fn roads_bring_their_bridges_along() {
+    fn roads_never_add_bridges() {
         let mut stage = Stage::new();
         stage.update();
         // Nobody needs them yet.
         assert!(!stage.plans().are_ready());
         let [dry, wet] = [road(2, 5), road(2, 1)].map(|road| stage.world.spawn(road).id());
+        stage.wait();
+        // There is a river in the way of the second one.
+        assert_eq!(stage.bridges(), []);
+        assert!(stage.world.entity(dry).contains::<Mesh3d>());
+        assert!(!stage.world.entity(wet).contains::<Mesh3d>());
+
+        let crossing = bridge(&mut stage, 40.0, 20.0);
+        let built = stage.world.spawn(Bridge::new(crossing)).id();
         stage.wait();
         assert_eq!(stage.bridges(), [RoadLook::Built]);
         for road in [dry, wet] {
@@ -692,14 +729,14 @@ mod tests {
             ..road(2, 5)
         };
         stage.world.entity_mut(dry).insert(paved);
-        // The bridge is only a plan as long as the road is.
+        // A plan for a road makes no difference to the bridge.
         let plan = Road {
             look: RoadLook::Planned,
             ..road(2, 1)
         };
         stage.world.entity_mut(wet).insert(plan);
         stage.wait();
-        assert_eq!(stage.bridges(), [RoadLook::Planned]);
+        assert_eq!(stage.bridges(), [RoadLook::Built]);
         let world = &stage.world;
         assert!(
             world
@@ -718,12 +755,10 @@ mod tests {
         );
         assert!(world.get::<Room>(wet).unwrap().0.is_empty());
 
-        stage.world.entity_mut(wet).insert(road(2, 1));
-        stage.wait();
-        assert_eq!(stage.bridges(), [RoadLook::Built]);
-        stage.world.despawn(wet);
+        stage.world.despawn(built);
         stage.wait();
         assert_eq!(stage.bridges(), []);
+        assert!(!stage.world.entity(wet).contains::<Mesh3d>());
         // There is no way there.
         let nowhere = stage.world.spawn(road(1, 4)).id();
         stage.wait();
@@ -762,14 +797,14 @@ mod tests {
     }
 
     #[test]
-    fn roads_use_the_bridges_that_are_there() {
+    fn only_built_bridges_lead_over_water() {
         let mut stage = Stage::new();
         stage.plans().is_needed = true;
         stage.wait();
         let road = road(2, 1);
         let edge = Joint::edge(region(1), region(2));
-        let before = stage.plans().place(edge).unwrap();
-        assert_eq!(stage.plans().measure(road.segment).unwrap().1, 1);
+        assert_eq!(stage.plans().place(edge), None);
+        assert_eq!(stage.plans().measure(road.segment), None);
 
         // A bridge that is only planned makes no difference.
         let place = Vec2::new(40.0, 8.0);
@@ -782,16 +817,14 @@ mod tests {
         let bridge = stage.world.spawn(plan).id();
         stage.wait();
         assert_eq!(stage.bridges(), [RoadLook::Planned]);
-        assert_eq!(stage.plans().place(edge), Some(before));
+        assert_eq!(stage.plans().place(edge), None);
         assert!(stage.world.get::<Room>(bridge).unwrap().0.is_empty());
 
-        // The road leads to where the bridge is, instead of building another one.
         let way = stage.world.spawn(road).id();
         stage.world.entity_mut(bridge).insert(Bridge::new(crossing));
         stage.wait();
         assert_eq!(stage.plans().place(edge), Some(crossing.middle));
-        assert!(!stage.plans().needs_bridge(region(1), region(2)));
-        assert_eq!(stage.plans().measure(road.segment).unwrap().1, 0);
+        assert!(stage.plans().measure(road.segment).is_some());
         assert_eq!(stage.bridges(), [RoadLook::Built]);
         let course = stage.drawn(way).course.clone().unwrap();
         let end = course.places[course.places.len() - 1].place;
@@ -800,7 +833,7 @@ mod tests {
         let too_close = stage.plans().bridge_at(place + Vec2::Y, 2.0);
         assert_eq!(too_close, Err(NoBridge::TooClose));
 
-        // Without it, everything is as before.
+        // Without it, there is no way again.
         let marked = Bridge {
             look: RoadLook::Marked,
             ..Bridge::new(crossing)
@@ -810,9 +843,71 @@ mod tests {
         assert_eq!(stage.bridges(), [RoadLook::Marked]);
         stage.world.despawn(bridge);
         stage.wait();
-        assert_eq!(stage.plans().place(edge), Some(before));
-        assert_eq!(stage.bridges(), [RoadLook::Built]);
-        assert_eq!(stage.plans().measure(road.segment).unwrap().1, 1);
+        assert_eq!(stage.plans().place(edge), None);
+        assert_eq!(stage.bridges(), []);
+        assert!(!stage.world.entity(way).contains::<Mesh3d>());
+    }
+
+    #[test]
+    fn knows_which_bridges_a_road_depends_on() {
+        let mut stage = Stage::new();
+        stage.plans().is_needed = true;
+        stage.wait();
+        let [north, south] = [10.0, 34.0].map(|y| bridge(&mut stage, 93.0, y));
+        stage.world.spawn(Bridge::new(north));
+        stage.wait();
+        let joint = stage.plans().joint_of(&north).unwrap();
+        let [across, dry] = [road(3, 2), road(2, 5)].map(|road| road.segment);
+        let length = stage.plans().measure(across);
+        assert!(stage.plans().depends_on(across, joint));
+        assert!(!stage.plans().depends_on(dry, joint));
+        // Nothing has changed by asking that.
+        assert_eq!(stage.plans().joint_of(&north), Some(joint));
+        assert_eq!(stage.plans().measure(across), length);
+        // With another one, there is still a way.
+        stage.world.spawn(Bridge::new(south));
+        stage.wait();
+        assert!(!stage.plans().depends_on(across, joint));
+    }
+
+    #[test]
+    fn roads_can_lead_to_a_bridge() {
+        let mut stage = Stage::new();
+        stage.plans().is_needed = true;
+        stage.wait();
+        // One in the middle of a region, and one between two of them.
+        let [inside, border] = [(93.0, 30.0), (40.0, 8.0)].map(|(x, y)| {
+            let crossing = stage.plans().bridge_at(Vec2::new(x, y), 2.0).unwrap();
+            assert_eq!(stage.plans().joint_of(&crossing), None);
+            stage.world.spawn(Bridge::new(crossing));
+            crossing
+        });
+        stage.wait();
+        let joint = stage.plans().joint_of(&inside).unwrap();
+        assert_eq!(stage.plans().bridge(joint).unwrap().key(), inside.key());
+        let ends = [Joint::Middle(region(3)), Joint::edge(region(2), region(3))];
+        let paved = ends.map(|end| {
+            let segment = Segment::between(end, joint).unwrap();
+            assert!(stage.plans().measure(segment).is_some());
+            let road = Road::new(segment, RoadKind::Paved);
+            stage.world.spawn(road).id()
+        });
+        stage.wait();
+        for road in paved {
+            assert!(stage.world.entity(road).contains::<Mesh3d>());
+            let course = stage.drawn(road).course.as_ref().unwrap();
+            let mut places = course.places.iter();
+            assert!(places.any(|it| it.place == inside.middle));
+        }
+        // There are only the two that the program has built.
+        assert_eq!(stage.bridges(), [RoadLook::Built; 2]);
+
+        let edge = road(1, 2).segment;
+        let border = stage.plans().joint_of(&border).unwrap();
+        let to_bridge = Segment::between(Joint::Middle(region(1)), border).unwrap();
+        assert!(stage.plans().are_same(edge, to_bridge) && edge != to_bridge);
+        assert!(!stage.plans().are_same(edge, road(2, 1).segment));
+        assert!(!stage.plans().are_same(edge, road(2, 5).segment));
     }
 
     #[test]
@@ -841,24 +936,22 @@ mod tests {
         stage.wait();
         assert!(stage.plans().has_regions());
         assert_eq!(stage.plans().regions(), [1, 2, 3, 4, 5].map(region));
-        let segment = road(2, 1).segment;
-        let place = Vec2::new(50.0, 20.0);
+        let segment = road(2, 5).segment;
+        let place = Vec2::new(62.0, 30.0);
         assert_eq!(stage.plans().distance(segment, place), None);
-        let (length, bridges) = stage.plans().measure(segment).unwrap();
-        assert!((19.0..30.0).contains(&length) && bridges == 1);
+        let length = stage.plans().measure(segment).unwrap();
+        assert!((15.0..30.0).contains(&length), "{length}");
         assert!(stage.plans().distance(segment, place).unwrap() < 8.0);
-        assert!(stage.plans().needs_bridge(region(1), region(2)));
-        assert!(!stage.plans().needs_bridge(region(2), region(3)));
 
         stage.plans().forget();
         assert!(stage.plans().is_needed && !stage.plans().are_ready());
         assert!(stage.plans().regions().is_empty());
         assert_eq!(stage.plans().measure(segment), None);
         stage.wait();
-        assert_eq!(stage.plans().measure(segment), Some((length, bridges)));
+        assert_eq!(stage.plans().measure(segment), Some(length));
         // It is the same if there is no time to wait.
         let map = stage.world.resource::<WorldMap>();
-        assert_eq!(RoadPlans::on(map).measure(segment), Some((length, bridges)));
+        assert_eq!(RoadPlans::on(map).measure(segment), Some(length));
     }
 
     #[test]

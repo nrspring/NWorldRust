@@ -148,20 +148,19 @@ fn help(tools: &BridgeTools, plans: &RoadPlans) -> String {
         Aim::Place(crossing) => {
             let [one, other] = crossing.ends().map(|end| plans.region_at(end));
             let use_of_it = match one == other {
-                true => "Roads through this region can use it.",
-                false => "Roads between these two regions will use it.",
+                true => "Roads can lead to it, and those through this region can use it.",
+                false => "Roads can lead over it from one of these regions to the other.",
             };
             let length = crossing.length();
             return format!("Click to build this. It is {length:.0} map pixels long. {use_of_it}");
         }
-        Aim::Bridge(_) => "Click to remove this bridge.",
-        _ if tools.removes => {
-            "Click on a bridge that you have built to remove it. Those that came with a road go \
-            away with it."
+        Aim::Bridge(_) => {
+            "Click to remove this bridge. Roads that can't get anywhere without it go away with it."
         }
+        _ if tools.removes => "Click on a bridge to remove it.",
         _ => {
-            "Point at a river or a lake to see the best bridge there. Where you don't build any, \
-            roads bring their own."
+            "Point at a river or a lake to see the best bridge there. Roads and paths only cross \
+            water on bridges that you have built."
         }
     };
     words.into()

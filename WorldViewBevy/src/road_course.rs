@@ -1,10 +1,10 @@
 //! How a road gets from one joint to another one. It takes the way that is the easiest to build,
-//! around water, mountains and steep slopes. If there is no other way, or a much longer one,
-//! it crosses a river on a bridge.
+//! around water, mountains and steep slopes. It only gets over water on a bridge that the program
+//! has built. Without one, there may be no way at all.
 //!
 //! The same road always takes the same way on a map, no matter which other roads there are. Only
 //! cities and bridges make a difference: a road goes around the houses and ends at one of the
-//! streets, and it uses a bridge that is there already if it isn't too far away.
+//! streets, and it uses a bridge if the way over it is the better one.
 
 use std::{
     cmp::{Ordering, Reverse},
@@ -77,27 +77,27 @@ impl Course {
         let region = segment.region;
         let [first, last] = segment.ends();
         let finder = Finder::new(map, region, city)?;
-        let start = finder.end(last)?;
-        let goals = match (first, city) {
+        // The search has to know about how far away the goals are.
+        let (aim, goals) = match (first, city) {
             (Joint::Middle(_), Some(city)) => {
-                let stops = city.stops().filter(|stop| map.is_open(region, stop.place));
-                let ends = stops.map(|stop| {
-                    let end = End {
-                        ahead: stop.out,
-                        ..End::open(stop.place)
-                    };
-                    (end, STREET * stop.way)
-                });
-                ends.collect()
+                // Streets lead to the middle, so no goal is any better than being there.
+                (city.middle(), finder.streets(city))
             }
-            _ => vec![(finder.end(first)?, 0.0)],
+            _ => {
+                let ends = finder.ends(first);
+                let aim = ends.iter().map(|end| end.place).sum::<Vec2>() / ends.len() as f32;
+                let ends = ends.into_iter();
+                let goals = ends.map(|end| (end, EASIEST * end.place.distance(aim)));
+                (aim, goals.collect())
+            }
         };
-        // Streets lead to the middle of the city, so no goal is any better than being there.
-        let aim = match (first, city) {
-            (Joint::Middle(_), Some(city)) => city.middle(),
-            _ => goals[0].0.place,
-        };
-        let (mut goal, way) = finder.way(&start, &goals, aim)?;
+        if goals.is_empty() {
+            return None;
+        }
+        // A road gets to a bridge from the side that is easier to reach.
+        let starts = finder.ends(last).into_iter();
+        let ways = starts.filter_map(|start| Some((finder.way(&start, &goals, aim)?, start)));
+        let ((_, mut goal, way), start) = ways.min_by(|(a, _), (b, _)| a.0.total_cmp(&b.0))?;
         // It can also come from the side of a street.
         if goal.bridge.is_none()
             && let Some(ahead) = goal.ahead
@@ -117,13 +117,51 @@ impl Course {
     }
 }
 
+/// Which joints of a region roads can connect through it. Water without a bridge is in the way, for
+/// example.
+pub fn links(map: &RoadMap, region: RegionId, city: Option<&CityPlan>) -> Vec<[Joint; 2]> {
+    let Some(finder) = Finder::new(map, region, city) else {
+        return Vec::new();
+    };
+    let parts = finder.parts();
+    let joints = map.joints(region);
+    // The parts of the region that each of them can be reached from.
+    let reached: Vec<Vec<usize>> = joints
+        .iter()
+        .map(|joint| {
+            let ends = match (joint, city) {
+                (Joint::Middle(_), Some(city)) => {
+                    let streets = finder.streets(city).into_iter();
+                    streets.map(|(end, _)| end).collect()
+                }
+                _ => finder.ends(*joint),
+            };
+            let pixels = ends.iter().filter_map(|end| finder.pixel_near(end));
+            pixels.map(|pixel| parts[pixel]).collect()
+        })
+        .collect();
+    let mut links = Vec::new();
+    for (number, one) in joints.iter().enumerate() {
+        for (other_number, other) in joints.iter().enumerate().skip(number + 1) {
+            let is_here = Segment::between(*one, *other).is_some_and(|it| it.region == region);
+            let is_reached = reached[number]
+                .iter()
+                .any(|part| reached[other_number].contains(part));
+            if is_here && is_reached {
+                links.push([*one, *other]);
+            }
+        }
+    }
+    links
+}
+
 /// Where a part of a road begins or ends.
 #[derive(Clone, Copy, Debug)]
 struct End {
     place: Vec2,
     /// The direction that it has there, away from this end. Not all of them have one.
     ahead: Option<Vec2>,
-    /// The bridge behind it, if that is where the edge of the region is, and the middle of it.
+    /// The bridge behind it, if the road goes on until the middle of one, and that middle.
     bridge: Option<(Vec2, Crossing)>,
 }
 
@@ -229,19 +267,88 @@ impl<'a> Finder<'a> {
         Some(finder)
     }
 
-    fn end(&self, joint: Joint) -> Option<End> {
+    /// Where a road can get to a joint. A bridge has two sides, and both can be in the region.
+    fn ends(&self, joint: Joint) -> Vec<End> {
         let neighbor = match joint {
-            Joint::Middle(_) => return Some(End::open(self.map.place(joint)?)),
+            Joint::Middle(_) => {
+                let place = self.map.place(joint);
+                return place.map(End::open).into_iter().collect();
+            }
+            Joint::Bridge(..) => {
+                let bridge = self.map.bridge(joint).into_iter();
+                let sides = bridge.flat_map(|bridge| [bridge, bridge.turned()]);
+                let sides = sides.map(|bridge| End {
+                    place: bridge.ends()[0],
+                    ahead: Some(-bridge.ahead),
+                    bridge: Some((bridge.middle, bridge)),
+                });
+                let is_here = |end: &End| self.map.region_at(end.place) == Some(self.region);
+                return sides.filter(is_here).collect();
+            }
             Joint::Edge(one, other) if one == self.region => other,
             Joint::Edge(one, _) => one,
         };
-        let gate = self.map.gate(joint)?;
-        let (place, out) = gate.seen_from(self.region, neighbor);
-        Some(End {
-            place,
-            ahead: Some(-out),
-            bridge: gate.bridge.map(|bridge| (gate.place, bridge)),
-        })
+        let end = self.map.gate(joint).map(|gate| {
+            let (place, out) = gate.seen_from(self.region, neighbor);
+            End {
+                place,
+                ahead: Some(-out),
+                bridge: gate.bridge.map(|bridge| (gate.place, bridge)),
+            }
+        });
+        end.into_iter().collect()
+    }
+
+    /// Where a road can get to the streets of a city, and how much it takes to use those.
+    fn streets(&self, city: &CityPlan) -> Vec<(End, f32)> {
+        let stops = city.stops();
+        let stops = stops.filter(|stop| self.map.is_open(self.region, stop.place));
+        let ends = stops.map(|stop| {
+            let end = End {
+                ahead: stop.out,
+                ..End::open(stop.place)
+            };
+            (end, STREET * stop.way)
+        });
+        ends.collect()
+    }
+
+    /// The bridges that lead from each pixel to another one, in both directions.
+    fn bridges(&self) -> HashMap<usize, Vec<(usize, Crossing)>> {
+        let mut bridges: HashMap<usize, Vec<(usize, Crossing)>> = HashMap::new();
+        for crossing in self.map.bridges_inside(self.region) {
+            for crossing in [crossing, crossing.turned()] {
+                let [from, to] = crossing.ends().map(|end| self.pixel(end));
+                if let (Some(from), Some(to)) = (from, to) {
+                    bridges.entry(from).or_default().push((to, crossing));
+                }
+            }
+        }
+        bridges
+    }
+
+    /// A number for each pixel. It is the same for those that a road can get to from each other.
+    fn parts(&self) -> Vec<usize> {
+        let bridges = self.bridges();
+        let mut parts = vec![usize::MAX; self.efforts.len()];
+        for first in 0..self.efforts.len() {
+            if self.efforts[first] <= 0.0 || parts[first] != usize::MAX {
+                continue;
+            }
+            parts[first] = first;
+            let mut next = vec![first];
+            while let Some(pixel) = next.pop() {
+                let steps = self.steps(pixel).map(|(there, _)| there);
+                let over = bridges.get(&pixel).into_iter().flatten();
+                for there in steps.chain(over.map(|(there, _)| *there)) {
+                    if parts[there] == usize::MAX {
+                        parts[there] = first;
+                        next.push(there);
+                    }
+                }
+            }
+        }
+        parts
     }
 
     /// The number of an open pixel in the region.
@@ -289,10 +396,11 @@ impl<'a> Finder<'a> {
         Some(toll * length / steps as f32)
     }
 
-    /// Finds the easiest way from one of the goals to the start. The search goes the other way,
-    /// from the start to the goal that takes the least, together with what the goal itself takes.
-    /// It takes at least as much to get to any of them as to go straight to `aim` on easy ground.
-    fn way(&self, start: &End, goals: &[(End, f32)], aim: Vec2) -> Option<(End, Way)> {
+    /// Finds the easiest way from one of the goals to the start, and how much it takes. The search
+    /// goes the other way, from the start to the goal that takes the least, together with what the
+    /// goal itself takes. It takes at least as much to get to any of them as to go straight to
+    /// `aim` on easy ground.
+    fn way(&self, start: &End, goals: &[(End, f32)], aim: Vec2) -> Option<(f32, End, Way)> {
         let first = self.pixel_near(start)?;
         let mut goals_at: HashMap<usize, (f32, End)> = HashMap::new();
         for (goal, toll) in goals {
@@ -306,15 +414,7 @@ impl<'a> Finder<'a> {
         }
         let at_least = |pixel: usize| EASIEST * self.middle_of(pixel).distance(aim);
 
-        let mut bridges: HashMap<usize, Vec<(usize, f32, Crossing)>> = HashMap::new();
-        for (crossing, toll) in self.map.crossings(self.region) {
-            for crossing in [crossing, crossing.turned()] {
-                let [from, to] = crossing.ends().map(|end| self.pixel(end));
-                if let (Some(from), Some(to)) = (from, to) {
-                    bridges.entry(from).or_default().push((to, toll, crossing));
-                }
-            }
-        }
+        let bridges = self.bridges();
 
         let mut tolls = vec![f32::INFINITY; self.efforts.len()];
         // Where it came from, and the bridges that it came over.
@@ -359,18 +459,18 @@ impl<'a> Finder<'a> {
             for (there, toll) in self.steps(pixel) {
                 reach(there, toll, None);
             }
-            for (there, toll, bridge) in bridges.get(&pixel).into_iter().flatten() {
-                reach(*there, *toll, Some(*bridge));
+            for (there, bridge) in bridges.get(&pixel).into_iter().flatten() {
+                reach(*there, bridge.length(), Some(*bridge));
             }
         }
 
-        let (_, goal, mut pixel) = best?;
+        let (toll, goal, mut pixel) = best?;
         let mut way: Way = vec![(Vec::new(), None)];
         loop {
             let part = way.len() - 1;
             way[part].0.push(self.middle_of(pixel));
             if pixel == first {
-                return Some((goal, way));
+                return Some((toll, goal, way));
             }
             if let Some(bridge) = crossed.get(&pixel) {
                 // From there, it leads in the other direction.
@@ -575,9 +675,18 @@ mod tests {
         tests::{five_regions, region},
     };
 
-    fn road_map() -> RoadMap {
+    fn bare_map() -> RoadMap {
         let map = five_regions();
         RoadMap::new(RoadLand::new(&map), map.regions().clone())
+    }
+
+    /// With bridges between the first two regions and the last two, and one in the third.
+    fn road_map() -> RoadMap {
+        let mut map = bare_map();
+        let places = [[40.0, 20.0], [40.0, 60.0], [93.0, 20.0]].map(Vec2::from);
+        let bridges = places.map(|place| map.bridge_at(place, 2.0, |_| true).unwrap());
+        map.set_bridges(bridges.to_vec());
+        map
     }
 
     fn segments(map: &RoadMap) -> Vec<Segment> {
@@ -596,8 +705,8 @@ mod tests {
     fn gets_from_one_joint_to_the_other() {
         let map = road_map();
         let segments = segments(&map);
-        // One in each region for each of its edges, and those that only pass through.
-        assert_eq!(segments.len(), 1 + (3 + 3) + 1 + 1 + (2 + 1));
+        // In each region, one for every two of its joints.
+        assert_eq!(segments.len(), 1 + 6 + 3 + 1 + 3);
         for segment in segments {
             let course = Course::find(&map, segment, None).unwrap();
             assert_eq!(Course::find(&map, segment, None), Some(course.clone()));
@@ -651,6 +760,95 @@ mod tests {
         let ends = [over.places[index], over.places[index + 1]].map(|it| it.place);
         assert_eq!(ends, bridge.ends());
         assert!(ends[0].x > 93.0 && ends[1].x < 93.0);
+
+        // Without bridges, there is no way over the rivers.
+        let map = bare_map();
+        for (from, to) in [(1, 2), (2, 1), (3, 2)] {
+            let segment = Segment::to_edge(region(from), region(to));
+            assert_eq!(Course::find(&map, segment, None), None);
+        }
+    }
+
+    #[test]
+    fn only_connects_what_it_can_get_to() {
+        let mut map = bare_map();
+        let [two, three] = [2, 3].map(region);
+        let edge = Joint::edge(two, three);
+        // The river is between the middle of the region and its only edge.
+        assert!(links(&map, three, None).is_empty());
+        let bridge = map.bridge_at(Vec2::new(93.0, 20.0), 2.0, |_| true).unwrap();
+        map.set_bridges(vec![bridge]);
+        let bridge = map.joint_of(&bridge).unwrap();
+        let middle = Joint::Middle(three);
+        let all = [[middle, edge], [middle, bridge], [edge, bridge]];
+        assert_eq!(links(&map, three, None), all);
+        for [one, other] in links(&map, two, None) {
+            let segment = Segment::between(one, other).unwrap();
+            assert_eq!(segment.region, two);
+            assert!(Course::find(&map, segment, None).is_some());
+        }
+        assert_eq!(links(&map, two, None).len(), 3);
+    }
+
+    #[test]
+    fn gets_to_a_bridge_from_the_side_that_is_closer() {
+        let mut map = bare_map();
+        let at = |x, y| map.bridge_at(Vec2::new(x, y), 2.0, |_| true).unwrap();
+        // Two in the river of region 3, and two over the same edge.
+        let bridges = [(93.0, 10.0), (93.0, 34.0), (40.0, 5.0), (40.0, 14.0)];
+        let bridges = bridges.map(|(x, y)| at(x, y));
+        map.set_bridges(bridges.to_vec());
+        let [north, south, far, near] = bridges.map(|it| map.joint_of(&it).unwrap());
+        let find = |one, other| {
+            let segment = Segment::between(one, other).unwrap();
+            let course = Course::find(&map, segment, None).unwrap();
+            // It ends in the middle of the bridge, so there are no gaps.
+            let ends = [&course.places[0], course.places.last().unwrap()];
+            let ends = ends.map(|it| it.place);
+            assert_eq!(ends, segment.ends().map(|it| map.place(it).unwrap()));
+            for joint in segment.ends() {
+                let bridge = map.bridge(joint);
+                assert!(bridge.is_none_or(|it| {
+                    let mut keys = course.bridges.iter().map(Crossing::key);
+                    keys.any(|key| key == it.key())
+                }));
+            }
+            course
+        };
+        // The middle of the region is in the east of the river, and the edge in the west.
+        let [middle, edge] = [Joint::Middle(region(3)), Joint::edge(region(2), region(3))];
+        assert!(map.place(middle).unwrap().x > 95.0);
+        let sides = |course: &Course| {
+            let places = course.places.iter().filter(|it| !it.is_bridge);
+            let places = places.filter(|it| (it.place.x - 93.0).abs() > 1.0);
+            let [mut west, mut east] = [false; 2];
+            for it in places {
+                west |= it.place.x < 93.0;
+                east |= it.place.x > 93.0;
+            }
+            [west, east]
+        };
+        for bridge in [north, south] {
+            let [to_middle, to_edge] = [middle, edge].map(|it| find(bridge, it));
+            assert_eq!(
+                (sides(&to_middle), to_middle.bridges.len()),
+                ([false, true], 1)
+            );
+            assert_eq!((sides(&to_edge), to_edge.bridges.len()), ([true, false], 1));
+        }
+        // From one to the other, it stays on one side.
+        let between = find(north, south);
+        assert_eq!(between.bridges.len(), 2);
+        assert_ne!(sides(&between), [true, true]);
+
+        // One that isn't the closest to the middle of the edge can be used as well.
+        for number in [1, 2].map(region) {
+            let [far, near] = [far, near].map(|it| find(Joint::Middle(number), it));
+            assert_ne!(far.places.last(), near.places.last());
+            // Roads that lead over the edge take the same way as those to the bridge there.
+            let edge = find(Joint::Middle(number), Joint::edge(region(1), region(2)));
+            assert_eq!(edge.places, near.places);
+        }
     }
 
     #[test]
