@@ -236,6 +236,11 @@ pub fn step_height() -> f32 {
     f32::from(ELEVATIONS_PER_STEP) / ELEVATIONS_PER_PIXEL
 }
 
+/// How high a pixel is according to its ground code, in map pixels. The sea is at 0.
+pub fn drawn_height(elevation: Elevation) -> f32 {
+    f32::from(elevation.max(0) / ELEVATIONS_PER_STEP) * step_height()
+}
+
 /// From which height on there is snow, in map pixels.
 pub fn snow_line(map: Vec2) -> f32 {
     SNOW_LINE * map.element_product().sqrt()

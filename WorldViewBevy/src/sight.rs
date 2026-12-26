@@ -70,32 +70,47 @@ pub fn meet(map: &WorldMap, sight: Sight) -> Option<Vec3> {
     }
 
     if start < end && end.is_finite() {
-        let is_under = |distance: f32| {
-            let place = sight.at(distance);
-            place.y <= height_at(map, place.xz())
-        };
         let steps = ((end - start) * direction.xz().length() / STEP)
             .ceil()
             .max(1.0);
-        let step = (end - start) / steps;
-        let mut before = start;
-        for number in 0..=steps as usize {
-            let mut after = start + number as f32 * step;
-            if is_under(after) {
-                for _ in 0..HALVINGS {
-                    let middle = f32::midpoint(before, after);
-                    if is_under(middle) {
-                        after = middle;
-                    } else {
-                        before = middle;
-                    }
-                }
-                return Some(sight.at(after));
-            }
-            before = after;
+        let place = meet_between(map, sight, (start, end), steps as usize);
+        if place.is_some() {
+            return place;
         }
     }
     sea.map(|distance| sight.at(distance))
+}
+
+/// Where a line of sight first meets the ground or the sea on a part of it, from one distance to
+/// another. Those are in lengths of its direction. It is compared to the ground in so many steps.
+pub fn meet_between(
+    map: &WorldMap,
+    sight: Sight,
+    (start, end): (f32, f32),
+    steps: usize,
+) -> Option<Vec3> {
+    let is_under = |distance: f32| {
+        let place = sight.at(distance);
+        place.y <= height_at(map, place.xz())
+    };
+    let step = (end - start) / steps as f32;
+    let mut before = start;
+    for number in 0..=steps {
+        let mut after = start + number as f32 * step;
+        if is_under(after) {
+            for _ in 0..HALVINGS {
+                let middle = f32::midpoint(before, after);
+                if is_under(middle) {
+                    after = middle;
+                } else {
+                    before = middle;
+                }
+            }
+            return Some(sight.at(after));
+        }
+        before = after;
+    }
+    None
 }
 
 #[cfg(test)]

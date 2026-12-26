@@ -1,5 +1,8 @@
 //! The land as on a topographic map: in shades of gray, with lines along which the ground has the
 //! same height.
+//!
+//! `contours.rs` finds the same lines, to put numbers on them. Whatever changes about where they
+//! are has to change there as well.
 
 import package::land::{look, HEIGHT_BITS, code_at, height_in, inside_fresh, light_on};
 
@@ -8,7 +11,8 @@ import package::land::{look, HEIGHT_BITS, code_at, height_in, inside_fresh, ligh
 const LOW: f32 = 0.42;
 const HIGH: f32 = 0.9;
 
-/// How much light and shade there is on slopes, compared to the usual look.
+/// How much light and shade there is on slopes, compared to the usual look. `topography.rs` has the
+/// same number.
 const RELIEF: f32 = 0.45;
 
 /// Every fifth line is a thick one. From close up, there are four thin ones between two others.

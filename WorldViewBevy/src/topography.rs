@@ -1,5 +1,6 @@
 //! The topographic map: everything is gray, and lines connect places of the same height.
-//! `topography.wesl` draws the land that way, and `air.wesl` makes the rest gray.
+//! `topography.wesl` draws the land that way, and `air.wesl` makes the rest gray. The numbers on
+//! the lines are in `height_labels.rs`.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -11,7 +12,7 @@ use bevy::{
 use crate::{
     camera::Viewpoint,
     map::{ELEVATIONS_PER_PIXEL, SHORE, Terrain, WorldMap},
-    picture::snow_line,
+    picture::{SHADE, SUN, snow_line},
     sky::{Air, linear_color},
 };
 
@@ -50,6 +51,18 @@ impl Topography {
     pub(crate) fn contours(&self, map: Vec2) -> f32 {
         if self.is_shown { interval(map) } else { 0.0 }
     }
+}
+
+/// How bright land is without any lines, in proportion to the light. `slope` says how steeply it
+/// rises to the east and to the south.
+pub(crate) fn tone(height: f32, slope: Vec2, snow_line: f32) -> f32 {
+    /// How much light and shade there is on slopes, as in `topography.wesl`.
+    const RELIEF: f32 = 0.45;
+
+    let share = (height / snow_line).clamp(0.0, 1.0);
+    let up = Vec3::new(-slope.x, 1.0, -slope.y).normalize();
+    let light = (SHADE + up.dot(SUN).max(0.0)) / (SHADE + SUN.y);
+    LOW.lerp(HIGH, share.powf(0.6)) * 1.0.lerp(light, RELIEF)
 }
 
 /// Larger maps have higher mountains. This is always a round number.

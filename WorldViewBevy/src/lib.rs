@@ -22,6 +22,7 @@ mod city_models;
 mod city_plan;
 mod city_site;
 mod city_streets;
+mod contours;
 pub mod controls;
 mod crossing;
 pub mod deeds;
@@ -29,6 +30,7 @@ pub mod distance;
 mod drape;
 pub mod fps;
 pub mod grid;
+mod height_labels;
 pub mod map;
 pub mod mark;
 pub mod markers;
@@ -88,6 +90,7 @@ impl Plugin for WorldViewPlugin {
                     markers::MarkersPlugin,
                     region_view::RegionViewPlugin,
                     topography::TopographyPlugin,
+                    height_labels::HeightLabelsPlugin,
                 ),
                 minimap::MinimapPlugin,
                 widgets::WidgetsPlugin,

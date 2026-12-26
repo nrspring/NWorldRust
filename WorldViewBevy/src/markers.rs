@@ -13,7 +13,9 @@ use crate::{
     Step,
     camera::Viewpoint,
     controls::Keys,
+    grid::smooth_step,
     map::{Deposit, WorldMap},
+    sight::height_at,
     surface::{LandMaterial, MaterialFor, OnMap, show_look},
 };
 
@@ -46,6 +48,30 @@ pub struct Markers {
 impl Default for Markers {
     fn default() -> Self {
         Self { are_shown: true }
+    }
+}
+
+impl Markers {
+    /// About where the discs are in the window at the moment.
+    pub(crate) fn cursors(&self, viewpoint: &Viewpoint, map: &WorldMap) -> Vec<Vec2> {
+        /// How far above the ground the pins end, in map pixels, and how far above that the middle
+        /// of a disc is, in window pixels. `markers.wesl` is more exact about both.
+        const ABOVE: f32 = 1.0;
+        const PIN: f32 = 18.0;
+
+        if !self.are_shown {
+            return Vec::new();
+        }
+        let tilted = smooth_step(0.1, 0.6, viewpoint.tilt().sin());
+        map.deposits()
+            .map(Deposit::center)
+            .map(|center| {
+                let height = height_at(map, center) + ABOVE * tilted;
+                Vec3::new(center.x, height, center.y)
+            })
+            .filter(|place| viewpoint.is_ahead(*place))
+            .map(|place| viewpoint.cursor_at(place) - Vec2::new(0.0, PIN * tilted))
+            .collect()
     }
 }
 
