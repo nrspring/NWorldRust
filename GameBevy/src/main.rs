@@ -5,6 +5,7 @@
 mod data_folder;
 mod footer;
 mod opening;
+mod overlays;
 mod settings;
 
 use bevy::prelude::*;

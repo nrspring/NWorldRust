@@ -1,4 +1,4 @@
-//! The look of the menus: colors, text, panels, buttons, number fields and sliders.
+//! The look of the menus: colors, text, panels, buttons, switches, number fields and sliders.
 
 use bevy::{
     asset::uuid_handle,
@@ -9,10 +9,10 @@ use bevy::{
     picking::hover::Hovered,
     prelude::*,
     text::{EditableText, EditableTextFilter, TextCursorStyle},
-    ui::{InteractionDisabled, Pressed, RelativeCursorPosition},
+    ui::{Checked, InteractionDisabled, Pressed, RelativeCursorPosition},
     ui_widgets::{
-        Button, ScrollArea, SelectAllOnFocus, Slider, SliderPrecision, SliderRange, SliderStep,
-        SliderThumb, SliderValue, TextInput, TrackClick,
+        Button, Checkbox, ScrollArea, SelectAllOnFocus, Slider, SliderPrecision, SliderRange,
+        SliderStep, SliderThumb, SliderValue, TextInput, TrackClick,
     },
 };
 
@@ -24,6 +24,8 @@ pub const PAPER: Color = Color::srgb(0.93, 0.91, 0.86);
 pub const MUTED: Color = Color::srgb(0.58, 0.63, 0.71);
 pub const BRASS: Color = Color::srgb(0.89, 0.71, 0.4);
 pub const WARNING: Color = Color::srgb(0.93, 0.5, 0.42);
+/// Something that runs well, or is on.
+pub const GREEN: Color = Color::srgb(0.494, 0.784, 0.525);
 /// Hollows in the background, such as number fields.
 const WELL: Color = Color::srgba(0.0, 0.0, 0.0, 0.35);
 
@@ -48,8 +50,10 @@ impl Plugin for WidgetsPlugin {
                 .insert(id, Font::from_bytes(data))
                 .expect("both ids are always valid");
         }
-        app.add_plugins(TabNavigationPlugin)
-            .add_systems(PostUpdate, (color_buttons, color_fields, outline_focus));
+        app.add_plugins(TabNavigationPlugin).add_systems(
+            PostUpdate,
+            (color_buttons, show_switches, color_fields, outline_focus),
+        );
     }
 }
 
@@ -83,6 +87,7 @@ impl Footer {
 pub fn footer(height: f32) -> impl Bundle {
     (
         Footer,
+        TabGroup::new(0),
         Node {
             position_type: PositionType::Absolute,
             left: px(0),
@@ -90,13 +95,80 @@ pub fn footer(height: f32) -> impl Bundle {
             bottom: px(0),
             height: px(height),
             align_items: AlignItems::Center,
-            column_gap: px(12),
+            column_gap: px(8),
             padding: UiRect::horizontal(px(6)),
             border: UiRect::top(px(1)),
             ..default()
         },
         BackgroundColor(INK.with_alpha(0.7)),
         BorderColor::all(LINE.with_alpha(0.08)),
+    )
+}
+
+/// A small round box, such as those in the footer. What is in it belongs in its children.
+pub fn pill() -> impl Bundle {
+    (
+        Node {
+            align_items: AlignItems::Center,
+            column_gap: px(7),
+            padding: UiRect::axes(px(11), px(5)),
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::MAX,
+            ..default()
+        },
+        BackgroundColor(INK),
+        BorderColor::all(LINE),
+    )
+}
+
+/// A pill that is a button, and opens a menu.
+pub fn pill_button() -> impl Bundle {
+    (
+        Button,
+        Look::Menu,
+        Hovered::default(),
+        TabIndex(0),
+        pill(),
+        focus_ring(),
+    )
+}
+
+/// The small light at the left end of a pill. The program sets its color.
+pub fn light() -> impl Bundle {
+    (
+        Node {
+            width: px(6),
+            height: px(6),
+            border_radius: BorderRadius::MAX,
+            ..default()
+        },
+        BackgroundColor(MUTED),
+    )
+}
+
+/// The box around a small menu. It is above a button in the footer, and has the same parent, which
+/// has to be as high as the footer. It is hidden until the program shows it.
+pub fn popup() -> impl Bundle {
+    (
+        CoversMap,
+        // It has no width of its own, because the map doesn't have to stay clear of it.
+        Node {
+            display: Display::None,
+            position_type: PositionType::Absolute,
+            left: px(0),
+            bottom: percent(100),
+            margin: UiRect::bottom(px(8)),
+            min_width: px(220),
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::all(px(5)),
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(11)),
+            ..default()
+        },
+        Visibility::Hidden,
+        BackgroundColor(INK),
+        BorderColor::all(LINE),
+        shadow(),
     )
 }
 
@@ -245,13 +317,26 @@ pub fn swatch(color: Color) -> impl Bundle {
     )
 }
 
-/// The small arrow on a menu button. It points down, or up while the menu is open.
+/// The small arrow on a menu button. It points to where the menu is going to be, or the other way
+/// while the menu is open.
 #[derive(Component)]
-pub struct Chevron;
+pub struct Chevron {
+    opens_up: bool,
+}
 
+/// For a menu below the button.
 pub fn chevron() -> impl Bundle {
+    chevron_for(false)
+}
+
+/// For a menu above the button.
+pub fn chevron_up() -> impl Bundle {
+    chevron_for(true)
+}
+
+fn chevron_for(opens_up: bool) -> impl Bundle {
     (
-        Chevron,
+        Chevron { opens_up },
         // Two sides of a square that is turned onto its corner.
         Node {
             width: px(7),
@@ -280,7 +365,7 @@ fn color_buttons(
         &Children,
     )>,
     mut captions: Query<&mut TextColor>,
-    mut chevrons: Query<(&mut BorderColor, &mut UiTransform), (With<Chevron>, Without<Look>)>,
+    mut chevrons: Query<(&Chevron, &mut BorderColor, &mut UiTransform), Without<Look>>,
 ) {
     for (look, hovered, pressed, disabled, lit, mut background, mut border, children) in
         &mut buttons
@@ -313,16 +398,103 @@ fn color_buttons(
             if let Ok(mut caption) = captions.get_mut(*child) {
                 caption.set_if_neq(TextColor(content));
             }
-            if let Ok((mut stroke, mut transform)) = chevrons.get_mut(*child) {
+            if let Ok((chevron, mut stroke, mut transform)) = chevrons.get_mut(*child) {
                 stroke.set_if_neq(BorderColor::all(content));
                 // Nudged, because the drawn corner is off to one side of the square.
-                let (degrees, nudge) = if lit { (225.0, 2.0) } else { (45.0, -2.0) };
+                let (degrees, nudge) = match lit == chevron.opens_up {
+                    true => (45.0, -2.0),
+                    false => (225.0, 2.0),
+                };
                 transform.set_if_neq(UiTransform {
                     rotation: Rot2::degrees(degrees),
                     translation: Val2::px(0.0, nudge),
                     ..default()
                 });
             }
+        }
+    }
+}
+
+/// The part of a switch that shows whether it is on.
+#[derive(Component)]
+struct Track;
+
+/// A row that turns something on or off. The `key` does the same. It is on while it is `Checked`,
+/// which the program decides.
+pub fn switch(name: impl Into<String>, key: impl Into<String>) -> impl Bundle {
+    let row = Node {
+        align_items: AlignItems::Center,
+        column_gap: px(8),
+        padding: UiRect::axes(px(9), px(7)),
+        border_radius: BorderRadius::all(px(6)),
+        ..default()
+    };
+    let cap = Node {
+        padding: UiRect::axes(px(5), px(1)),
+        border: UiRect::all(px(1)),
+        border_radius: BorderRadius::all(px(4)),
+        ..default()
+    };
+    let track = Node {
+        width: px(26),
+        height: px(14),
+        // On the right side, however long the name is.
+        margin: UiRect::left(auto()),
+        padding: UiRect::all(px(2)),
+        border_radius: BorderRadius::MAX,
+        ..default()
+    };
+    let knob = Node {
+        width: px(10),
+        height: px(10),
+        border_radius: BorderRadius::MAX,
+        ..default()
+    };
+    (
+        Checkbox,
+        Hovered::default(),
+        TabIndex(0),
+        row,
+        BackgroundColor(Color::NONE),
+        focus_ring(),
+        children![
+            text(name, 13.0, PAPER),
+            (
+                cap,
+                BorderColor::all(LINE),
+                children![text(key, 10.0, MUTED)]
+            ),
+            (
+                Track,
+                track,
+                BackgroundColor(MUTED),
+                children![(knob, BackgroundColor(PAPER))],
+            ),
+        ],
+    )
+}
+
+fn show_switches(
+    mut switches: Query<(&Hovered, Has<Checked>, &mut BackgroundColor, &Children)>,
+    mut tracks: Query<(&mut Node, &mut BackgroundColor), (With<Track>, Without<Hovered>)>,
+) {
+    for (hovered, is_on, mut background, children) in &mut switches {
+        for child in children {
+            let Ok((mut track, mut color)) = tracks.get_mut(*child) else {
+                continue;
+            };
+            let (side, fill) = match is_on {
+                true => (JustifyContent::End, GREEN.darker(0.15)),
+                false => (JustifyContent::Start, MUTED.with_alpha(0.35)),
+            };
+            if track.justify_content != side {
+                track.justify_content = side;
+            }
+            color.set_if_neq(BackgroundColor(fill));
+            background.set_if_neq(BackgroundColor(match hovered.get() {
+                true => MUTED.with_alpha(0.14),
+                false => Color::NONE,
+            }));
         }
     }
 }

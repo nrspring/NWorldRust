@@ -9,7 +9,7 @@ use bevy::{
     time::Real,
 };
 
-use crate::widgets::{GAP, INK, LINE, MUTED, PAPER, text};
+use crate::widgets::{GAP, GREEN, MUTED, PAPER, light, pill, text};
 
 /// How often the badge changes. Any faster and the number is hard to read.
 const REFRESH: Duration = Duration::from_millis(250);
@@ -66,29 +66,6 @@ fn spawn_floating_badge(mut commands: Commands) {
 
 /// There can only be one.
 pub fn spawn_badge(parent: &mut ChildSpawnerCommands) {
-    let badge = (
-        Node {
-            align_items: AlignItems::Center,
-            column_gap: px(7),
-            padding: UiRect::axes(px(11), px(5)),
-            border: UiRect::all(px(1)),
-            border_radius: BorderRadius::MAX,
-            ..default()
-        },
-        BackgroundColor(INK),
-        BorderColor::all(LINE),
-        Pickable::IGNORE,
-    );
-    let light = (
-        Light,
-        Node {
-            width: px(6),
-            height: px(6),
-            border_radius: BorderRadius::MAX,
-            ..default()
-        },
-        BackgroundColor(MUTED),
-    );
     let mut number = text("--", 13.0, PAPER);
     // Digits of equal width keep the number from shaking.
     number.1.font_features = FontFeatures::from([FontFeatureTag::TABULAR_FIGURES]);
@@ -100,24 +77,26 @@ pub fn spawn_badge(parent: &mut ChildSpawnerCommands) {
         ..default()
     };
 
-    parent.spawn(badge).with_children(|badge| {
-        badge.spawn(light);
-        badge.spawn((Number, number));
-        badge.spawn(text("FPS", 10.0, MUTED));
-        badge.spawn(graph).with_children(|graph| {
-            for index in 0..BARS {
-                graph.spawn((
-                    Bar(index),
-                    Node {
-                        width: px(2),
-                        height: px(1),
-                        ..default()
-                    },
-                    BackgroundColor(MUTED),
-                ));
-            }
+    parent
+        .spawn((pill(), Pickable::IGNORE))
+        .with_children(|badge| {
+            badge.spawn((Light, light()));
+            badge.spawn((Number, number));
+            badge.spawn(text("FPS", 10.0, MUTED));
+            badge.spawn(graph).with_children(|graph| {
+                for index in 0..BARS {
+                    graph.spawn((
+                        Bar(index),
+                        Node {
+                            width: px(2),
+                            height: px(1),
+                            ..default()
+                        },
+                        BackgroundColor(MUTED),
+                    ));
+                }
+            });
         });
-    });
 }
 
 fn refresh_badge(
@@ -158,7 +137,7 @@ fn refresh_badge(
 /// Green when motion is smooth, amber when it is noticeably not, and red when it stutters.
 fn rating(fps: f32) -> Color {
     if fps >= 50.0 {
-        Color::srgb_u8(126, 200, 134)
+        GREEN
     } else if fps >= 28.0 {
         Color::srgb_u8(227, 181, 103)
     } else {
