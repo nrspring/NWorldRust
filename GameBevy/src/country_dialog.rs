@@ -5,21 +5,20 @@
 use bevy::{
     input_focus::{FocusCause, InputFocus},
     prelude::*,
-    text::LineBreak,
     ui::InteractionDisabled,
-    ui_widgets::{Activate, ScrollArea},
+    ui_widgets::Activate,
 };
-use world_view_bevy::widgets::{
-    BRASS, LINE, Lit, Look, MUTED, Modal, PAPER, bold, button, pill_button, text,
-};
+use world_view_bevy::widgets::{BRASS, LINE, Look, PAPER, bold, button, pill_button, text};
 
 use crate::{
-    cards::{Notice, column, spawn_end, spawn_middle_card},
+    cards::{Notice, column},
     day::{Country, Day},
-    flag::small_flag,
+    dialogs::{
+        Close, CountryRow, Fact, grouped, light_row, scrolling, spawn_close, spawn_country_row,
+        spawn_dialog, spawn_facts, spawn_heading,
+    },
     founding::{Founding, Step},
     game::Game,
-    ids::CountryId,
 };
 
 /// How large the dialog is, and how wide the list in it, in window pixels.
@@ -31,12 +30,12 @@ pub struct CountryDialogPlugin;
 
 impl Plugin for CountryDialogPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(close).add_systems(
+        app.add_systems(
             Update,
             (
                 lock_opener.run_if(resource_exists::<Founding>),
-                (use_key, show_active)
-                    .run_if(any_with_component::<Dialog>)
+                show_active
+                    .run_if(any_with_component::<CountryDialog>)
                     .run_if(resource_exists::<Game>),
             ),
         );
@@ -48,12 +47,7 @@ impl Plugin for CountryDialogPlugin {
 struct Opener;
 
 #[derive(Component)]
-#[require(Modal)]
-struct Dialog;
-
-/// The row for a country.
-#[derive(Component)]
-struct Row(CountryId);
+struct CountryDialog;
 
 /// The row at the end, for a new one.
 #[derive(Component)]
@@ -62,10 +56,6 @@ struct NewRow;
 /// What has everything about the country that the player leads.
 #[derive(Component)]
 struct Details;
-
-/// The player has seen enough.
-#[derive(Event)]
-struct Close;
 
 /// Adds the button that opens the dialog to the header. `fill` spawns what is on it.
 pub fn spawn_opener(
@@ -97,7 +87,7 @@ fn lock_opener(
 fn open(
     _: On<Activate>,
     game: Res<Game>,
-    dialogs: Query<(), With<Dialog>>,
+    dialogs: Query<(), With<CountryDialog>>,
     mut commands: Commands,
 ) {
     if !dialogs.is_empty() {
@@ -109,7 +99,7 @@ fn open(
         max_height: percent(84),
         ..default()
     };
-    let dialog = spawn_middle_card(&mut commands, Dialog, size, |card| {
+    spawn_dialog(&mut commands, CountryDialog, size, |card| {
         spawn_list(card, game.day());
         let right = Node {
             flex_grow: 1.0,
@@ -120,33 +110,9 @@ fn open(
         };
         card.spawn(right).with_children(|right| {
             right.spawn((Details, scrolling(18.0)));
-            spawn_end(right, |row| {
-                row.spawn(button(Look::Quiet))
-                    .with_child(text("Close", 14.0, PAPER))
-                    .observe(|_: On<Activate>, mut commands: Commands| commands.trigger(Close));
-            });
+            spawn_close(right);
         });
     });
-    // So does a click next to it.
-    commands
-        .entity(dialog)
-        .observe(|click: On<PointerClick>, mut commands: Commands| {
-            if click.original_event_target() == click.entity {
-                commands.trigger(Close);
-            }
-        });
-}
-
-/// A column that takes all the space that is left, and scrolls when that isn't enough.
-fn scrolling(gap: f32) -> impl Bundle {
-    let node = Node {
-        flex_grow: 1.0,
-        flex_basis: px(0),
-        min_height: px(0),
-        overflow: Overflow::scroll_y(),
-        ..column(gap)
-    };
-    (ScrollArea, node)
 }
 
 fn spawn_list(card: &mut ChildSpawnerCommands, day: &Day) {
@@ -182,7 +148,7 @@ fn spawn_list(card: &mut ChildSpawnerCommands, day: &Day) {
         left.spawn((bold("Countries", 16.0, PAPER), title));
         left.spawn(scrolling(3.0)).with_children(|list| {
             for country in &day.countries {
-                spawn_row(list, country);
+                spawn_country_row(list, country).observe(choose);
             }
         });
         left.spawn((line, BackgroundColor(LINE)));
@@ -195,35 +161,14 @@ fn spawn_list(card: &mut ChildSpawnerCommands, day: &Day) {
     });
 }
 
-fn spawn_row(list: &mut ChildSpawnerCommands, country: &Country) {
-    // What doesn't fit is cut off.
-    let cut = Node {
-        min_width: px(0),
-        overflow: Overflow::clip_x(),
-        ..default()
-    };
-    let whole = Node {
-        flex_shrink: 0.0,
-        ..default()
-    };
-    let line = TextLayout::linebreak(LineBreak::NoWrap);
-    list.spawn((Row(country.id), button(Look::Row)))
-        .with_children(|row| {
-            row.spawn(small_flag(country.color, 12.0));
-            let name = text(country.name.clone(), 14.0, PAPER);
-            row.spawn(cut).with_child((name, whole, line));
-        })
-        .observe(choose);
-}
-
 /// From now on, the player leads this country.
 fn choose(
     activate: On<Activate>,
-    rows: Query<&Row>,
+    rows: Query<&CountryRow>,
     mut game: ResMut<Game>,
     mut notice: Single<&mut Text, With<Notice>>,
 ) {
-    let Ok(Row(id)) = rows.get(activate.event_target()) else {
+    let Ok(CountryRow(id)) = rows.get(activate.event_target()) else {
         return;
     };
     if game.day().player == Some(*id) {
@@ -241,30 +186,11 @@ fn found_another(_: On<Activate>, mut founding: ResMut<Founding>, mut commands: 
     commands.trigger(Close);
 }
 
-fn use_key(keys: Res<ButtonInput<KeyCode>>, mut commands: Commands) {
-    if keys.just_pressed(KeyCode::Escape) {
-        commands.trigger(Close);
-    }
-}
-
-fn close(
-    _: On<Close>,
-    dialogs: Query<Entity, With<Dialog>>,
-    mut focus: ResMut<InputFocus>,
-    mut commands: Commands,
-) {
-    for dialog in &dialogs {
-        commands.entity(dialog).despawn();
-        // The arrow keys are for the map again.
-        focus.clear();
-    }
-}
-
 /// Lights the row of the country that the player leads, and says what there is to know about it.
 fn show_active(
     game: Res<Game>,
-    new: Query<(), Added<Dialog>>,
-    rows: Query<(Entity, &Row)>,
+    new: Query<(), Added<CountryDialog>>,
+    rows: Query<(Entity, &CountryRow)>,
     details: Single<Entity, With<Details>>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
@@ -273,90 +199,23 @@ fn show_active(
         return;
     }
     let day = game.day();
-    for (entity, Row(id)) in &rows {
-        if day.player != Some(*id) {
-            commands.entity(entity).remove::<Lit>();
-            continue;
-        }
-        commands.entity(entity).insert(Lit);
-        if !new.is_empty() {
-            // The keys are for the list first.
-            focus.set(entity, FocusCause::Navigated);
-        }
+    let row = light_row(&rows, day.player, &mut commands);
+    if let Some(row) = row.filter(|_| !new.is_empty()) {
+        // The keys are for the list first.
+        focus.set(row, FocusCause::Navigated);
     }
     commands.entity(*details).despawn_children();
     if let Some(country) = day.country() {
-        commands
-            .entity(*details)
-            .with_children(|details| spawn_details(details, day, country));
+        commands.entity(*details).with_children(|details| {
+            spawn_heading(details, Some(country.color), &country.name);
+            spawn_facts(details, facts(day, country));
+        });
     }
 }
 
-fn spawn_details(details: &mut ChildSpawnerCommands, day: &Day, country: &Country) {
-    let title = Node {
-        flex_shrink: 0.0,
-        align_items: AlignItems::Center,
-        column_gap: px(13),
-        ..default()
-    };
-    let name = Node {
-        min_width: px(0),
-        ..default()
-    };
-    details.spawn(title).with_children(|title| {
-        title.spawn(small_flag(country.color, 24.0));
-        title.spawn((bold(country.name.clone(), 23.0, PAPER), name));
-    });
-    let grid = Node {
-        flex_shrink: 0.0,
-        flex_wrap: FlexWrap::Wrap,
-        column_gap: px(10),
-        row_gap: px(10),
-        ..default()
-    };
-    details.spawn(grid).with_children(|grid| {
-        for (what, value) in facts(day, country) {
-            spawn_fact(grid, what, value);
-        }
-    });
-}
-
-/// What there is to know about a country, each with what it is.
-fn facts(day: &Day, country: &Country) -> Vec<(&'static str, String)> {
+fn facts(day: &Day, country: &Country) -> Vec<Fact> {
     let population = day.population_of(country.id);
     vec![("Total population", grouped(population))]
-}
-
-fn spawn_fact(grid: &mut ChildSpawnerCommands, what: &str, value: String) {
-    let tile = Node {
-        min_width: px(190),
-        padding: UiRect::axes(px(15), px(12)),
-        border: UiRect::all(px(1)),
-        border_radius: BorderRadius::all(px(9)),
-        ..column(3.0)
-    };
-    grid.spawn((
-        tile,
-        BackgroundColor(MUTED.with_alpha(0.08)),
-        BorderColor::all(LINE.with_alpha(0.08)),
-    ))
-    .with_children(|tile| {
-        tile.spawn(text(what, 12.0, MUTED));
-        tile.spawn(bold(value, 24.0, PAPER));
-    });
-}
-
-/// A number with commas, such as 1,234,567.
-fn grouped(number: u64) -> String {
-    let digits = number.to_string();
-    let mut words = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            words.push(',');
-        }
-        words.push(digit);
-    }
-    words
 }
 
 #[cfg(test)]
@@ -366,8 +225,10 @@ mod tests {
         colors::CountryColor,
         data_folder::tests::Folder,
         day::{Ground, tests::SPOT},
+        dialogs::tests::{click, click_row, find, is_open, lit_rows, words_in},
         founding::tests::{app, day, press_on_map, step},
         game::tests::founded_game,
+        ids::CountryId,
     };
 
     /// The game with a second country, which has people and cities, and a third one without any.
@@ -402,47 +263,15 @@ mod tests {
         app
     }
 
-    fn find<T: Component>(app: &mut App) -> Entity {
-        let world = app.world_mut();
-        let mut found = world.query_filtered::<Entity, With<T>>();
-        found.single(world).unwrap()
-    }
-
-    fn click(app: &mut App, entity: Entity) {
-        app.world_mut().trigger(Activate { entity });
-        app.update();
-        app.update();
-    }
-
     fn click_opener(app: &mut App) {
         let opener = find::<Opener>(app);
         click(app, opener);
     }
 
-    fn click_row(app: &mut App, number: usize) {
-        let id = day(app).countries[number].id;
-        let world = app.world_mut();
-        let mut rows = world.query::<(Entity, &Row)>();
-        let row = rows.iter(world).find(|it| it.1.0 == id).unwrap().0;
-        click(app, row);
-    }
-
-    fn is_open(app: &mut App) -> bool {
-        let world = app.world_mut();
-        world.query::<&Dialog>().iter(world).count() > 0
-    }
-
     /// The countries whose rows are lit, and all that it says on the right.
     fn shown(app: &mut App) -> (Vec<CountryId>, Vec<String>) {
         let details = find::<Details>(app);
-        let world = app.world_mut();
-        let mut rows = world.query_filtered::<&Row, With<Lit>>();
-        let lit = rows.iter(world).map(|it| it.0).collect();
-        let mut children = world.query::<&Children>();
-        let children = children.query(world);
-        let parts = children.iter_descendants_depth_first(details);
-        let words = parts.filter_map(|it| Some(world.get::<Text>(it)?.0.clone()));
-        (lit, words.collect())
+        (lit_rows(app), words_in(app, details))
     }
 
     #[test]
@@ -458,7 +287,7 @@ mod tests {
         let expected = words(["Aldoria", "Total population", "100"]);
         assert_eq!(shown(&mut app), (vec![ids[0]], expected));
 
-        click_row(&mut app, 1);
+        click_row(&mut app, ids[1]);
         let expected = words(["Borduria", "Total population", "1,234"]);
         assert_eq!(shown(&mut app), (vec![ids[1]], expected));
         assert_eq!(day(&app).leader().unwrap().name, "Tom Hale");
@@ -476,7 +305,8 @@ mod tests {
         let folder = Folder::new("empty-country");
         let mut app = dialog_app(&folder);
         click_opener(&mut app);
-        click_row(&mut app, 2);
+        let syldavia = day(&app).countries[2].id;
+        click_row(&mut app, syldavia);
         assert!(is_open(&mut app));
         assert_eq!(step(&app), None);
         assert_eq!(shown(&mut app).1, ["Syldavia", "Total population", "0"]);
@@ -491,19 +321,5 @@ mod tests {
         click(&mut app, new);
         assert!(!is_open(&mut app));
         assert_eq!(step(&app), Some(Step::Country));
-    }
-
-    #[test]
-    fn large_numbers_have_commas() {
-        let expected = [
-            (0, "0"),
-            (999, "999"),
-            (1_000, "1,000"),
-            (45_678, "45,678"),
-            (1_234_567, "1,234,567"),
-        ];
-        for (number, words) in expected {
-            assert_eq!(grouped(number), words);
-        }
     }
 }

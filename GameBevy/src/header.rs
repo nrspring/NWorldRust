@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// How high it is, in window pixels. That is the same as for the footer.
-const HEIGHT: f32 = 36.0;
+pub const HEIGHT: f32 = 36.0;
 
 pub struct HeaderPlugin;
 

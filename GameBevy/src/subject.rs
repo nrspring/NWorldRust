@@ -1,0 +1,65 @@
+//! Something on the map that the player can click on and ask about.
+
+use crate::{
+    day::{Country, Day},
+    dialogs::{Fact, grouped},
+    ids::{CityId, CountryId, PersonId},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject {
+    City(CityId),
+    Person(PersonId),
+}
+
+/// What there is to say about it.
+pub struct About<'a> {
+    pub name: &'a str,
+    pub country: Option<&'a Country>,
+    /// The first one is what matters most.
+    pub facts: Vec<Fact>,
+}
+
+impl Subject {
+    /// There is nothing to say about what isn't there anymore.
+    pub fn about(self, day: &Day) -> Option<About<'_>> {
+        Some(match self {
+            Self::City(id) => {
+                let city = day.city(id)?;
+                About {
+                    name: &city.name,
+                    country: day.country_by(city.country),
+                    facts: vec![("Population", grouped(city.population.into()))],
+                }
+            }
+            Self::Person(id) => {
+                let person = day.person(id)?;
+                let mut title_types = day.title_types.iter();
+                let title_type = title_types.find(|it| it.id == person.title_type);
+                let title_type = title_type.map(|it| ("Type of title", it.name.clone()));
+                let title = ("Title", person.title.clone());
+                About {
+                    name: &person.name,
+                    country: day.country_by(person.country),
+                    facts: [title].into_iter().chain(title_type).collect(),
+                }
+            }
+        })
+    }
+
+    /// Whether it is somewhere on the map.
+    pub fn has_place(self, day: &Day) -> bool {
+        match self {
+            Self::City(id) => day.city(id).is_some(),
+            Self::Person(id) => day.person(id).is_some_and(|it| it.place.is_some()),
+        }
+    }
+
+    /// Gives it to another country.
+    pub fn assign(self, day: &mut Day, country: CountryId) -> Result<(), String> {
+        match self {
+            Self::City(id) => day.assign_city(id, country),
+            Self::Person(id) => day.assign_person(id, country),
+        }
+    }
+}

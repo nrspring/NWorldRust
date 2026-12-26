@@ -14,6 +14,7 @@ mod country_dialog;
 mod data_folder;
 mod day;
 mod day_menu;
+mod dialogs;
 mod flag;
 mod footer;
 mod founding;
@@ -29,13 +30,17 @@ mod overlays;
 mod people;
 mod people_menu;
 mod placing;
+mod radial;
 mod settings;
 mod signs;
 mod site;
+mod subject;
+mod subject_dialog;
 mod towns;
 
 use bevy::prelude::*;
 use country_areas::CountryAreasPlugin;
+use dialogs::DialogsPlugin;
 use flag::FlagPlugin;
 use footer::FooterPlugin;
 use founding::FoundingPlugin;
@@ -43,6 +48,7 @@ use header::HeaderPlugin;
 use menus::MenusPlugin;
 use opening::OpeningPlugin;
 use people::PeoplePlugin;
+use radial::RadialPlugin;
 use towns::TownsPlugin;
 use world_view_bevy::{WorldViewPlugin, model_files::ModelFilesPlugin};
 
@@ -63,7 +69,7 @@ fn main() {
             WorldViewPlugin,
             (MenusPlugin, HeaderPlugin, FooterPlugin),
             (FlagPlugin, TownsPlugin, CountryAreasPlugin, PeoplePlugin),
-            FoundingPlugin,
+            (FoundingPlugin, DialogsPlugin, RadialPlugin),
             OpeningPlugin {
                 settings: settings::file(),
             },

@@ -17,7 +17,9 @@ use crate::{
     game::Game,
     ids::CityId,
     people::{self, PeopleSigns},
+    radial::Selected,
     signs::{self, Gap, Plate, STEM, Stem, Words, free_bottom},
+    subject::Subject,
 };
 
 /// How quickly a name makes way for somebody. It closes about two thirds of the gap in one over
@@ -69,24 +71,25 @@ pub struct NameSign {
 fn spawn_towns(
     game: Res<Game>,
     map: Res<WorldMap>,
-    towns: Query<&Town>,
+    mut towns: Query<(&Town, &mut NameSign)>,
     mut homeless: ResMut<Homeless>,
     mut commands: Commands,
 ) {
     let day = game.day();
     let mut without_room = Vec::new();
     for city in &day.cities {
-        if towns.iter().any(|town| town.0 == city.id) {
-            continue;
-        }
-        let owner = day.countries.iter().find(|it| it.id == city.country);
-        let Some(on_map) = cities::City::new(&map, city.place(), city.seed, city.population) else {
-            without_room.push(city.name.clone());
-            continue;
-        };
+        let owner = day.country_by(city.country);
         let sign = NameSign {
             name: city.name.clone(),
             color: owner.map_or(CountryColor::numbered(9), |it| it.color),
+        };
+        if let Some((_, mut before)) = towns.iter_mut().find(|it| it.0.0 == city.id) {
+            before.set_if_neq(sign);
+            continue;
+        }
+        let Some(on_map) = cities::City::new(&map, city.place(), city.seed, city.population) else {
+            without_room.push(city.name.clone());
+            continue;
         };
         commands.spawn((on_map, Town(city.id), sign));
     }
@@ -102,7 +105,7 @@ struct Layer;
 /// The place of a name in the window, with the city that it belongs to. Its children are around
 /// that.
 #[derive(Component)]
-struct Anchor(Entity);
+pub struct Anchor(pub Entity);
 
 fn spawn_layer(mut commands: Commands) {
     commands.spawn((Name::new("City names"), Layer, signs::layer(1)));
@@ -203,7 +206,8 @@ fn foot_over(city: &cities::City, map: &WorldMap) -> Vec3 {
 fn show_names(
     viewpoint: Res<Viewpoint>,
     map: Res<WorldMap>,
-    cities: Query<(Entity, &cities::City, &NameSign)>,
+    selected: Res<Selected>,
+    cities: Query<(Entity, &cities::City, &NameSign, Option<&Town>)>,
     signs: Query<&NameSign, Changed<NameSign>>,
     layer: Single<Entity, With<Layer>>,
     mut anchors: Query<(Entity, &Anchor, &mut UiTransform, &mut Visibility)>,
@@ -214,7 +218,7 @@ fn show_names(
 ) {
     let eye = viewpoint.eye();
     for (anchor, Anchor(city), mut transform, mut visibility) in &mut anchors {
-        let Ok((_, on_map, _)) = cities.get(*city) else {
+        let Ok((_, on_map, _, town)) = cities.get(*city) else {
             commands.entity(anchor).despawn();
             continue;
         };
@@ -230,7 +234,10 @@ fn show_names(
         }
         let place = foot_over(on_map, &map);
         let is_seen = viewpoint.is_ahead(place) && !is_behind_land(&map, eye, place);
-        visibility.set_if_neq(match is_seen {
+        // The labels around a city have its name too.
+        let subject = town.map(|it| Subject::City(it.0));
+        let is_selected = subject.is_some() && selected.0 == subject;
+        visibility.set_if_neq(match is_seen && !is_selected {
             true => Visibility::Inherited,
             false => Visibility::Hidden,
         });
@@ -239,7 +246,7 @@ fn show_names(
             transform.set_if_neq(UiTransform::from_translation(Val2::px(cursor.x, cursor.y)));
         }
     }
-    for (city, _, sign) in &cities {
+    for (city, _, sign, _) in &cities {
         if !anchors.iter().any(|(_, anchor, ..)| anchor.0 == city) {
             commands.entity(*layer).with_children(|layer| {
                 signs::spawn_sign(layer, Anchor(city), &sign.name, sign.color);

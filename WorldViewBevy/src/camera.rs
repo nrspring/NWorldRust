@@ -409,7 +409,7 @@ impl Viewpoint {
     }
 
     /// Window pixels per map pixel for something that is somewhere else. The place has to be ahead.
-    pub(crate) fn scale_at(&self, place: Vec3) -> f32 {
+    pub fn scale_at(&self, place: Vec3) -> f32 {
         let eye = self.camera();
         let depth = (place - eye.place).dot(eye.forward) * (FIELD_OF_VIEW / 2.0).tan();
         self.window.y / 2.0 / depth

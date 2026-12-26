@@ -17,6 +17,8 @@ pub const VERSION: u32 = 3;
 /// How many people live in a new city.
 pub const SETTLERS: u32 = 100;
 
+const NO_COUNTRY: &str = "There is no such country.";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Day {
     pub version: u32,
@@ -143,7 +145,10 @@ impl Day {
 
     /// The country that the player leads.
     pub fn country(&self) -> Option<&Country> {
-        let id = self.player?;
+        self.country_by(self.player?)
+    }
+
+    pub fn country_by(&self, id: CountryId) -> Option<&Country> {
         self.countries.iter().find(|it| it.id == id)
     }
 
@@ -175,11 +180,15 @@ impl Day {
         self.people.iter().find(|it| it.id == id)
     }
 
+    pub fn city(&self, id: CityId) -> Option<&City> {
+        self.cities.iter().find(|it| it.id == id)
+    }
+
     /// The country that a region belongs to: the one with a city in it. If there are cities of two
     /// countries, because somebody has replaced the map, the older one counts.
     pub fn owner_of(&self, region: u16) -> Option<&Country> {
         let city = self.cities.iter().find(|it| it.region == Some(region))?;
-        self.countries.iter().find(|it| it.id == city.country)
+        self.country_by(city.country)
     }
 
     /// All regions that belong to a country.
@@ -218,10 +227,30 @@ impl Day {
 
     /// Lets the player lead another country from now on.
     pub fn choose_country(&mut self, id: CountryId) -> Result<(), String> {
-        if !self.countries.iter().any(|it| it.id == id) {
-            return Err("There is no such country.".into());
-        }
+        self.country_by(id).ok_or(NO_COUNTRY)?;
         self.player = Some(id);
+        Ok(())
+    }
+
+    /// Gives a city to a country, and its region with it.
+    pub fn assign_city(&mut self, id: CityId, country: CountryId) -> Result<(), String> {
+        self.country_by(country).ok_or(NO_COUNTRY)?;
+        let city = self.cities.iter_mut().find(|it| it.id == id);
+        city.ok_or("There is no such city.")?.country = country;
+        Ok(())
+    }
+
+    /// Lets somebody belong to another country. They are the last one to come there, so they only
+    /// lead it if there is nobody else.
+    pub fn assign_person(&mut self, id: PersonId, country: CountryId) -> Result<(), String> {
+        self.country_by(country).ok_or(NO_COUNTRY)?;
+        let index = self.people.iter().position(|it| it.id == id);
+        let index = index.ok_or("There is no such person.")?;
+        if self.people[index].country != country {
+            let mut person = self.people.remove(index);
+            person.country = country;
+            self.people.push(person);
+        }
         Ok(())
     }
 
@@ -450,6 +479,46 @@ pub mod tests {
             _ = day.found_country(&format!("Number {number}"), color);
         }
         assert_eq!(day.free_colors(), CountryColor::ALL);
+    }
+
+    #[test]
+    fn cities_and_people_can_get_another_country() {
+        let mut day = founded();
+        let aldoria = day.player.unwrap();
+        let (mara, city) = (day.people[0].id, day.cities[0].id);
+        let tom = day.add_person("Tom Hale", "General", "Army").unwrap();
+        day.found_country("Borduria", CountryColor::ALL[0]).unwrap();
+        let borduria = day.player.unwrap();
+        let region = GROUND.region.unwrap();
+
+        day.assign_city(city, borduria).unwrap();
+        assert_eq!(day.owner_of(region).unwrap().id, borduria);
+        assert_eq!(day.population_of(aldoria), 0);
+        assert_eq!(day.population_of(borduria), 100);
+
+        // Whoever is there first leads the country.
+        let leaders = |day: &mut Day| {
+            [aldoria, borduria].map(|country| {
+                day.choose_country(country).unwrap();
+                day.leader().map(|it| it.id)
+            })
+        };
+        assert_eq!(leaders(&mut day), [Some(mara), None]);
+        day.assign_person(tom, borduria).unwrap();
+        assert_eq!(leaders(&mut day), [Some(mara), Some(tom)]);
+        day.assign_person(mara, borduria).unwrap();
+        assert_eq!(leaders(&mut day), [None, Some(tom)]);
+        assert_eq!(day.missing(), None);
+        // They are there already.
+        day.assign_person(tom, borduria).unwrap();
+        assert_eq!(leaders(&mut day), [None, Some(tom)]);
+
+        let before = day.clone();
+        assert!(day.assign_city(city, CountryId::new()).is_err());
+        assert!(day.assign_city(CityId::new(), aldoria).is_err());
+        assert!(day.assign_person(tom, CountryId::new()).is_err());
+        assert!(day.assign_person(PersonId::new(), aldoria).is_err());
+        assert_eq!(day, before);
     }
 
     #[test]

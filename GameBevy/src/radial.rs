@@ -1,0 +1,631 @@
+//! Labels around a city or a person that the player has clicked on. They say what matters most
+//! about it, and one of them opens a dialog with the rest. A click elsewhere on the map closes
+//! them, and so does the Escape key.
+
+use std::f32::consts::TAU;
+
+use bevy::{
+    ecs::system::SystemParam, prelude::*, text::LineBreak, time::Real, ui_widgets::Activate,
+};
+use world_view_bevy::{
+    Step,
+    camera::Viewpoint,
+    cities::City,
+    controls::{Clicks, Keys, Pointer},
+    figures::{Pose, figure_at},
+    map::WorldMap,
+    models::{Model, Shape},
+    sight::{height_at, is_behind_land, meet},
+    widgets::{BRASS, CoversMap, INK, LINE, MUTED, PAPER, bold, pill_button, text},
+};
+
+use crate::{
+    dialogs::DialogKeys,
+    flag::small_flag,
+    footer,
+    founding::Founding,
+    game::Game,
+    header,
+    people::{self, Somebody},
+    signs::{self, Plate},
+    subject::{About, Subject},
+    subject_dialog::{self, SubjectDialogPlugin},
+    towns::{self, Town},
+};
+
+/// How far it is at least from the middle of something to its edge, and at most, in window pixels.
+/// The labels are further out than that by a gap.
+const NEAREST: Vec2 = Vec2::new(20.0, 22.0);
+const FARTHEST: Vec2 = Vec2::new(150.0, 100.0);
+const GAP: f32 = 20.0;
+
+/// How far they stay from the edges of the free part of the window.
+const EDGE: f32 = 8.0;
+
+/// How long they need to get to their places, in seconds, and how far out they begin, compared to
+/// that.
+const OPENING: f32 = 0.16;
+const FROM: f32 = 0.4;
+
+/// How far next to the buildings of a city a click can be and still mean it, in map pixels, and
+/// how far from its middle in any case, in window pixels.
+const BESIDE: f32 = 0.8;
+const EASY: f32 = 12.0;
+
+pub struct RadialPlugin;
+
+impl Plugin for RadialPlugin {
+    fn build(&self, app: &mut App) {
+        let is_different =
+            resource_changed::<Selected>.or_eager(resource_exists_and_changed::<Game>);
+        app.init_resource::<Selected>()
+            .init_resource::<Taken>()
+            .add_plugins(SubjectDialogPlugin)
+            .add_systems(Startup, spawn_layer)
+            .add_systems(
+                Update,
+                (
+                    (use_key, use_click, forget)
+                        .chain()
+                        .after(Step::Navigate)
+                        .before(Step::Draw)
+                        .before(DialogKeys),
+                    (spawn_labels.run_if(is_different), place_labels)
+                        .chain()
+                        .before(people::Signs)
+                        .in_set(Step::Show),
+                )
+                    .run_if(resource_exists::<Game>)
+                    .run_if(resource_exists::<Viewpoint>)
+                    .run_if(resource_exists::<WorldMap>),
+            );
+    }
+}
+
+/// What the labels are about, if there are any.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
+pub struct Selected(pub Option<Subject>);
+
+/// Where the labels are in the window, or will be in a moment. Names make way for them.
+#[derive(Resource, Default, Debug, PartialEq)]
+pub struct Taken(pub Vec<Rect>);
+
+/// What the labels are in, with how long ago they appeared, in seconds. It is in front of all names
+/// on the map.
+#[derive(Component, Default)]
+struct Fan {
+    age: f32,
+}
+
+/// One of the labels. They have numbers, clockwise from the one at the top.
+#[derive(Component)]
+struct Label(usize);
+
+/// The line from what the labels are about to the one with this number.
+#[derive(Component)]
+struct Spoke(usize);
+
+fn spawn_layer(mut commands: Commands) {
+    commands.spawn((Name::new("Labels"), Fan::default(), signs::layer(4)));
+}
+
+/// Everything that the player can click on.
+#[derive(SystemParam)]
+struct Subjects<'w, 's> {
+    viewpoint: Res<'w, Viewpoint>,
+    map: Res<'w, WorldMap>,
+    figures: Query<'w, 's, (&'static Somebody, &'static Model, &'static Shape)>,
+    cities: Query<'w, 's, (&'static Town, &'static City)>,
+    /// The names over them.
+    plates: Query<
+        'w,
+        's,
+        (
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+            &'static InheritedVisibility,
+            &'static ChildOf,
+        ),
+        With<Plate>,
+    >,
+    people_names: Query<'w, 's, &'static people::Anchor>,
+    city_names: Query<'w, 's, &'static towns::Anchor>,
+}
+
+impl Subjects<'_, '_> {
+    /// Somebody, a city, or whoever has their name there.
+    fn at(&self, cursor: Vec2) -> Option<Subject> {
+        let figures = self.figures.iter();
+        let figures = figures.map(|(who, model, shape)| (who.0, model, shape));
+        let person = figure_at(figures, cursor, &self.viewpoint, &self.map);
+        person
+            .map(|(id, _)| Subject::Person(id))
+            .or_else(|| self.named_at(cursor))
+            .or_else(|| self.city_at(cursor))
+    }
+
+    fn named_at(&self, cursor: Vec2) -> Option<Subject> {
+        let mut anchors = Vec::new();
+        for (node, transform, is_shown, parent) in &self.plates {
+            let cursor = cursor / node.inverse_scale_factor();
+            if is_shown.get() && node.contains_point(*transform, cursor) {
+                anchors.push(parent.parent());
+            }
+        }
+        // The names of people are in front.
+        let mut anchors = anchors.iter();
+        let person = anchors
+            .clone()
+            .find_map(|it| self.people_names.get(*it).ok());
+        if let Some(person) = person {
+            return Some(Subject::Person(person.0));
+        }
+        let city = anchors.find_map(|it| self.city_names.get(*it).ok())?.0;
+        Some(Subject::City(self.cities.get(city).ok()?.0.0))
+    }
+
+    fn city_at(&self, cursor: Vec2) -> Option<Subject> {
+        let place = meet(&self.map, self.viewpoint.sight(cursor))?;
+        let easy = EASY / self.viewpoint.scale_at(place);
+        let near = self.cities.iter().filter_map(|(town, city)| {
+            let distance = city.middle().distance(place.xz());
+            let is_near = distance < easy || distance < city.reach() + BESIDE;
+            is_near.then_some((town, distance))
+        });
+        let nearest = near.min_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some(Subject::City(nearest.0.0))
+    }
+
+    /// Where something is in the window, if it can be seen.
+    fn outline(&self, subject: Subject) -> Option<Outline> {
+        let Self { viewpoint, map, .. } = self;
+        let is_seen = |place: &Vec3| {
+            viewpoint.is_ahead(*place) && !is_behind_land(map, viewpoint.eye(), *place)
+        };
+        match subject {
+            Subject::City(id) => {
+                let (_, city) = self.cities.iter().find(|it| it.0.0 == id)?;
+                let middle = city.middle();
+                let place = middle.extend(height_at(map, middle)).xzy();
+                let place = Some(place).filter(is_seen)?;
+                let reach = city.reach() * viewpoint.scale_at(place);
+                Some(Outline {
+                    middle: viewpoint.cursor_at(place),
+                    // Seen from the side, it is flat.
+                    reach: Vec2::new(reach, reach * viewpoint.tilt().cos()),
+                })
+            }
+            Subject::Person(id) => {
+                let (_, model, shape) = self.figures.iter().find(|it| it.0.0 == id)?;
+                let pose = Pose::new(model, shape, viewpoint, map);
+                let head = Some(pose.head).filter(is_seen)?;
+                let [feet, head] = [pose.feet, head].map(|it| viewpoint.cursor_at(it));
+                Some(Outline {
+                    middle: feet.midpoint(head),
+                    reach: Vec2::new(0.25, 0.5) * feet.distance(head),
+                })
+            }
+        }
+    }
+}
+
+fn use_key(keys: Keys, mut selected: ResMut<Selected>) {
+    if selected.0.is_some() && keys.just_pressed(KeyCode::Escape) {
+        selected.0 = None;
+    }
+}
+
+fn use_click(
+    founding: Res<Founding>,
+    mut clicks: Clicks,
+    subjects: Subjects,
+    mut selected: ResMut<Selected>,
+) {
+    if let Some(cursor) = clicks.next(founding.step.is_none()) {
+        selected.set_if_neq(Selected(subjects.at(cursor)));
+    }
+}
+
+/// While the player does something else, there are no labels. The same is so when what they are
+/// about is gone.
+fn forget(game: Res<Game>, founding: Res<Founding>, mut selected: ResMut<Selected>) {
+    let is_there = |it: Subject| founding.step.is_none() && it.has_place(game.day());
+    if selected.0.is_some_and(|it| !is_there(it)) {
+        selected.0 = None;
+    }
+}
+
+fn spawn_labels(
+    game: Res<Game>,
+    selected: Res<Selected>,
+    fan: Single<(Entity, &mut Fan)>,
+    mut commands: Commands,
+) {
+    let (layer, mut fan) = fan.into_inner();
+    let mut layer = commands.entity(layer);
+    layer.despawn_children();
+    if selected.is_changed() {
+        fan.age = 0.0;
+    }
+    if let Some(about) = selected.0.and_then(|it| it.about(game.day())) {
+        layer.with_children(|layer| fill_layer(layer, about));
+    }
+}
+
+fn fill_layer(layer: &mut ChildSpawnerCommands, about: About) {
+    let count = 3 + usize::from(about.country.is_some());
+    for number in 0..count {
+        let line = Node {
+            position_type: PositionType::Absolute,
+            width: px(1),
+            height: px(1.5),
+            ..default()
+        };
+        layer.spawn((
+            Spoke(number),
+            line,
+            BackgroundColor(BRASS.with_alpha(0.7)),
+            UiTransform::default(),
+            Visibility::Hidden,
+            Pickable::IGNORE,
+        ));
+    }
+    spawn_label(layer, 0, BRASS, |label| {
+        label.spawn((bold(about.name, 15.0, PAPER), single_line()));
+    });
+    spawn_label(layer, 1, LINE, |label| {
+        if let Some((what, value)) = about.facts.first() {
+            label.spawn((text(*what, 12.0, MUTED), single_line()));
+            label.spawn((bold(value, 13.0, PAPER), single_line()));
+        }
+    });
+    let mut more = layer.spawn((
+        Label(2),
+        CoversMap,
+        pill_button(),
+        UiTransform::default(),
+        Visibility::Hidden,
+    ));
+    more.with_child((text("More ...", 13.0, PAPER), single_line()))
+        .observe(open_dialog);
+    more.entry::<Node>()
+        .and_modify(|mut node| node.position_type = PositionType::Absolute);
+    if let Some(country) = about.country {
+        spawn_label(layer, 3, LINE, |label| {
+            label.spawn(small_flag(country.color, 11.0));
+            label.spawn((bold(country.name.clone(), 13.0, PAPER), single_line()));
+        });
+    }
+}
+
+fn single_line() -> TextLayout {
+    TextLayout::linebreak(LineBreak::NoWrap)
+}
+
+fn spawn_label(
+    layer: &mut ChildSpawnerCommands,
+    number: usize,
+    edge: Color,
+    fill: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    let node = Node {
+        position_type: PositionType::Absolute,
+        align_items: AlignItems::Center,
+        column_gap: px(7),
+        padding: UiRect::axes(px(11), px(5)),
+        border: UiRect::all(px(1)),
+        border_radius: BorderRadius::MAX,
+        ..default()
+    };
+    layer
+        .spawn((
+            Label(number),
+            CoversMap,
+            node,
+            BackgroundColor(INK),
+            BorderColor::all(edge),
+            BoxShadow::new(Color::BLACK.with_alpha(0.35), px(0), px(2), px(0), px(7)),
+            UiTransform::default(),
+            Visibility::Hidden,
+        ))
+        .with_children(fill);
+}
+
+fn open_dialog(_: On<Activate>, game: Res<Game>, selected: Res<Selected>, mut commands: Commands) {
+    if let Some(subject) = selected.0 {
+        subject_dialog::open(&mut commands, game.day(), subject);
+    }
+}
+
+/// Where something is in the window, and how far it reaches from its middle to the sides, and up
+/// and down.
+#[derive(Clone, Copy, Debug)]
+struct Outline {
+    middle: Vec2,
+    reach: Vec2,
+}
+
+fn place_labels(
+    selected: Res<Selected>,
+    subjects: Subjects,
+    time: Res<Time<Real>>,
+    pointer: Pointer,
+    mut taken: ResMut<Taken>,
+    mut fan: Single<&mut Fan>,
+    mut labels: Query<(&Label, &ComputedNode, &mut UiTransform, &mut Visibility), Without<Spoke>>,
+    mut spokes: Query<(&Spoke, &mut UiTransform, &mut Visibility), Without<Label>>,
+) {
+    let Some(subject) = selected.0 else {
+        taken.set_if_neq(Taken::default());
+        return;
+    };
+    let free = Rect {
+        min: Vec2::new(0.0, header::HEIGHT),
+        max: pointer.window_size() - Vec2::new(0.0, footer::HEIGHT),
+    };
+    let outline = subjects.outline(subject);
+    let outline = outline.filter(|it| free.contains(it.middle));
+    let mut sizes = vec![Vec2::ZERO; labels.iter().count()];
+    for (Label(number), node, ..) in &labels {
+        sizes[*number] = node.size() * node.inverse_scale_factor();
+    }
+    // In the first frame, nobody knows how large they are.
+    let is_ready = sizes.iter().all(|it| it.min_element() > 0.0);
+    let Some(outline) = outline.filter(|_| is_ready) else {
+        let labels = labels.iter_mut().map(|it| it.3);
+        for mut visibility in labels.chain(spokes.iter_mut().map(|it| it.2)) {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+        taken.set_if_neq(Taken::default());
+        return;
+    };
+
+    // The first frame can take long.
+    fan.age += time.delta_secs().min(0.05);
+    let way = (fan.age / OPENING).min(1.0);
+    let share = FROM.lerp(1.0, 1.0 - (1.0 - way).powi(3));
+    let free = free.inflate(-EDGE);
+    let places = arrange(outline, share, &sizes, free);
+    taken.set_if_neq(Taken(arrange(outline, 1.0, &sizes, free)));
+    for (Label(number), _, mut transform, mut visibility) in &mut labels {
+        let Vec2 { x, y } = places[*number].min;
+        transform.set_if_neq(UiTransform {
+            translation: Val2::px(x, y),
+            scale: Vec2::splat(share),
+            ..default()
+        });
+        visibility.set_if_neq(Visibility::Inherited);
+    }
+    for (Spoke(number), mut transform, mut visibility) in &mut spokes {
+        let Some([start, end]) = spoke(outline, places[*number]) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        // It is a dot in the upper left corner that gets as long as it has to be.
+        let middle = start.midpoint(end) - Vec2::new(0.5, 0.75);
+        transform.set_if_neq(UiTransform {
+            translation: Val2::px(middle.x, middle.y),
+            scale: Vec2::new(start.distance(end), 1.0),
+            rotation: Rot2::radians((end - start).to_angle()),
+        });
+        visibility.set_if_neq(Visibility::Inherited);
+    }
+}
+
+/// Where labels of these sizes go around something, clockwise from the top. If one of them would be
+/// outside of the free part of the window, all of them move. `share` is how far out they are at the
+/// moment, from 0 to 1.
+fn arrange(outline: Outline, share: f32, sizes: &[Vec2], free: Rect) -> Vec<Rect> {
+    let ring = outline.reach.clamp(NEAREST, FARTHEST) + GAP;
+    let around = |share: f32| {
+        sizes.iter().enumerate().map(move |(number, size)| {
+            let (east, north) = (TAU * number as f32 / sizes.len() as f32).sin_cos();
+            let way = Vec2::new(east, -north);
+            let middle = outline.middle + share * way * (ring + size / 2.0);
+            Rect::from_center_size(middle, *size)
+        })
+    };
+    let all = around(1.0).reduce(|a, b| a.union(b));
+    let all = all.unwrap_or(Rect::from_center_size(outline.middle, Vec2::ZERO));
+    // If there isn't enough room, the upper left corner matters more.
+    let shift = (free.max - all.max).min(Vec2::ZERO);
+    let shift = shift.max(free.min - all.min);
+    let shifted = around(share).map(|it| Rect {
+        min: it.min + shift,
+        max: it.max + shift,
+    });
+    shifted.collect()
+}
+
+/// The two ends of the line from the edge of something to a label, unless that is right there.
+fn spoke(outline: Outline, label: Rect) -> Option<[Vec2; 2]> {
+    let Outline { middle, reach } = outline;
+    let end = middle.clamp(label.min, label.max);
+    let way = end - middle;
+    // How much of that is inside.
+    let inside = (way / reach.clamp(NEAREST, FARTHEST)).length().recip();
+    (inside < 1.0).then(|| [middle + inside * way, end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        data_folder::tests::Folder,
+        day::{
+            Day,
+            tests::{GROUND, SPOT},
+        },
+        dialogs::tests::{click, find, is_open, words_in},
+        founding::{
+            self,
+            tests::{app, click_at, day, press_on_map},
+        },
+        game::tests::founded_game,
+    };
+
+    fn radial_app(folder: &Folder) -> App {
+        drop(founded_game(folder));
+        let mut app = app(folder);
+        let figure = find::<Somebody>(&mut app);
+        // Nothing loads the file here.
+        let corners = [Vec3::new(-0.2, 0.0, -0.2), Vec3::new(0.2, 0.8, 0.2)];
+        let shape = Shape::around(&corners).unwrap();
+        app.world_mut().entity_mut(figure).insert(shape);
+        app
+    }
+
+    fn selected(app: &App) -> Option<Subject> {
+        app.world().resource::<Selected>().0
+    }
+
+    /// What the labels say, clockwise from the top.
+    fn shown(app: &mut App) -> Vec<Vec<String>> {
+        let world = app.world_mut();
+        let mut labels = world.query::<(Entity, &Label)>();
+        let mut labels: Vec<_> = labels.iter(world).map(|it| (it.1.0, it.0)).collect();
+        labels.sort();
+        let words = labels.into_iter().map(|(_, label)| words_in(app, label));
+        words.collect()
+    }
+
+    #[test]
+    fn a_click_says_what_something_is() {
+        let folder = Folder::new("radial");
+        let mut app = radial_app(&folder);
+        assert!(shown(&mut app).is_empty());
+
+        click_at(&mut app, SPOT);
+        let leader = Subject::Person(day(&app).people[0].id);
+        assert_eq!(selected(&app), Some(leader));
+        let expected = [
+            vec!["Mara Voss"],
+            vec!["Title", "Queen"],
+            vec!["More ..."],
+            vec!["Aldoria"],
+        ];
+        assert_eq!(shown(&mut app), expected);
+
+        // From far away, the figure is in front of the city.
+        let mut game = app.world_mut().resource_mut::<Game>();
+        let aside = SPOT + Vec2::new(0.0, 25.0);
+        let walk = |day: &mut Day| day.place_person(day.people[0].id, aside, GROUND.region);
+        game.change(walk).unwrap();
+        app.update();
+        let city = find::<Town>(&mut app);
+        let middle = app.world().get::<City>(city).unwrap().middle();
+        click_at(&mut app, middle);
+        let city = Subject::City(day(&app).cities[0].id);
+        assert_eq!(selected(&app), Some(city));
+        let expected = [
+            vec!["Port Aldor"],
+            vec!["Population", "100"],
+            vec!["More ..."],
+            vec!["Aldoria"],
+        ];
+        assert_eq!(shown(&mut app), expected);
+
+        // A click elsewhere closes them.
+        click_at(&mut app, Vec2::new(80.0, 120.0));
+        assert_eq!(selected(&app), None);
+        assert!(shown(&mut app).is_empty());
+    }
+
+    #[test]
+    fn there_is_more_to_know() {
+        let folder = Folder::new("more");
+        let mut app = radial_app(&folder);
+        click_at(&mut app, SPOT);
+        let world = app.world_mut();
+        let mut labels = world.query::<(Entity, &Label)>();
+        let more = labels.iter(world).find(|it| it.1.0 == 2).unwrap().0;
+        click(&mut app, more);
+        assert!(is_open(&mut app));
+        // The Escape key closes one after the other.
+        press_on_map(&mut app, KeyCode::Escape);
+        assert!(!is_open(&mut app) && selected(&app).is_some());
+        press_on_map(&mut app, KeyCode::Escape);
+        assert_eq!(selected(&app), None);
+    }
+
+    #[test]
+    fn labels_go_away_with_what_they_are_about() {
+        let folder = Folder::new("gone");
+        let mut app = radial_app(&folder);
+        click_at(&mut app, SPOT);
+        assert!(selected(&app).is_some());
+        // The player introduces somebody else.
+        app.world_mut().resource_mut::<Founding>().step = Some(founding::Step::Person);
+        app.update();
+        assert_eq!(selected(&app), None);
+        app.world_mut().resource_mut::<Founding>().step = None;
+        app.update();
+
+        click_at(&mut app, SPOT);
+        assert!(selected(&app).is_some());
+        let take_away = |day: &mut Day| {
+            day.people[0].place = None;
+            Ok(())
+        };
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.change(take_away).unwrap();
+        app.update();
+        assert_eq!(selected(&app), None);
+    }
+
+    #[test]
+    fn names_know_where_the_labels_are() {
+        let folder = Folder::new("taken");
+        let mut app = radial_app(&folder);
+        let taken = |app: &App| app.world().resource::<Taken>().0.clone();
+        click_at(&mut app, SPOT);
+        // Nothing lays them out here, so they stay hidden.
+        assert_eq!(taken(&app), []);
+        let world = app.world_mut();
+        let mut labels = world.query_filtered::<&mut ComputedNode, With<Label>>();
+        for mut node in labels.iter_mut(world) {
+            node.size = Vec2::new(90.0, 28.0);
+            node.inverse_scale_factor = 1.0;
+        }
+        app.update();
+        assert_eq!(taken(&app).len(), 4);
+        assert!(taken(&app).iter().all(|it| it.min.y >= header::HEIGHT));
+        let world = app.world_mut();
+        let mut labels = world.query_filtered::<&Visibility, With<Label>>();
+        assert!(labels.iter(world).all(|it| *it == Visibility::Inherited));
+
+        press_on_map(&mut app, KeyCode::Escape);
+        assert_eq!(taken(&app), []);
+    }
+
+    #[test]
+    fn labels_are_next_to_each_other_and_in_the_window() {
+        let free = Rect::new(8.0, 44.0, 1272.0, 676.0);
+        let sizes = [220.0, 130.0, 70.0, 240.0].map(|width| Vec2::new(width, 28.0));
+        let reaches = [Vec2::splat(3.0), Vec2::new(60.0, 30.0), Vec2::splat(900.0)];
+        let middles = [[640.0, 360.0], [0.0, 36.0], [1279.0, 683.0]].map(Vec2::from);
+        for (reach, middle) in reaches
+            .iter()
+            .flat_map(|it| middles.map(|middle| (*it, middle)))
+        {
+            let outline = Outline { middle, reach };
+            let places = arrange(outline, 1.0, &sizes, free);
+            let window = free.inflate(0.1);
+            for (index, place) in places.iter().enumerate() {
+                assert_eq!(window.union(*place), window, "{outline:?}");
+                for other in &places[..index] {
+                    assert!(place.intersect(*other).is_empty(), "{place:?} {other:?}");
+                }
+            }
+            if middle != middles[0] {
+                continue;
+            }
+            assert!(places[0].max.y < middle.y && places[2].min.y > middle.y);
+            assert!(places[3].max.x < middle.x && places[1].min.x > middle.x);
+            for place in places {
+                let [start, end] = spoke(outline, place).unwrap();
+                assert!((start.distance(end) - GAP).abs() < 0.1);
+            }
+        }
+    }
+}
