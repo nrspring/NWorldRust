@@ -9,10 +9,7 @@ use world_view_bevy::{
     region_view::{Owner, RegionView},
 };
 
-use crate::{
-    game::Game,
-    site::{Aim, Draft},
-};
+use crate::{aim::Aim, game::Game, site::Draft};
 
 pub struct CountryAreasPlugin;
 

@@ -54,6 +54,28 @@ pub struct Person {
     pub title: String,
     pub title_type: TitleTypeId,
     pub country: CountryId,
+    /// Where they are. There is no such place until the player has put them on the map.
+    #[serde(default)]
+    pub place: Option<Place>,
+}
+
+/// A map position.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl From<Vec2> for Place {
+    fn from(Vec2 { x, y }: Vec2) -> Self {
+        Self { x, y }
+    }
+}
+
+impl From<Place> for Vec2 {
+    fn from(Place { x, y }: Place) -> Self {
+        Self::new(x, y)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,6 +115,8 @@ pub enum Missing {
     Country,
     Person,
     City,
+    /// The first person is there, but not on the map.
+    Place(PersonId),
 }
 
 impl Day {
@@ -134,11 +158,17 @@ impl Day {
         let Some(country) = self.country() else {
             return Some(Missing::Country);
         };
-        if self.leader().is_none() {
+        let Some(leader) = self.leader() else {
             return Some(Missing::Person);
+        };
+        if !self.cities.iter().any(|it| it.country == country.id) {
+            return Some(Missing::City);
         }
-        let has_city = self.cities.iter().any(|it| it.country == country.id);
-        (!has_city).then_some(Missing::City)
+        leader.place.is_none().then_some(Missing::Place(leader.id))
+    }
+
+    pub fn person(&self, id: PersonId) -> Option<&Person> {
+        self.people.iter().find(|it| it.id == id)
     }
 
     /// The country that a region belongs to: the one with a city in it. If there are cities of two
@@ -154,6 +184,15 @@ impl Day {
         regions.filter(move |it| self.owner_of(*it).is_some_and(|it| it.id == country))
     }
 
+    /// Says why the player's country can't use a region, if that is so.
+    pub fn check_region(&self, region: Option<u16>) -> Result<(), String> {
+        let owner = region.and_then(|it| self.owner_of(it));
+        match owner.filter(|it| Some(it.id) != self.player) {
+            Some(owner) => Err(format!("This region belongs to {}.", owner.name)),
+            None => Ok(()),
+        }
+    }
+
     /// Founds a country for the player to lead.
     pub fn found_country(&mut self, name: &str, color: CountryColor) -> Result<(), String> {
         let country = Country {
@@ -167,19 +206,39 @@ impl Day {
     }
 
     /// Adds somebody to the player's country. Their title is of a type that others can have too.
-    pub fn add_person(&mut self, name: &str, title: &str, title_type: &str) -> Result<(), String> {
+    pub fn add_person(
+        &mut self,
+        name: &str,
+        title: &str,
+        title_type: &str,
+    ) -> Result<PersonId, String> {
         let country = self.country().ok_or("They need a country first.")?.id;
         let name = names::tidy(name, LONG, "the person's name")?;
         let title = names::tidy(title, SHORT, "the person's title")?;
         let title_type = names::tidy(title_type, SHORT, "a title type")?;
         let title_type = self.title_type(title_type);
+        let id = PersonId::new();
         self.people.push(Person {
-            id: PersonId::new(),
+            id,
             name,
             title,
             title_type,
             country,
+            place: None,
         });
+        Ok(id)
+    }
+
+    /// Puts somebody on the map, in a region that isn't another country's.
+    pub fn place_person(
+        &mut self,
+        id: PersonId,
+        place: Vec2,
+        region: Option<u16>,
+    ) -> Result<(), String> {
+        self.check_region(region)?;
+        let person = self.people.iter_mut().find(|it| it.id == id);
+        person.ok_or("There is nobody to place.")?.place = Some(place.into());
         Ok(())
     }
 
@@ -197,10 +256,7 @@ impl Day {
     /// Founds a city of the player's country. From then on, its region belongs to them.
     pub fn found_city(&mut self, name: &str, ground: Ground) -> Result<CityId, String> {
         let country = self.country().ok_or("It needs a country first.")?.id;
-        let owner = ground.region.and_then(|it| self.owner_of(it));
-        if let Some(owner) = owner.filter(|it| it.id != country) {
-            return Err(format!("This region belongs to {}.", owner.name));
-        }
+        self.check_region(ground.region)?;
         let id = CityId::new();
         self.cities.push(City {
             id,
@@ -226,13 +282,17 @@ pub mod tests {
         seed: 7,
     };
 
+    /// Where the leader is.
+    pub const SPOT: Vec2 = Vec2::new(20.5, 60.25);
+
     /// A day with everything that the player has to begin with.
     pub fn founded() -> Day {
         let mut day = Day::new(Date::FIRST);
         let color = CountryColor::numbered(5);
         day.found_country("Aldoria", color).unwrap();
-        day.add_person("Mara Voss", "Queen", "Monarch").unwrap();
+        let leader = day.add_person("Mara Voss", "Queen", "Monarch").unwrap();
         day.found_city("Port Aldor", GROUND).unwrap();
+        day.place_person(leader, SPOT, GROUND.region).unwrap();
         day
     }
 
@@ -252,15 +312,23 @@ pub mod tests {
 
         assert!(day.add_person("Mara Voss", "Queen", "").is_err());
         assert!(day.people.is_empty() && day.title_types.is_empty());
-        day.add_person("Mara Voss", "Queen", "Monarch").unwrap();
+        let leader = day.add_person("Mara Voss", "Queen", "Monarch").unwrap();
         assert_eq!(day.leader().unwrap().name, "Mara Voss");
         assert_eq!(day.missing(), Some(Missing::City));
 
         assert!(day.found_city("", GROUND).is_err());
         assert!(day.cities.is_empty());
         day.found_city("Port Aldor", GROUND).unwrap();
-        assert_eq!(day.missing(), None);
         assert_eq!(day.cities[0].population, 100);
+        assert_eq!(day.missing(), Some(Missing::Place(leader)));
+        day.place_person(leader, SPOT, None).unwrap();
+        assert_eq!(day.missing(), None);
+
+        // Others can wait.
+        let other = day.add_person("Tom Hale", "King", "Monarch").unwrap();
+        assert_eq!(day.person(other).unwrap().place, None);
+        assert_eq!(day.missing(), None);
+        assert!(day.place_person(PersonId::new(), SPOT, None).is_err());
     }
 
     #[test]
@@ -283,6 +351,10 @@ pub mod tests {
         let borduria = day.player.unwrap();
         let error = day.found_city("Szohod", ground(5)).unwrap_err();
         assert_eq!(error, "This region belongs to Aldoria.");
+        let person = day.add_person("Tom Hale", "King", "Monarch").unwrap();
+        assert_eq!(day.place_person(person, SPOT, Some(5)), Err(error));
+        assert_eq!(day.person(person).unwrap().place, None);
+        day.place_person(person, SPOT, Some(6)).unwrap();
         day.found_city("Szohod", ground(6)).unwrap();
         assert_eq!(day.owner_of(6).unwrap().id, borduria);
 
@@ -329,7 +401,18 @@ pub mod tests {
         assert_eq!(json["countries"][0]["color"], "#3e63dd");
         let text = serde_json::to_string(&day).unwrap();
         assert!(text.contains(r#""x":12.34,"y":56.78"#), "{text}");
+        assert!(text.contains(r#""place":{"x":20.5,"y":60.25}"#), "{text}");
         assert_eq!(serde_json::from_str::<Day>(&text).unwrap(), day);
+    }
+
+    #[test]
+    fn people_from_before_there_were_places_are_nowhere() {
+        let mut day = founded();
+        let mut json = serde_json::to_value(&day).unwrap();
+        let person = json["people"][0].as_object_mut().unwrap();
+        person.remove("place").unwrap();
+        day.people[0].place = None;
+        assert_eq!(serde_json::from_value::<Day>(json).unwrap(), day);
     }
 
     #[test]

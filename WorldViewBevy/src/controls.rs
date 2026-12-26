@@ -108,6 +108,10 @@ impl Pointer<'_, '_> {
         self.window.cursor_position()
     }
 
+    pub fn window_size(&self) -> Vec2 {
+        self.window.size()
+    }
+
     /// Whether there is nothing between the cursor and the map, or the space around the map.
     pub fn is_on_map(&self) -> bool {
         self.position().is_some() && !self.is_on_menu() && !self.minimap.0.cursor_over()

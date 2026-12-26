@@ -54,6 +54,7 @@ impl Plugin for CitiesPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(CityGroundPlugin)
             .init_resource::<CityModels>()
+            .init_resource::<CityView>()
             .add_systems(
                 Update,
                 (
@@ -71,6 +72,14 @@ impl Plugin for CitiesPlugin {
                 ),
             );
     }
+}
+
+/// How the user wants to see cities.
+#[derive(Resource, Default)]
+pub struct CityView {
+    /// Whether they are only drawn on the ground, as on a plan. Nothing is hidden behind the houses
+    /// then.
+    pub is_flat: bool,
 }
 
 /// A city on the map. Only its population should change as long as it is there: it grows and
@@ -162,7 +171,9 @@ impl City {
 /// How much of a city is drawn as it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Detail {
+    /// There is nothing but roofs on the ground.
     #[default]
+    Flat,
     Shapes,
     Landmarks,
     Everything,
@@ -212,7 +223,7 @@ fn find_room(mut cities: Query<(&City, &mut Room), Changed<City>>) {
 /// Keeps what is drawn of each city up to date.
 fn draw_cities(
     mut cities: Query<(Entity, Ref<City>, &mut Drawn)>,
-    viewpoint: Res<Viewpoint>,
+    (viewpoint, view): (Res<Viewpoint>, Res<CityView>),
     map: Res<WorldMap>,
     pictures: Option<Res<MapPictures>>,
     mut models: ResMut<CityModels>,
@@ -232,7 +243,10 @@ fn draw_cities(
         }
         let middle = city.middle();
         let distance = (eye.distance(Vec3::new(middle.x, 0.0, middle.y)) - drawn.reach).max(0.0);
-        let detail = Detail::at(distance, drawn.detail);
+        let detail = match view.is_flat {
+            true => Detail::Flat,
+            false => Detail::at(distance, drawn.detail),
+        };
         if drawn.is_outdated || drawn.detail != detail || drawn.version != models.version {
             waiting.push((distance, detail, entity));
         }
@@ -251,7 +265,13 @@ fn draw_cities(
         let middle = city.middle();
         let origin = to_world(Vec3::new(middle.x, 0.0, middle.y), map.size());
 
-        if drawn.is_outdated {
+        let buildings = city.plan.buildings(city.population);
+        let is_flat = detail == Detail::Flat;
+        let has_other_roofs = is_flat && drawn.version != models.version;
+        if drawn.is_outdated || is_flat != (drawn.detail == Detail::Flat) || has_other_roofs {
+            let roofs = buildings.iter().filter(|_| is_flat);
+            let roofs = roofs.filter_map(|building| models.roof(building, city.biome));
+            let roofs: Vec<_> = roofs.collect();
             // The graphics card lifts it up to where the land is.
             let reach = drawn.reach + 1.0;
             let bounds = Aabb::from_min_max(
@@ -260,7 +280,7 @@ fn draw_cities(
             );
             let ground = commands.spawn((
                 ChildOf(entity),
-                Mesh3d(meshes.add(ground_mesh(&city.plan, city.population))),
+                Mesh3d(meshes.add(ground_mesh(&city.plan, city.population, &roofs))),
                 MeshMaterial3d(streets.0.clone()),
                 Transform::from_translation(origin),
                 bounds,
@@ -278,7 +298,7 @@ fn draw_cities(
             }
         }
         let mut shapes = SimpleShapes::default();
-        for building in city.plan.buildings(city.population) {
+        for building in buildings.into_iter().filter(|_| !is_flat) {
             if !detail.shows(building.kind) {
                 if let Some(shape) = models.shape(&building) {
                     let place = place_of(&building, &shape, &map);
@@ -378,6 +398,8 @@ mod tests {
     #[test]
     fn details_depend_on_the_distance() {
         let (none, some, all) = (Detail::Shapes, Detail::Landmarks, Detail::Everything);
+        assert_eq!(Detail::at(NEAR - 1.0, Detail::Flat), all);
+        assert_eq!(Detail::at(NEAR + 1.0, Detail::Flat), some);
         assert_eq!(Detail::at(0.0, none), all);
         assert_eq!(Detail::at(NEAR + 1.0, none), some);
         assert_eq!(Detail::at(FAR + 1.0, none), none);

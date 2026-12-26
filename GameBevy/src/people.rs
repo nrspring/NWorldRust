@@ -1,0 +1,455 @@
+//! The people of the saved game on the map, with their names over them while they are near
+//! enough. When the cursor is on somebody's figure, it says who that is and what they are.
+
+use std::f32::consts::PI;
+
+use bevy::{prelude::*, text::LineBreak};
+use world_view_bevy::{
+    Step,
+    camera::Viewpoint,
+    controls::Pointer,
+    figures::{Figure, Pose, figure_at},
+    map::WorldMap,
+    models::{MakesRoom, Model, Shape, TeamColor},
+    sight::is_behind_land,
+    widgets::{BRASS, INK, MUTED, PAPER, bold, text},
+};
+
+use crate::{
+    aim::Aiming,
+    colors::CountryColor,
+    flag::{Cloth, small_flag},
+    game::Game,
+    ids::PersonId,
+    signs::{self, Plate, STEM, Stem, Words, free_bottom},
+};
+
+/// The model for all of them.
+const MODEL: &str = "individual";
+
+/// Where they look, as an angle clockwise from north. That is almost toward the player.
+const HEADING: f32 = PI + 0.4;
+
+/// How far the box with somebody's name is from their head, and from the edges of the window at
+/// least, in window pixels.
+const ABOVE: f32 = 8.0;
+const EDGE: f32 = 6.0;
+
+pub struct PeoplePlugin;
+
+/// When the names over people are put where they belong.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Signs;
+
+impl Plugin for PeoplePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<PeopleSigns>()
+            .init_resource::<Pointed>()
+            .add_systems(Startup, (spawn_label, spawn_layer))
+            .add_systems(
+                Update,
+                (
+                    show_people
+                        .run_if(resource_exists_and_changed::<Game>)
+                        // Whoever was placed just now has a figure already.
+                        .after(Aiming::Show)
+                        .before(Step::Draw),
+                    (show_label, show_signs.in_set(Signs))
+                        .chain()
+                        .run_if(resource_exists::<Game>)
+                        .run_if(resource_exists::<Viewpoint>)
+                        .in_set(Step::Show),
+                )
+                    .run_if(resource_exists::<WorldMap>),
+            );
+    }
+}
+
+/// Marks the figure of somebody who is in the saved game.
+#[derive(Component)]
+#[require(MakesRoom)]
+pub struct Somebody(pub PersonId);
+
+/// Somebody's figure, in the color of their country.
+pub fn figure_of(place: Vec2, color: CountryColor) -> impl Bundle {
+    let model = Model {
+        name: MODEL.into(),
+        place,
+        heading: HEADING,
+        size: 1.0,
+    };
+    (Figure, model, TeamColor(color.into()))
+}
+
+fn show_people(
+    game: Res<Game>,
+    mut figures: Query<(Entity, &Somebody, &mut Model)>,
+    mut commands: Commands,
+) {
+    let day = game.day();
+    let place_of = |id| day.person(id)?.place.map(Vec2::from);
+    for (figure, somebody, mut model) in &mut figures {
+        match place_of(somebody.0) {
+            Some(place) if model.place != place => model.place = place,
+            Some(_) => {}
+            None => commands.entity(figure).despawn(),
+        }
+    }
+    for person in &day.people {
+        let is_there = figures.iter().any(|it| it.1.0 == person.id);
+        if let Some(place) = person.place.filter(|_| !is_there) {
+            let country = day.countries.iter().find(|it| it.id == person.country);
+            let color = country.map_or(CountryColor::numbered(9), |it| it.color);
+            commands.spawn((Somebody(person.id), figure_of(place.into(), color)));
+        }
+    }
+}
+
+/// Where the names over people are in the window.
+#[derive(Resource, Default)]
+pub struct PeopleSigns(pub Vec<Rect>);
+
+/// Who the box that says what somebody is, is about at the moment.
+#[derive(Resource, Default)]
+struct Pointed(Option<PersonId>);
+
+/// What all names of people are in. They are in front of the names of cities.
+#[derive(Component)]
+struct Layer;
+
+/// The place of a name in the window, with whose it is.
+#[derive(Component)]
+struct Anchor(PersonId);
+
+/// The place in the window over somebody's head. What it says about them is centered above it.
+#[derive(Component)]
+struct Label;
+
+/// The box that has that in it.
+#[derive(Component)]
+struct LabelPlate;
+
+#[derive(Component)]
+struct LabelName;
+
+#[derive(Component)]
+struct LabelFlag;
+
+#[derive(Component)]
+struct LabelTitle;
+
+fn spawn_label(mut commands: Commands) {
+    let anchor = Node {
+        position_type: PositionType::Absolute,
+        width: px(0),
+        height: px(0),
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::End,
+        ..default()
+    };
+    let plate = Node {
+        flex_shrink: 0.0,
+        flex_direction: FlexDirection::Column,
+        row_gap: px(2),
+        padding: UiRect::axes(px(12), px(7)),
+        border: UiRect::all(px(1)),
+        border_radius: BorderRadius::all(px(9)),
+        ..default()
+    };
+    let row = Node {
+        align_items: AlignItems::Center,
+        column_gap: px(7),
+        ..default()
+    };
+    let line = TextLayout::linebreak(LineBreak::NoWrap);
+    commands
+        .spawn((
+            Name::new("Who somebody is"),
+            Label,
+            anchor,
+            UiTransform::default(),
+            Visibility::Hidden,
+            GlobalZIndex(-1),
+            ZIndex(3),
+            Pickable::IGNORE,
+        ))
+        .with_children(|anchor| {
+            anchor
+                .spawn((
+                    LabelPlate,
+                    plate,
+                    // The name of a city can be right behind it.
+                    BackgroundColor(INK.with_alpha(1.0)),
+                    BorderColor::all(BRASS.with_alpha(0.45)),
+                    BoxShadow::new(Color::BLACK.with_alpha(0.35), px(0), px(2), px(0), px(7)),
+                    Pickable::IGNORE,
+                ))
+                .with_children(|plate| {
+                    plate.spawn((LabelName, bold("", 14.0, PAPER), line, Pickable::IGNORE));
+                    plate.spawn((row, Pickable::IGNORE)).with_children(|row| {
+                        let flag = small_flag(CountryColor::numbered(0), 10.0);
+                        row.spawn((LabelFlag, flag, Pickable::IGNORE));
+                        row.spawn((LabelTitle, text("", 12.0, MUTED), line, Pickable::IGNORE));
+                    });
+                });
+        });
+}
+
+fn show_label(
+    game: Res<Game>,
+    viewpoint: Res<Viewpoint>,
+    map: Res<WorldMap>,
+    pointer: Pointer,
+    figures: Query<(&Somebody, &Model, &Shape)>,
+    label: Single<(&mut UiTransform, &mut Visibility), With<Label>>,
+    plate: Single<&ComputedNode, With<LabelPlate>>,
+    mut pointed: ResMut<Pointed>,
+    mut name: Single<&mut Text, With<LabelName>>,
+    mut title: Single<&mut Text, (With<LabelTitle>, Without<LabelName>)>,
+    mut flag: Single<&mut Cloth, With<LabelFlag>>,
+) {
+    let (mut transform, mut visibility) = label.into_inner();
+    let cursor = pointer.position().filter(|_| pointer.is_on_map());
+    let found = cursor.and_then(|cursor| {
+        let figures = figures
+            .iter()
+            .map(|(who, model, shape)| (who.0, model, shape));
+        let (id, pose) = figure_at(figures, cursor, &viewpoint, &map)?;
+        Some((game.day().person(id)?, pose))
+    });
+    let id = found.map(|(person, _)| person.id);
+    if pointed.0 != id {
+        pointed.0 = id;
+    }
+    let Some((person, pose)) = found else {
+        visibility.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    let countries = &game.day().countries;
+    let country = countries.iter().find(|it| it.id == person.country);
+    name.set_if_neq(Text(person.name.clone()));
+    title.set_if_neq(Text(match country {
+        Some(country) => format!("{}  \u{b7}  {}", person.title, country.name),
+        None => person.title.clone(),
+    }));
+    if let Some(country) = country {
+        flag.set_if_neq(Cloth(country.color));
+    }
+
+    let head = viewpoint.cursor_at(pose.head);
+    let half = plate.size().x * plate.inverse_scale_factor() / 2.0;
+    let farthest = pointer.window_size().x - EDGE - half;
+    let x = head.x.min(farthest).max(EDGE + half);
+    transform.set_if_neq(UiTransform::from_translation(Val2::px(x, head.y - ABOVE)));
+    visibility.set_if_neq(Visibility::Inherited);
+}
+
+fn spawn_layer(mut commands: Commands) {
+    commands.spawn((Name::new("Names of people"), Layer, signs::layer(2)));
+}
+
+/// Puts everybody's name over their head, those of the ones behind above those in front, so that
+/// all can be read.
+fn show_signs(
+    game: Res<Game>,
+    viewpoint: Res<Viewpoint>,
+    map: Res<WorldMap>,
+    pointed: Res<Pointed>,
+    figures: Query<(&Somebody, &Model, &Shape)>,
+    layer: Single<Entity, With<Layer>>,
+    mut anchors: Query<(
+        Entity,
+        &Anchor,
+        &Children,
+        &mut UiTransform,
+        &mut Visibility,
+    )>,
+    children: Query<&Children>,
+    plates: Query<&ComputedNode, With<Plate>>,
+    mut stems: Query<&mut Node, With<Stem>>,
+    mut words: Query<&mut Text, With<Words>>,
+    mut cloths: Query<&mut Cloth>,
+    mut taken: ResMut<PeopleSigns>,
+    mut commands: Commands,
+) {
+    let day = game.day();
+    let eye = viewpoint.eye();
+    // Everybody who can be seen and isn't far away, the nearest first.
+    let mut seen: Vec<(PersonId, [Vec2; 2])> = figures
+        .iter()
+        .filter_map(|(who, model, shape)| {
+            let pose = Pose::new(model, shape, &viewpoint, &map);
+            let is_seen = !pose.is_far
+                && viewpoint.is_ahead(pose.feet)
+                && !is_behind_land(&map, eye, pose.head);
+            let ends = [pose.feet, pose.head].map(|it| viewpoint.cursor_at(it));
+            is_seen.then_some((who.0, ends))
+        })
+        .collect();
+    seen.sort_by(|(_, [a, _]), (_, [b, _])| b.y.total_cmp(&a.y));
+    // No name is in front of anybody.
+    let mut covered: Vec<Rect> = seen
+        .iter()
+        .map(|(_, [feet, head])| {
+            let half = 0.2 * feet.distance(*head);
+            Rect::new(head.x - half, head.y, head.x + half, feet.y)
+        })
+        .collect();
+    let mut names = Vec::new();
+
+    for (anchor, Anchor(id), parts, _, mut visibility) in &mut anchors {
+        let person = day.person(*id);
+        let Some(person) = person.filter(|_| figures.iter().any(|it| it.0.0 == *id)) else {
+            commands.entity(anchor).despawn();
+            continue;
+        };
+        let country = day.countries.iter().find(|it| it.id == person.country);
+        for part in children.iter_descendants(anchor) {
+            if let Ok(mut words) = words.get_mut(part)
+                && words.0 != person.name
+            {
+                words.0.clone_from(&person.name);
+            }
+            if let (Ok(mut cloth), Some(country)) = (cloths.get_mut(part), country) {
+                cloth.set_if_neq(Cloth(country.color));
+            }
+        }
+        if !seen.iter().any(|it| it.0 == *id) {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+        let plate = parts.iter().find_map(|it| plates.get(it).ok());
+        names.push((
+            *id,
+            anchor,
+            plate.map(|it| it.size() * it.inverse_scale_factor()),
+        ));
+    }
+
+    for (id, [_, head]) in &seen {
+        let Some((_, anchor, Some(size))) = names.iter().find(|it| it.0 == *id) else {
+            continue;
+        };
+        let Ok((_, _, parts, mut transform, mut visibility)) = anchors.get_mut(*anchor) else {
+            continue;
+        };
+        let bottom = free_bottom(&covered, head.x, head.y - STEM, *size);
+        let corner = Vec2::new(head.x - size.x / 2.0, bottom - size.y);
+        covered.push(Rect {
+            min: corner,
+            max: corner + *size,
+        });
+        for part in parts {
+            if let Ok(mut stem) = stems.get_mut(*part)
+                && stem.height != px(head.y - bottom)
+            {
+                stem.height = px(head.y - bottom);
+            }
+        }
+        transform.set_if_neq(UiTransform::from_translation(Val2::px(head.x, head.y)));
+        // The box that says more about them has their name in it.
+        visibility.set_if_neq(match pointed.0 == Some(*id) {
+            true => Visibility::Hidden,
+            false => Visibility::Inherited,
+        });
+    }
+    let figures_covered = seen.len();
+    covered.drain(..figures_covered);
+    if taken.0 != covered {
+        taken.0 = covered;
+    }
+
+    for (who, ..) in &figures {
+        if names.iter().any(|it| it.0 == who.0) {
+            continue;
+        }
+        let Some(person) = day.person(who.0) else {
+            continue;
+        };
+        let country = day.countries.iter().find(|it| it.id == person.country);
+        let color = country.map_or(CountryColor::numbered(9), |it| it.color);
+        commands.entity(*layer).with_children(|layer| {
+            signs::spawn_sign(layer, Anchor(person.id), &person.name, color);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        data_folder::tests::Folder,
+        day::{Day, tests::SPOT},
+        founding::tests::{app, move_to},
+        game::tests::founded_game,
+    };
+
+    #[test]
+    fn people_are_where_the_saved_game_says() {
+        let folder = Folder::new("people");
+        let mut game = founded_game(&folder);
+        // This one isn't on the map.
+        let add = |day: &mut Day| day.add_person("Tom Hale", "General", "Army");
+        game.change(add).unwrap();
+        let mut app = app(&folder);
+        let places = |app: &mut App| {
+            let world = app.world_mut();
+            let mut figures = world.query::<(&Somebody, &Model, &TeamColor)>();
+            let blue = CountryColor::numbered(5).into();
+            assert!(figures.iter(world).all(|it| it.2.0 == blue));
+            let places = figures.iter(world).map(|it| it.1.place);
+            places.collect::<Vec<_>>()
+        };
+        assert_eq!(places(&mut app), [SPOT]);
+
+        let move_leader = |app: &mut App, place: Option<Vec2>| {
+            let mut game = app.world_mut().resource_mut::<Game>();
+            game.change(|day| {
+                day.people[0].place = place.map(Into::into);
+                Ok(())
+            })
+            .unwrap();
+            app.update();
+        };
+        move_leader(&mut app, Some(Vec2::new(30.0, 40.0)));
+        assert_eq!(places(&mut app), [Vec2::new(30.0, 40.0)]);
+        move_leader(&mut app, None);
+        assert_eq!(places(&mut app), []);
+    }
+
+    #[test]
+    fn says_who_is_under_the_cursor() {
+        let folder = Folder::new("who");
+        drop(founded_game(&folder));
+        let mut app = app(&folder);
+        let world = app.world_mut();
+        let mut figures = world.query_filtered::<Entity, With<Somebody>>();
+        let figure = figures.single(world).unwrap();
+        // Nothing loads the file here.
+        let corners = [Vec3::new(-0.2, 0.0, -0.2), Vec3::new(0.2, 0.8, 0.2)];
+        let shape = Shape::around(&corners).unwrap();
+        world.entity_mut(figure).insert(shape);
+        let shown = |app: &mut App, place: Vec2| {
+            move_to(app, place);
+            let world = app.world_mut();
+            let mut label = world.query_filtered::<&Visibility, With<Label>>();
+            let is_shown = *label.single(world).unwrap() != Visibility::Hidden;
+            type Words = Or<(With<LabelName>, With<LabelTitle>)>;
+            let mut words = world.query_filtered::<&Text, Words>();
+            let mut words: Vec<_> = words.iter(world).map(|it| it.0.clone()).collect();
+            words.sort();
+            is_shown.then_some(words)
+        };
+        assert_eq!(shown(&mut app, Vec2::new(80.0, 20.0)), None);
+        let words = shown(&mut app, SPOT).unwrap();
+        assert_eq!(words, ["Mara Voss", "Queen  \u{b7}  Aldoria"]);
+        // The box takes the place of the sign.
+        let sign = |app: &mut App| {
+            let world = app.world_mut();
+            let mut signs = world.query::<(&Anchor, &Visibility)>();
+            *signs.single(world).unwrap().1
+        };
+        assert_eq!(sign(&mut app), Visibility::Hidden);
+        assert_eq!(shown(&mut app, Vec2::new(80.0, 20.0)), None);
+    }
+}

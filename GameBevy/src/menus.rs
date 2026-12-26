@@ -1,6 +1,9 @@
 //! Small menus that open at a pill in the header or in the footer.
 
-use bevy::{input_focus::InputFocus, picking::hover::Hovered, prelude::*, ui_widgets::Activate};
+use bevy::{
+    input_focus::InputFocus, picking::hover::Hovered, prelude::*, ui::InteractionDisabled,
+    ui_widgets::Activate,
+};
 use world_view_bevy::{
     controls::Keys,
     widgets::{Lit, pill_button},
@@ -10,20 +13,26 @@ pub struct MenusPlugin;
 
 impl Plugin for MenusPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (close_menus, show_menus).chain());
+        app.add_systems(Update, (close_menus, show_menus).chain().in_set(ShowMenus));
     }
 }
+
+/// Whatever locks a menu comes before this.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ShowMenus;
 
 /// Has a pill that opens a menu, and the menu itself.
 #[derive(Component, Default)]
 #[require(Hovered)]
 pub struct Menu {
     pub is_open: bool,
+    /// Whether it can't be opened at the moment.
+    pub is_locked: bool,
 }
 
 /// The pill.
 #[derive(Component)]
-pub struct Opener;
+struct Opener;
 
 /// The box that opens there.
 #[derive(Component)]
@@ -38,6 +47,8 @@ pub fn spawn_menu(
     fill_popup: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
     let place = Node {
+        // The pill can get smaller than what is in it.
+        min_width: px(0),
         height: percent(100),
         align_items: AlignItems::Center,
         ..default()
@@ -88,6 +99,10 @@ fn show_menus(
                 match menu.is_open {
                     true => _ = commands.entity(*child).insert(Lit),
                     false => _ = commands.entity(*child).remove::<Lit>(),
+                }
+                match menu.is_locked {
+                    true => _ = commands.entity(*child).insert(InteractionDisabled),
+                    false => _ = commands.entity(*child).remove::<InteractionDisabled>(),
                 }
             }
             if let Ok((mut node, mut visibility)) = popups.get_mut(*child) {

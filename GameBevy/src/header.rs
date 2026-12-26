@@ -1,5 +1,5 @@
-//! The bar along the top of the window. It has the player's country and who leads it on the left,
-//! and the day in the middle. If there is something wrong, it says so on the right.
+//! The bar along the top of the window. It has the player's country and its people on the left, and
+//! the day in the middle. If there is something wrong, it says so on the right.
 
 use bevy::{prelude::*, text::LineBreak};
 use world_view_bevy::widgets::{PAPER, WARNING, bold, header, text};
@@ -9,6 +9,7 @@ use crate::{
     day_menu::{DayMenuPlugin, spawn_day_menu},
     flag::{Cloth, small_flag},
     game::Game,
+    people_menu::{PeopleMenuPlugin, spawn_people_menu},
     towns::Homeless,
 };
 
@@ -19,7 +20,7 @@ pub struct HeaderPlugin;
 
 impl Plugin for HeaderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(DayMenuPlugin)
+        app.add_plugins((DayMenuPlugin, PeopleMenuPlugin))
             .add_systems(Startup, spawn_header)
             .add_systems(
                 Update,
@@ -42,24 +43,25 @@ struct NationFlag;
 struct NationName;
 
 #[derive(Component)]
-struct Leader;
-
-#[derive(Component)]
 struct Warning;
 
 fn spawn_header(mut commands: Commands) {
-    // What doesn't fit next to the day is cut off.
-    let side = Node {
-        max_width: percent(38),
+    // What doesn't fit next to the day is cut off. The menu below the pill isn't, so this is only
+    // about the texts.
+    let widest = percent(35);
+    let cut = Node {
+        min_width: px(0),
         overflow: Overflow::clip_x(),
         ..default()
     };
     let nation = Node {
         display: Display::None,
+        max_width: widest,
+        height: percent(100),
         align_items: AlignItems::Center,
-        column_gap: px(8),
-        padding: UiRect::horizontal(px(8)),
-        ..side.clone()
+        column_gap: px(9),
+        padding: UiRect::left(px(8)),
+        ..default()
     };
     // As wide as the bar, so that the day is in the middle of it.
     let middle = Node {
@@ -71,9 +73,10 @@ fn spawn_header(mut commands: Commands) {
         ..default()
     };
     let warning = Node {
+        max_width: widest,
         margin: UiRect::left(auto()),
         padding: UiRect::horizontal(px(8)),
-        ..side
+        ..cut.clone()
     };
     let line = || {
         let whole = Node {
@@ -85,8 +88,14 @@ fn spawn_header(mut commands: Commands) {
     commands.spawn(header(HEIGHT)).with_children(|header| {
         header.spawn((Nation, nation)).with_children(|nation| {
             nation.spawn((NationFlag, small_flag(CountryColor::numbered(0), 14.0)));
-            nation.spawn((NationName, bold("", 13.0, PAPER), line()));
-            nation.spawn((Leader, text("", 13.0, PAPER.with_alpha(0.65)), line()));
+            let name = (NationName, bold("", 13.0, PAPER), line());
+            // This is the last one that gets cut off.
+            let whole = Node {
+                flex_shrink: 0.05,
+                ..cut
+            };
+            nation.spawn(whole).with_child(name);
+            spawn_people_menu(nation);
         });
         header
             .spawn((middle, Pickable::IGNORE))
@@ -102,7 +111,6 @@ fn show_country(
     mut nation: Single<&mut Node, With<Nation>>,
     mut flag: Single<&mut Cloth, With<NationFlag>>,
     mut name: Single<&mut Text, With<NationName>>,
-    mut leader: Single<&mut Text, (With<Leader>, Without<NationName>)>,
 ) {
     let Some(country) = game.day().country() else {
         nation.display = Display::None;
@@ -111,10 +119,6 @@ fn show_country(
     nation.display = Display::Flex;
     flag.set_if_neq(Cloth(country.color));
     name.0.clone_from(&country.name);
-    leader.0 = match game.day().leader() {
-        Some(person) => format!("{}, {}", person.name, person.title),
-        None => String::new(),
-    };
 }
 
 fn show_warning(homeless: Res<Homeless>, mut warning: Single<&mut Text, With<Warning>>) {
@@ -144,9 +148,8 @@ mod tests {
             let world = app.world_mut();
             let mut nation = world.query_filtered::<&Node, With<Nation>>();
             let is_shown = nation.single(world).unwrap().display != Display::None;
-            let mut names = world.query_filtered::<&Text, Or<(With<NationName>, With<Leader>)>>();
-            let names: Vec<_> = names.iter(world).map(|it| it.0.clone()).collect();
-            is_shown.then_some(names)
+            let mut name = world.query_filtered::<&Text, With<NationName>>();
+            is_shown.then_some(name.single(world).unwrap().0.clone())
         };
         app.insert_resource(Game::open(&folder.0).unwrap());
         app.update();
@@ -154,9 +157,7 @@ mod tests {
 
         app.insert_resource(founded_game(&folder));
         app.update();
-        let mut names = shown(&mut app).unwrap();
-        names.sort();
-        assert_eq!(names, ["Aldoria", "Mara Voss, Queen"]);
+        assert_eq!(shown(&mut app).as_deref(), Some("Aldoria"));
 
         app.insert_resource(Homeless(vec!["Port Aldor".into()]));
         app.update();

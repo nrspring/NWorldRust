@@ -9,7 +9,7 @@ use std::{collections::HashMap, f32::consts::PI};
 
 use bevy::{
     asset::embedded_asset,
-    gltf::Gltf,
+    gltf::{Gltf, GltfMaterialName},
     math::Affine3A,
     pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin},
     prelude::*,
@@ -21,6 +21,7 @@ use bevy::{
 use crate::{
     Step,
     camera::{Viewpoint, to_world},
+    figures::Figure,
     map::{Clearing, Terrain, WorldMap},
     model_files::ModelFiles,
     picture::{SHADE, SUN},
@@ -85,6 +86,14 @@ pub struct Model {
 #[derive(Component, Default)]
 #[require(Room)]
 pub struct MakesRoom;
+
+/// The color of whoever a model belongs to. The parts that get it have a material in the file with
+/// the name `TeamColor`. This has to stay the same.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct TeamColor(pub Color);
+
+/// The name of that material.
+const TEAM_COLOR: &str = "TeamColor";
 
 /// How much space a model takes that has its usual size and faces south. It is there as soon as
 /// the file is loaded.
@@ -239,9 +248,20 @@ impl MaterialExtension for Outside {
     }
 }
 
-/// The materials that are used instead of those from the files.
+/// The materials that are used instead of those from the files. Some are there in several colors.
 #[derive(Resource, Default)]
-struct Materials(HashMap<AssetId<StandardMaterial>, Handle<ModelMaterial>>);
+struct Materials(HashMap<(AssetId<StandardMaterial>, Option<Paint>), Handle<ModelMaterial>>);
+
+/// The color that a material has instead of its own one.
+type Paint = [u8; 4];
+
+fn painted(original: &StandardMaterial, paint: Option<Paint>) -> StandardMaterial {
+    let mut material = original.clone();
+    if let Some([red, green, blue, alpha]) = paint {
+        material.base_color = Color::srgba_u8(red, green, blue, alpha);
+    }
+    material
+}
 
 fn load_models(
     models: Query<(Entity, &Model), Without<WorldAssetRoot>>,
@@ -268,13 +288,14 @@ fn load_models(
 /// is. That also happens again when its file has changed.
 fn finish_model(
     ready: On<WorldInstanceReady>,
-    models: Query<(), With<Model>>,
+    models: Query<Option<&TeamColor>, With<Model>>,
     viewpoint: Option<Res<Viewpoint>>,
     parts: Query<(
         &Transform,
         Option<&Children>,
         Option<&Mesh3d>,
         Option<&MeshMaterial3d<StandardMaterial>>,
+        Option<&GltfMaterialName>,
     )>,
     meshes: Res<Assets<Mesh>>,
     originals: Res<Assets<StandardMaterial>>,
@@ -282,9 +303,10 @@ fn finish_model(
     mut materials: ResMut<Materials>,
     mut commands: Commands,
 ) {
-    let Some(viewpoint) = viewpoint.filter(|_| models.contains(ready.entity)) else {
+    let (Some(viewpoint), Ok(team)) = (viewpoint, models.get(ready.entity)) else {
         return;
     };
+    let team = team.map(|it| Srgba::from(it.0).to_u8_array());
     let children_of = |part: Entity| parts.get(part).ok().and_then(|(_, children, ..)| children);
     let mut corners = Vec::new();
     let mut left: Vec<(Entity, Affine3A)> = children_of(ready.entity)
@@ -293,7 +315,7 @@ fn finish_model(
         .map(|part| (*part, Affine3A::IDENTITY))
         .collect();
     while let Some((part, place)) = left.pop() {
-        let Ok((transform, children, mesh, material)) = parts.get(part) else {
+        let Ok((transform, children, mesh, material, name)) = parts.get(part) else {
             continue;
         };
         let place = place * transform.compute_affine();
@@ -307,9 +329,11 @@ fn finish_model(
         if let Some(MeshMaterial3d(material)) = material
             && let Some(original) = originals.get(material)
         {
-            let replacement = materials.0.entry(material.id()).or_insert_with(|| {
+            let paint = team.filter(|_| name.is_some_and(|it| it.0 == TEAM_COLOR));
+            let replacement = materials.0.entry((material.id(), paint));
+            let replacement = replacement.or_insert_with(|| {
                 replacements.add(ModelMaterial {
-                    base: original.clone(),
+                    base: painted(original, paint),
                     extension: Outside::new(&viewpoint, 0.0),
                 })
             });
@@ -332,12 +356,16 @@ fn follow_files(
     mut replacements: ResMut<Assets<ModelMaterial>>,
 ) {
     for event in events.read() {
-        if let AssetEvent::Modified { id } = event
-            && let Some(original) = originals.get(*id)
-            && let Some(replacement) = materials.0.get(id)
-            && let Some(mut replacement) = replacements.get_mut(replacement)
-        {
-            replacement.base = original.clone();
+        let AssetEvent::Modified { id } = event else {
+            continue;
+        };
+        let Some(original) = originals.get(*id) else {
+            continue;
+        };
+        for ((_, paint), replacement) in materials.0.iter().filter(|(it, _)| it.0 == *id) {
+            if let Some(mut replacement) = replacements.get_mut(replacement) {
+                replacement.base = painted(original, *paint);
+            }
         }
     }
 }
@@ -365,7 +393,10 @@ fn show_light(
     }
 }
 
-fn place_models(map: Res<WorldMap>, mut models: Query<(&Model, Option<&Shape>, &mut Transform)>) {
+fn place_models(
+    map: Res<WorldMap>,
+    mut models: Query<(&Model, Option<&Shape>, &mut Transform), Without<Figure>>,
+) {
     for (model, shape, mut transform) in &mut models {
         transform.set_if_neq(Transform {
             translation: to_world(model.origin(shape, &map), map.size()),
@@ -379,7 +410,10 @@ fn place_models(map: Res<WorldMap>, mut models: Query<(&Model, Option<&Shape>, &
 fn find_room(
     mut models: Query<
         (&Model, &Shape, &mut Room),
-        (With<MakesRoom>, Or<(Changed<Model>, Changed<Shape>)>),
+        (
+            With<MakesRoom>,
+            Or<(Changed<Model>, Changed<Shape>, Added<MakesRoom>)>,
+        ),
     >,
 ) {
     for (model, shape, mut room) in &mut models {
@@ -473,6 +507,19 @@ mod tests {
                 .distance(Vec2::new(5.0, 6.0))
                 < 1e-5
         );
+    }
+
+    #[test]
+    fn only_the_team_color_changes() {
+        let original = StandardMaterial {
+            base_color: Color::srgb(0.2, 0.4, 0.6),
+            perceptual_roughness: 0.3,
+            ..default()
+        };
+        assert_eq!(painted(&original, None).base_color, original.base_color);
+        let red = painted(&original, Some([229, 72, 77, 255]));
+        assert_eq!(red.base_color, Color::srgb_u8(229, 72, 77));
+        assert_eq!(red.perceptual_roughness, 0.3);
     }
 
     #[test]

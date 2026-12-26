@@ -1,24 +1,28 @@
 //! The cities of the saved game on the map, and the names over them.
 
-use bevy::{prelude::*, text::LineBreak};
+use bevy::{prelude::*, time::Real};
 use world_view_bevy::{
     Step,
     camera::Viewpoint,
     cities,
+    figures::{Figure, Pose},
     map::WorldMap,
-    sight::{Sight, height_at, meet_between},
-    widgets::{BRASS, INK, PAPER, bold},
+    models::{Model, Shape},
+    sight::{height_at, is_behind_land},
 };
 
 use crate::{
     colors::CountryColor,
-    flag::{Cloth, small_flag},
+    flag::Cloth,
     game::Game,
     ids::CityId,
+    people::{self, PeopleSigns},
+    signs::{self, Gap, Plate, STEM, Stem, Words, free_bottom},
 };
 
-/// How far the line below a name goes up from the city, in window pixels.
-const STEM: f32 = 22.0;
+/// How quickly a name makes way for somebody. It closes about two thirds of the gap in one over
+/// this many seconds.
+const RISING: f32 = 12.0;
 
 /// How high over the ground the line begins, in map pixels.
 const LIFT: f32 = 0.6;
@@ -35,7 +39,9 @@ impl Plugin for TownsPlugin {
                     spawn_towns
                         .run_if(resource_exists_and_changed::<Game>)
                         .before(Step::Draw),
-                    show_names
+                    (show_names, make_way)
+                        .chain()
+                        .after(people::Signs)
                         .run_if(resource_exists::<Viewpoint>)
                         .in_set(Step::Show),
                 )
@@ -89,8 +95,7 @@ fn spawn_towns(
     }
 }
 
-/// What all names are in. It fills the window, and is behind everything else that floats over the
-/// map, but in front of the heights on the topographic map.
+/// What all names of cities are in.
 #[derive(Component)]
 struct Layer;
 
@@ -99,84 +104,99 @@ struct Layer;
 #[derive(Component)]
 struct Anchor(Entity);
 
-#[derive(Component)]
-struct Words;
-
 fn spawn_layer(mut commands: Commands) {
-    commands.spawn((
-        Name::new("City names"),
-        Layer,
-        Node {
-            position_type: PositionType::Absolute,
-            width: percent(100),
-            height: percent(100),
-            overflow: Overflow::clip(),
-            ..default()
-        },
-        GlobalZIndex(-1),
-        ZIndex(1),
-        Pickable::IGNORE,
-    ));
+    commands.spawn((Name::new("City names"), Layer, signs::layer(1)));
 }
 
-fn spawn_name(layer: &mut ChildSpawnerCommands, city: Entity, sign: &NameSign) {
-    // It has no size, and what is in it is centered above it.
-    let anchor = Node {
-        position_type: PositionType::Absolute,
-        width: px(0),
-        height: px(0),
-        flex_direction: FlexDirection::Column,
-        align_items: AlignItems::Center,
-        justify_content: JustifyContent::End,
-        ..default()
-    };
-    let plate = Node {
-        flex_shrink: 0.0,
-        align_items: AlignItems::Center,
-        column_gap: px(7),
-        padding: UiRect::axes(px(9), px(4)),
-        border: UiRect::all(px(1)),
-        border_radius: BorderRadius::MAX,
-        ..default()
-    };
-    let stem = Node {
-        flex_shrink: 0.0,
-        width: px(1.5),
-        height: px(STEM),
-        ..default()
-    };
-    layer
-        .spawn((
-            Anchor(city),
-            anchor,
-            UiTransform::default(),
-            Visibility::Hidden,
-            Pickable::IGNORE,
-        ))
-        .with_children(|anchor| {
-            anchor
-                .spawn((
-                    plate,
-                    BackgroundColor(INK.with_alpha(0.86)),
-                    BorderColor::all(BRASS.with_alpha(0.45)),
-                    BoxShadow::new(Color::BLACK.with_alpha(0.35), px(0), px(2), px(0), px(7)),
-                    Pickable::IGNORE,
-                ))
-                .with_children(|plate| {
-                    plate.spawn((small_flag(sign.color, 11.0), Pickable::IGNORE));
-                    plate.spawn((
-                        Words,
-                        bold(sign.name.clone(), 13.0, PAPER),
-                        TextLayout::linebreak(LineBreak::NoWrap),
-                        Pickable::IGNORE,
-                    ));
-                });
-            anchor.spawn((
-                stem,
-                BackgroundColor(BRASS.with_alpha(0.7)),
-                Pickable::IGNORE,
-            ));
-        });
+/// Where the people on the map are in the window: their feet and their heads.
+fn find_people(
+    viewpoint: &Viewpoint,
+    map: &WorldMap,
+    figures: Query<(&Model, &Shape, &Visibility), With<Figure>>,
+) -> Vec<[Vec2; 2]> {
+    let shown = figures.iter().filter(|it| *it.2 != Visibility::Hidden);
+    let poses = shown.map(|(model, shape, _)| Pose::new(model, shape, viewpoint, map));
+    poses
+        .filter(|pose| viewpoint.is_ahead(pose.feet))
+        .map(|pose| [pose.feet, pose.head].map(|it| viewpoint.cursor_at(it)))
+        .collect()
+}
+
+/// How high a name is above a city that is at `foot` in the window, so that it isn't in front of
+/// anybody or of their names. `size` is how large the name is.
+fn height_over(people: &[[Vec2; 2]], names: &[Rect], foot: Vec2, size: Vec2) -> f32 {
+    let figures = people.iter().map(|[feet, head]| Rect {
+        min: *head,
+        max: Vec2::new(head.x, feet.y),
+    });
+    let taken: Vec<Rect> = figures.chain(names.iter().copied()).collect();
+    foot.y - free_bottom(&taken, foot.x, foot.y - STEM, size)
+}
+
+/// How high the head of somebody is who stands right in front of the city, or 0 for nobody. The
+/// line begins there, instead of going through them.
+fn head_over(people: &[[Vec2; 2]], foot: Vec2) -> f32 {
+    let in_front = people.iter().filter(|[feet, head]| {
+        let is_beside = (head.x - foot.x).abs() > 0.3 * feet.distance(*head);
+        !is_beside && feet.y > foot.y - STEM
+    });
+    in_front
+        .map(|[_, head]| foot.y - head.y)
+        .fold(0.0, f32::max)
+}
+
+/// Moves names up while somebody stands in front of their cities, and down again.
+fn make_way(
+    viewpoint: Res<Viewpoint>,
+    map: Res<WorldMap>,
+    time: Res<Time<Real>>,
+    names: Res<PeopleSigns>,
+    figures: Query<(&Model, &Shape, &Visibility), With<Figure>>,
+    anchors: Query<(&Anchor, &Children)>,
+    cities: Query<&cities::City>,
+    plates: Query<&ComputedNode, With<Plate>>,
+    mut stems: Query<&mut Node, With<Stem>>,
+    mut gaps: Query<&mut Node, (With<Gap>, Without<Stem>)>,
+) {
+    let people = find_people(&viewpoint, &map, figures);
+    let share = 1.0 - (-RISING * time.delta_secs()).exp();
+    for (Anchor(city), children) in &anchors {
+        let part = |has: &dyn Fn(Entity) -> bool| children.iter().find(|it| has(*it));
+        let plate = part(&|it| plates.contains(it)).and_then(|it| plates.get(it).ok());
+        let stem = part(&|it| stems.contains(it));
+        let gap = part(&|it| gaps.contains(it));
+        let (Some(plate), Some(stem), Some(gap)) = (plate, stem, gap) else {
+            continue;
+        };
+        let (Ok(mut stem), Ok(mut gap)) = (stems.get_mut(stem), gaps.get_mut(gap)) else {
+            continue;
+        };
+        let (Val::Px(line), Val::Px(space), Ok(city)) =
+            (stem.height, gap.height, cities.get(*city))
+        else {
+            continue;
+        };
+        let foot = viewpoint.cursor_at(foot_over(city, &map));
+        let size = plate.size() * plate.inverse_scale_factor();
+        let goal = height_over(&people, &names.0, foot, size);
+        let height = line + space;
+        let height = match (goal - height).abs() < 0.5 {
+            true => goal,
+            false => height.lerp(goal, share),
+        };
+        let head = head_over(&people, foot).min(height);
+        for (node, wanted) in [(&mut stem, height - head), (&mut gap, head)] {
+            if node.height != px(wanted) {
+                node.height = px(wanted);
+            }
+        }
+    }
+}
+
+/// The place that the line below a name begins at.
+fn foot_over(city: &cities::City, map: &WorldMap) -> Vec3 {
+    let middle = city.middle();
+    middle.extend(height_at(map, middle) + LIFT).xzy()
 }
 
 /// Puts the names where the cities are in the window.
@@ -208,9 +228,8 @@ fn show_names(
                 }
             }
         }
-        let middle = on_map.middle();
-        let place = middle.extend(height_at(&map, middle) + LIFT).xzy();
-        let is_seen = viewpoint.is_ahead(place) && !is_hidden(&map, eye, place);
+        let place = foot_over(on_map, &map);
+        let is_seen = viewpoint.is_ahead(place) && !is_behind_land(&map, eye, place);
         visibility.set_if_neq(match is_seen {
             true => Visibility::Inherited,
             false => Visibility::Hidden,
@@ -222,35 +241,21 @@ fn show_names(
     }
     for (city, _, sign) in &cities {
         if !anchors.iter().any(|(_, anchor, ..)| anchor.0 == city) {
-            commands
-                .entity(*layer)
-                .with_children(|layer| spawn_name(layer, city, sign));
+            commands.entity(*layer).with_children(|layer| {
+                signs::spawn_sign(layer, Anchor(city), &sign.name, sign.color);
+            });
         }
     }
 }
 
-/// Whether there is a mountain in front of a place.
-fn is_hidden(map: &WorldMap, eye: Vec3, place: Vec3) -> bool {
-    let sight = Sight {
-        from: eye,
-        direction: place - eye,
-    };
-    // One step for each map pixel is enough for mountains.
-    let steps = sight.direction.xz().length().ceil().max(1.0);
-    // The last bit of the way is over the roofs of the city.
-    let end = 1.0 - (2.0 / sight.direction.length()).min(1.0);
-    meet_between(map, sight, (0.0, end), steps as usize).is_some()
-}
-
 #[cfg(test)]
 mod tests {
-    use world_view_bevy::map::Relief;
-
     use super::*;
     use crate::{
         data_folder::tests::Folder,
         founding::tests::{app, map},
         game::tests::founded_game,
+        signs::SPACE,
     };
 
     #[test]
@@ -287,6 +292,32 @@ mod tests {
     }
 
     #[test]
+    fn names_make_way_for_people() {
+        let foot = Vec2::new(100.0, 200.0);
+        let name = Vec2::new(80.0, 24.0);
+        let heights = |x: f32, feet: f32| {
+            let person = [Vec2::new(x, feet), Vec2::new(x, feet - 46.0)];
+            (
+                height_over(&[person], &[], foot, name),
+                head_over(&[person], foot),
+            )
+        };
+        assert_eq!(height_over(&[], &[], foot, name), STEM);
+        // Somebody's name is where the city's would be.
+        let taken = Rect::new(80.0, 150.0, 150.0, 175.0);
+        assert_eq!(height_over(&[], &[taken], foot, name), 50.0 + SPACE);
+        assert_eq!(head_over(&[], foot), 0.0);
+        // In the city, a bit in front of it, and only in front of the name.
+        assert_eq!(heights(105.0, 200.0), (46.0 + SPACE, 46.0));
+        assert_eq!(heights(105.0, 215.0), (31.0 + SPACE, 31.0));
+        assert_eq!(heights(130.0, 200.0), (46.0 + SPACE, 0.0));
+        // Next to it, below it and behind it.
+        for (x, feet) in [(170.0, 200.0), (100.0, 250.0), (100.0, 150.0)] {
+            assert_eq!(heights(x, feet), (STEM, 0.0));
+        }
+    }
+
+    #[test]
     fn says_which_cities_have_no_room() {
         let folder = Folder::new("homeless");
         let mut game = founded_game(&folder);
@@ -300,21 +331,5 @@ mod tests {
         assert_eq!(app.world().resource::<Homeless>().0, ["Port Aldor"]);
         let world = app.world_mut();
         assert_eq!(world.query::<&Town>().iter(world).count(), 0);
-    }
-
-    #[test]
-    fn mountains_hide_names() {
-        let mut map = map();
-        let pixels = map.elevations().len();
-        let mut relief = Relief::flat(pixels);
-        for (index, elevation) in relief.elevations.iter_mut().enumerate() {
-            let from_ridge = (index as i32 % 200 - 50).abs();
-            *elevation = (2000 - 200 * from_ridge).max(0) as i16;
-        }
-        map.set_land(vec![true; pixels], relief);
-        let place = Vec3::new(20.0, LIFT, 70.0);
-        assert!(is_hidden(&map, Vec3::new(80.0, 10.0, 70.0), place));
-        assert!(!is_hidden(&map, Vec3::new(80.0, 60.0, 70.0), place));
-        assert!(!is_hidden(&map, Vec3::new(22.0, 10.0, 70.0), place));
     }
 }

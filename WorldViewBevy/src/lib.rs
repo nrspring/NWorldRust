@@ -5,9 +5,9 @@
 //! drawn: `map.rs`, the modules that it needs, and `saved_map.rs`, which reads it from a file. The
 //! second draws it, with `picture.rs`, `surface.rs` and the modules around them. The third is for
 //! moving around: `camera.rs` and `controls.rs`. The fourth is for what a program puts on the
-//! map: `models.rs`, `model_files.rs`, `sunlight.rs`, `room.rs`, `cities.rs` with the modules
-//! whose names start with `city`, and `roads.rs` with those that start with `road`, `crossing.rs`
-//! and `bridges.rs`. `drape.rs` lays streets and roads on the ground. `widgets.rs` has the look
+//! map: `models.rs`, `model_files.rs`, `figures.rs`, `sunlight.rs`, `room.rs`, `cities.rs` with the
+//! modules whose names start with `city`, and `roads.rs` with those that start with `road`,
+//! `crossing.rs` and `bridges.rs`. `drape.rs` lays streets and roads on the ground. `widgets.rs` has the look
 //! that buttons and everything else over the map share.
 //!
 //! A program adds the `WorldViewPlugin` after Bevy's own plugins, and then calls `map::open` with
@@ -28,6 +28,7 @@ mod crossing;
 pub mod deeds;
 pub mod distance;
 mod drape;
+pub mod figures;
 pub mod fps;
 pub mod grid;
 mod height_labels;
@@ -82,6 +83,7 @@ impl Plugin for WorldViewPlugin {
                 (trees::TreesPlugin, outcrops::OutcropsPlugin),
                 (
                     models::ModelsPlugin,
+                    figures::FiguresPlugin,
                     cities::CitiesPlugin,
                     roads::RoadsPlugin,
                 ),

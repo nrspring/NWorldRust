@@ -26,6 +26,10 @@ struct VertexOutput {
     @location(4) @interpolate(flat) is_street: f32,
     /// Whether it is only the ground around a yard.
     @location(5) @interpolate(flat) is_around: f32,
+    /// Whether it is the roof of a building in a flat city, and its color. Its paving is how much
+    /// its front faces the sun.
+    @location(6) @interpolate(flat) is_roof: f32,
+    @location(7) @interpolate(flat) color: vec3<f32>,
 }
 
 @vertex
@@ -34,6 +38,7 @@ fn vertex(
     @location(0) corner: vec3<f32>,
     @location(2) offset: vec2<f32>,
     @location(3) half: vec2<f32>,
+    @location(5) color: vec4<f32>,
 ) -> VertexOutput {
     let half_map = look.size / 2.0;
     let place = (get_world_from_local(instance)[3].xz + half_map) + corner.xz;
@@ -44,8 +49,10 @@ fn vertex(
     out.offset = offset;
     out.half = abs(half);
     out.paving = corner.y;
-    out.is_street = f32(half.x < 0.0);
-    out.is_around = f32(half.y < 0.0);
+    out.is_street = f32(half.x < 0.0 && half.y >= 0.0);
+    out.is_around = f32(half.y < 0.0 && half.x >= 0.0);
+    out.is_roof = f32(half.x < 0.0 && half.y < 0.0);
+    out.color = color.rgb;
     out.position = position_world_to_clip(toward(view.world_position, out.world));
     return out;
 }
@@ -57,10 +64,38 @@ const DRY_STONES: vec3<f32> = vec3(0.44, 0.36, 0.25);
 const SOIL: vec3<f32> = vec3(0.13, 0.085, 0.05);
 const LEAVES: vec3<f32> = vec3(0.1, 0.17, 0.045);
 
+/// How much brighter the side of a flat roof is that faces the sun, and how much darker its edges
+/// are. Those are this wide, in map pixels.
+const ROOF_LIGHT: f32 = 0.3;
+const ROOF_EDGE: f32 = 0.5;
+const ROOF_EDGE_WIDTH: f32 = 0.035;
+
+/// A roof as on a plan of the city. `pixel` is how much of it a pixel covers along its axes.
+fn roof(in: VertexOutput, pixel: vec2<f32>) -> vec4<f32> {
+    // From the side, a pixel can be a lot longer than it is wide.
+    let soft = 0.6 * pixel;
+    let inside = in.half - abs(in.offset);
+    let side = smoothstep(-soft.y - 0.005, soft.y + 0.005, in.offset.y) * 2.0 - 1.0;
+    var color = in.color * (1.0 + ROOF_LIGHT * side * in.paving);
+    let edges = 1.0 - smoothstep(-soft, soft, inside - ROOF_EDGE_WIDTH);
+    let edge = max(edges.x * visible(8.0, pixel.x), edges.y * visible(8.0, pixel.y));
+    color *= 1.0 - ROOF_EDGE * edge;
+    let slope = slope_at(in.world.xz + look.size / 2.0);
+    let up = normalize(vec3(-slope.x, 1.0, -slope.y));
+    color *= light_on(up, sunlight_at(in.world, vec3(0.0, 1.0, 0.0), in.position.xy));
+    color = through_air(color, in.world - view.world_position, look.sun, look.air);
+    let covered = smoothstep(-soft, soft, inside);
+    return vec4(color, covered.x * covered.y);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let position = in.world.xz + look.size / 2.0;
     let footprint = max(length(dpdx(position)), length(dpdy(position)));
+    let pixel = sqrt(dpdx(in.offset) * dpdx(in.offset) + dpdy(in.offset) * dpdy(in.offset));
+    if in.is_roof > 0.5 {
+        return roof(in, pixel);
+    }
     let way = in.world - view.world_position;
     let weather = weather_in(cover_near(position, 1.5), 0.0);
     let wide = detail(position + 41.3, 0.8, footprint);

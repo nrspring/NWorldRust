@@ -2,10 +2,7 @@
 //! that is where the player goes on to the next day. No key does that, because there is no way
 //! back.
 
-use bevy::{
-    input_focus::tab_navigation::TabIndex, prelude::*, ui::InteractionDisabled,
-    ui_widgets::Activate,
-};
+use bevy::{input_focus::tab_navigation::TabIndex, prelude::*, ui_widgets::Activate};
 use world_view_bevy::widgets::{
     BRASS, INK, LINE, Look, MUTED, PAPER, WARNING, bold, button, chevron, popup_below, text,
 };
@@ -13,7 +10,7 @@ use world_view_bevy::widgets::{
 use crate::{
     calendar::{DAYS_PER_MONTH, Date, MONTHS_PER_YEAR},
     game::Game,
-    menus::{Menu, Opener, spawn_menu},
+    menus::{Menu, ShowMenus, spawn_menu},
 };
 
 /// How wide the calendar is, and a day in it, in window pixels.
@@ -30,7 +27,7 @@ impl Plugin for DayMenuPlugin {
         app.add_systems(
             Update,
             (
-                allow_menu.run_if(resource_exists::<Game>),
+                lock_menu.run_if(resource_exists::<Game>).before(ShowMenus),
                 show_day.run_if(resource_exists_and_changed::<Game>),
             ),
         );
@@ -147,19 +144,10 @@ fn begin_next_day(
 }
 
 /// Before the first day can end, the player needs everything to begin with.
-fn allow_menu(
-    game: Res<Game>,
-    menu: Single<&Children, With<DayMenu>>,
-    pills: Query<(Entity, Has<InteractionDisabled>), With<Opener>>,
-    mut commands: Commands,
-) {
+fn lock_menu(game: Res<Game>, mut menu: Single<&mut Menu, With<DayMenu>>) {
     let is_early = game.day().missing().is_some();
-    for (pill, is_disabled) in menu.iter().filter_map(|it| pills.get(it).ok()) {
-        match (is_early, is_disabled) {
-            (true, false) => _ = commands.entity(pill).insert(InteractionDisabled),
-            (false, true) => _ = commands.entity(pill).remove::<InteractionDisabled>(),
-            _ => {}
-        }
+    if menu.is_locked != is_early {
+        menu.is_locked = is_early;
     }
 }
 
@@ -223,7 +211,7 @@ fn show_day(
 
 #[cfg(test)]
 mod tests {
-    use bevy::input_focus::InputFocus;
+    use bevy::{input_focus::InputFocus, ui::InteractionDisabled};
 
     use super::*;
     use crate::{data_folder::tests::Folder, game::tests::founded_game, menus::MenusPlugin};

@@ -1,8 +1,10 @@
 //! What the player does before the first day can go on: they found a country, introduce the person
-//! who leads it, and found its first city. A game that was interrupted goes on with whatever is
-//! still missing.
+//! who leads it, found its first city, and put the leader on the map. A game that was interrupted
+//! goes on with whatever is still missing.
 //!
-//! This has the cards that ask for names. `site.rs` is for choosing the place of the city.
+//! This has the cards that ask for names. `site.rs` is for choosing the place of the city, and
+//! `placing.rs` for that of the leader. Later on, the player introduces and places others in the
+//! same way.
 
 use bevy::{
     ecs::system::SystemParam,
@@ -21,16 +23,18 @@ use world_view_bevy::{
 };
 
 use crate::{
+    aim::{AimPlugin, Aiming},
     cards::{
         CardsPlugin, Form, Notice, column, spawn_card, spawn_end, spawn_field, spawn_low_card,
         spawn_low_title, spawn_title,
     },
     colors::CountryColor,
-    day::{Day, Missing},
+    day::{Country, Day, Missing},
     flag::{Cloth, spawn_large_flag},
     game::Game,
-    ids,
-    names::{LONG, SHORT},
+    ids::{self, PersonId},
+    names::{LONG, SHORT, initials},
+    placing::PlacingPlugin,
     site::{Draft, SitePlugin},
     towns::{NameSign, Town},
 };
@@ -39,7 +43,7 @@ pub struct FoundingPlugin;
 
 impl Plugin for FoundingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((CardsPlugin, SitePlugin))
+        app.add_plugins((CardsPlugin, AimPlugin, SitePlugin, PlacingPlugin))
             .init_resource::<Founding>()
             .add_systems(
                 Update,
@@ -50,7 +54,8 @@ impl Plugin for FoundingPlugin {
                         .run_if(resource_changed::<Founding>),
                     (show_color, show_initials, name_draft),
                 )
-                    .chain(),
+                    .chain()
+                    .before(Aiming::Ask),
             )
             .add_observer(submit)
             .add_observer(go_back);
@@ -66,20 +71,24 @@ pub struct Founding {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Country,
-    Leader,
+    /// Introducing somebody. The first one leads the country.
+    Person,
     /// Clicking on the map where the first city should be.
     Site,
     /// The city is on the map, but it still needs a name.
     CityName,
+    /// Clicking on the map where somebody should be.
+    Place(PersonId),
 }
 
 impl Step {
     /// What the player has to do next to begin with everything.
-    fn after(day: &Day) -> Option<Self> {
+    pub fn after(day: &Day) -> Option<Self> {
         Some(match day.missing()? {
             Missing::Country => Self::Country,
-            Missing::Person => Self::Leader,
+            Missing::Person => Self::Person,
             Missing::City => Self::Site,
+            Missing::Place(id) => Self::Place(id),
         })
     }
 }
@@ -123,7 +132,7 @@ impl Answers<'_, '_> {
 #[derive(Event)]
 struct Submit;
 
-/// The player wants another place for the city.
+/// The player wants another place for the city, or nobody new after all.
 #[derive(Event)]
 struct GoBack;
 
@@ -148,8 +157,9 @@ fn show_step(
             let color = CountryColor::numbered(ids::random());
             spawn_country_card(&mut commands, color)
         }
-        (Some(Step::Leader), Some(country)) => {
-            spawn_leader_card(&mut commands, &country.name, country.color)
+        (Some(Step::Person), Some(country)) => {
+            let is_leader = game.day().leader().is_none();
+            spawn_person_card(&mut commands, country, is_leader)
         }
         (Some(Step::CityName), _) => spawn_city_card(&mut commands),
         _ => return,
@@ -191,15 +201,18 @@ fn submit(
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
+    // What to do next if there is nothing that is missing.
+    let mut then = None;
     let result = match (founding.step, color, draft) {
         (Some(Step::Country), Some(color), _) => {
             let name = answers.get(Field::CountryName);
             game.change(|day| day.found_country(&name, color.0))
         }
-        (Some(Step::Leader), ..) => {
+        (Some(Step::Person), ..) => {
             let fields = [Field::PersonName, Field::Title, Field::TitleType];
             let [name, title, title_type] = fields.map(|field| answers.get(field));
-            game.change(|day| day.add_person(&name, &title, &title_type))
+            let result = game.change(|day| day.add_person(&name, &title, &title_type));
+            result.map(|id| then = Some(Step::Place(id)))
         }
         (Some(Step::CityName), _, Some(draft)) => {
             let (city, Draft { ground, .. }) = *draft;
@@ -211,7 +224,7 @@ fn submit(
         _ => return,
     };
     match result {
-        Ok(()) => founding.step = Step::after(game.day()),
+        Ok(()) => founding.step = Step::after(game.day()).or(then),
         Err(why) => {
             for mut notice in &mut notices {
                 notice.0.clone_from(&why);
@@ -223,10 +236,12 @@ fn submit(
     }
 }
 
-/// Lets the player choose another place for the city.
+/// Lets the player choose another place for the city, or do something else than introducing
+/// somebody. Only the leader has to be there.
 fn go_back(
     _: On<GoBack>,
     draft: Option<Single<(Entity, &Draft)>>,
+    game: Res<Game>,
     mut founding: ResMut<Founding>,
     mut viewpoint: ResMut<Viewpoint>,
     mut commands: Commands,
@@ -236,6 +251,8 @@ fn go_back(
         commands.entity(city).despawn();
         viewpoint.fly_to(draft.before);
         founding.step = Some(Step::Site);
+    } else if founding.step == Some(Step::Person) && game.day().missing().is_none() {
+        founding.step = None;
     }
 }
 
@@ -285,7 +302,7 @@ fn spawn_country_card(commands: &mut Commands, color: CountryColor) -> Entity {
             spawn_large_flag(picture, color, CardFlag);
         },
         |card| {
-            spawn_title(card, 1, "Found your nation");
+            spawn_title(card, Some(1), "Found your nation");
             card.spawn(row.clone()).with_children(|row| {
                 spawn_field(row, "Name", "Aldoria", SHORT, Field::CountryName);
             });
@@ -393,7 +410,8 @@ struct Initials;
 #[derive(Component)]
 struct Stranger;
 
-fn spawn_leader_card(commands: &mut Commands, country: &str, color: CountryColor) -> Entity {
+fn spawn_person_card(commands: &mut Commands, country: &Country, is_leader: bool) -> Entity {
+    let Country { name, color, .. } = country;
     let row = |space: f32| Node {
         margin: UiRect::top(px(space)),
         column_gap: px(12),
@@ -403,22 +421,40 @@ fn spawn_leader_card(commands: &mut Commands, country: &str, color: CountryColor
         commands,
         ForStep,
         |picture| {
-            spawn_glow(picture, color);
-            spawn_medallion(picture, color);
+            spawn_glow(picture, *color);
+            spawn_medallion(picture, *color);
         },
         |card| {
-            spawn_title(card, 2, "Introduce your leader");
-            let question = format!("Who will lead {country}?");
+            let (step, title, question, examples) = if is_leader {
+                (
+                    Some(2),
+                    "Introduce your leader",
+                    format!("Who will lead {name}?"),
+                    ["Mara Voss", "President", "Head of State"],
+                )
+            } else {
+                (
+                    None,
+                    "Introduce somebody",
+                    format!("Who else is there in {name}?"),
+                    ["Tom Hale", "General", "Commander"],
+                )
+            };
+            spawn_title(card, step, title);
             card.spawn((text(question, 14.0, MUTED), row(4.0)));
             card.spawn(row(14.0)).with_children(|row| {
-                spawn_field(row, "Name", "Mara Voss", LONG, Field::PersonName);
+                spawn_field(row, "Name", examples[0], LONG, Field::PersonName);
             });
             card.spawn(row(12.0)).with_children(|row| {
-                spawn_field(row, "Title", "President", SHORT, Field::Title);
-                let example = "Head of State";
-                spawn_field(row, "Type of title", example, SHORT, Field::TitleType);
+                spawn_field(row, "Title", examples[1], SHORT, Field::Title);
+                spawn_field(row, "Type of title", examples[2], SHORT, Field::TitleType);
             });
-            spawn_end(card, |row| spawn_submit(row, "Continue"));
+            spawn_end(card, |row| {
+                if !is_leader {
+                    spawn_go_back(row, "Cancel");
+                }
+                spawn_submit(row, "Continue");
+            });
         },
     )
 }
@@ -478,16 +514,6 @@ fn spawn_medallion(picture: &mut ChildSpawnerCommands, color: CountryColor) {
         });
 }
 
-/// The first letters of the first and the last part of a name.
-fn initials(name: &str) -> String {
-    let mut letters = name
-        .split_whitespace()
-        .filter_map(|part| part.chars().find(|it| it.is_alphanumeric()));
-    let first = letters.next();
-    let both = first.into_iter().chain(letters.next_back());
-    both.flat_map(char::to_uppercase).collect()
-}
-
 fn show_initials(
     answers: Answers,
     words: Option<Single<&mut Text, With<Initials>>>,
@@ -513,14 +539,12 @@ fn spawn_city_card(commands: &mut Commands) -> Entity {
         ..default()
     };
     spawn_low_card(commands, ForStep, Form, |card| {
-        spawn_low_title(card, 3, "Name your city");
+        spawn_low_title(card, Some(3), "Name your city");
         card.spawn(row).with_children(|row| {
             spawn_field(row, "Name", "Port Aldor", SHORT, Field::CityName);
         });
         spawn_end(card, |row| {
-            row.spawn(button(Look::Quiet))
-                .with_child(text("Another place", 14.0, PAPER))
-                .observe(|_: On<Activate>, mut commands: Commands| commands.trigger(GoBack));
+            spawn_go_back(row, "Another place");
             spawn_submit(row, "Found city");
         });
     })
@@ -531,6 +555,12 @@ fn spawn_submit(row: &mut ChildSpawnerCommands, caption: &str) {
     row.spawn(button(Look::Primary))
         .with_child(bold(caption, 14.0, INK))
         .observe(|_: On<Activate>, mut commands: Commands| commands.trigger(Submit));
+}
+
+fn spawn_go_back(row: &mut ChildSpawnerCommands, caption: &str) {
+    row.spawn(button(Look::Quiet))
+        .with_child(text(caption, 14.0, PAPER))
+        .observe(|_: On<Activate>, mut commands: Commands| commands.trigger(GoBack));
 }
 
 /// Shows the name over the city while the player types it.
@@ -565,7 +595,7 @@ pub mod tests {
     use super::*;
     use crate::{
         country_areas::CountryAreasPlugin, data_folder::tests::Folder, day::tests::founded,
-        towns::TownsPlugin,
+        people::PeoplePlugin, towns::TownsPlugin,
     };
 
     pub const SIZE: UVec2 = UVec2::new(200, 150);
@@ -604,7 +634,8 @@ pub mod tests {
             .init_resource::<RegionView>()
             .init_resource::<Time<Real>>()
             .insert_resource(Viewpoint::new(SIZE.as_vec2(), SIZE.as_vec2()))
-            .add_plugins((MapPlugin, TownsPlugin, CountryAreasPlugin, FoundingPlugin));
+            .add_plugins((MapPlugin, TownsPlugin, CountryAreasPlugin))
+            .add_plugins((PeoplePlugin, FoundingPlugin));
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut()
             .spawn((Minimap, RelativeCursorPosition::default(), Node::default()));
@@ -631,14 +662,19 @@ pub mod tests {
         app.world().resource::<Game>().day()
     }
 
-    /// Clicks on the map.
-    pub fn click_at(app: &mut App, place: Vec2) {
+    /// Moves the cursor to a map position.
+    pub fn move_to(app: &mut App, place: Vec2) {
         let viewpoint = app.world().resource::<Viewpoint>();
         let cursor = viewpoint.cursor_at(Vec3::new(place.x, 0.0, place.y));
         let world = app.world_mut();
         let mut window = world.query::<&mut Window>().single_mut(world).unwrap();
         window.set_cursor_position(Some(cursor));
         app.update();
+    }
+
+    /// Clicks on the map.
+    pub fn click_at(app: &mut App, place: Vec2) {
+        move_to(app, place);
         for is_down in [true, false] {
             let world = app.world_mut();
             let mut buttons = world.resource_mut::<ButtonInput<MouseButton>>();
@@ -650,6 +686,16 @@ pub mod tests {
             let world = app.world_mut();
             world.resource_mut::<ButtonInput<MouseButton>>().clear();
         }
+        settle(app);
+    }
+
+    /// Presses a key while no field has the focus.
+    pub fn press_on_map(app: &mut App, key: KeyCode) {
+        let world = app.world_mut();
+        world.resource_mut::<ButtonInput<KeyCode>>().press(key);
+        app.update();
+        let world = app.world_mut();
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
         settle(app);
     }
 
@@ -696,6 +742,18 @@ pub mod tests {
         world.query::<&Draft>().iter(world).count()
     }
 
+    /// Fills in the card for a person. The Enter key goes from field to field.
+    fn introduce(app: &mut App, answers: [&str; 3]) {
+        let fields = [Field::PersonName, Field::Title, Field::TitleType];
+        for (name, content) in fields.into_iter().zip(answers) {
+            let field = field(app, name);
+            let focus = app.world().resource::<InputFocus>().get();
+            assert_eq!(focus, Some(field), "{name:?}");
+            fill_in(app, name, content);
+            press(app, KeyCode::Enter);
+        }
+    }
+
     #[test]
     fn a_new_game_asks_for_everything() {
         let folder = Folder::new("founding");
@@ -717,19 +775,10 @@ pub mod tests {
         let country = day(&app).country().unwrap();
         assert_eq!((country.name.as_str(), country.color), ("Aldoria", red));
 
-        // The Enter key goes from field to field.
-        assert_eq!(step(&app), Some(Step::Leader));
-        let focus = |app: &App| app.world().resource::<InputFocus>().get();
-        for (name, content) in [
-            (Field::PersonName, "Mara Voss"),
-            (Field::Title, "President"),
-            (Field::TitleType, "Head of State"),
-        ] {
-            let field = field(&mut app, name);
-            assert_eq!(focus(&app), Some(field), "{name:?}");
-            fill_in(&mut app, name, content);
-            press(&mut app, KeyCode::Enter);
-        }
+        assert_eq!(step(&app), Some(Step::Person));
+        press(&mut app, KeyCode::Escape);
+        assert_eq!(step(&app), Some(Step::Person));
+        introduce(&mut app, ["Mara Voss", "President", "Head of State"]);
         let leader = day(&app).leader().unwrap();
         assert_eq!((&*leader.name, &*leader.title), ("Mara Voss", "President"));
         assert_eq!(day(&app).title_types[0].name, "Head of State");
@@ -740,7 +789,11 @@ pub mod tests {
         assert!(day(&app).cities.is_empty());
         fill_in(&mut app, Field::CityName, "Port Aldor");
         press(&mut app, KeyCode::Enter);
+        let leader = day(&app).leader().unwrap().id;
+        assert_eq!(step(&app), Some(Step::Place(leader)));
+        click_at(&mut app, Vec2::new(33.5, 40.5));
         assert_eq!(step(&app), None);
+        assert_eq!(day(&app).missing(), None);
         let city = &day(&app).cities[0];
         assert_eq!(city.name, "Port Aldor");
         assert!(city.place().distance(Vec2::new(30.5, 40.5)) < 6.0);
@@ -789,10 +842,26 @@ pub mod tests {
     }
 
     #[test]
-    fn initials_are_the_first_letters() {
-        assert_eq!(initials("Mara Voss"), "MV");
-        assert_eq!(initials("mara de la \u{e9}toile"), "M\u{c9}");
-        assert_eq!(initials(" Mara "), "M");
-        assert_eq!(initials(" - "), "");
+    fn others_can_join_later() {
+        let folder = Folder::new("join");
+        drop(crate::game::tests::founded_game(&folder));
+        let mut app = app(&folder);
+        let begin = |app: &mut App| {
+            app.world_mut().resource_mut::<Founding>().step = Some(Step::Person);
+            settle(app);
+        };
+        begin(&mut app);
+        press(&mut app, KeyCode::Escape);
+        assert_eq!(step(&app), None);
+        assert_eq!(day(&app).people.len(), 1);
+
+        begin(&mut app);
+        introduce(&mut app, ["Tom Hale", "General", "Commander"]);
+        let new = &day(&app).people[1];
+        assert_eq!(new.name, "Tom Hale");
+        assert_eq!(step(&app), Some(Step::Place(new.id)));
+        click_at(&mut app, Vec2::new(60.5, 40.5));
+        assert_eq!(step(&app), None);
+        assert!(day(&app).people[1].place.is_some());
     }
 }

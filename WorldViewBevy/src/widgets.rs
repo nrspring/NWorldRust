@@ -137,6 +137,8 @@ pub fn pill() -> impl Bundle {
     (
         Node {
             align_items: AlignItems::Center,
+            // In a narrow window, it can get smaller than what is in it.
+            min_width: px(0),
             column_gap: px(7),
             padding: UiRect::axes(px(11), px(5)),
             border: UiRect::all(px(1)),
@@ -203,6 +205,19 @@ pub fn popup_below(width: f32) -> impl Bundle {
     })
 }
 
+/// The same for a button near the left end of the header. It begins where that does.
+pub fn popup_from_left(width: f32) -> impl Bundle {
+    popup_at(Node {
+        left: px(0),
+        top: percent(100),
+        margin: UiRect::top(px(8)),
+        min_width: px(width),
+        max_width: px(width),
+        padding: UiRect::all(px(5)),
+        ..default()
+    })
+}
+
 fn popup_at(place: Node) -> impl Bundle {
     (
         CoversMap,
@@ -263,6 +278,19 @@ pub fn panel(width: f32) -> impl Bundle {
     )
 }
 
+/// A column that scrolls when what is in it is higher than this.
+pub fn scroll_area(height: f32) -> impl Bundle {
+    (
+        ScrollArea,
+        Node {
+            max_height: px(height),
+            flex_direction: FlexDirection::Column,
+            overflow: Overflow::scroll_y(),
+            ..default()
+        },
+    )
+}
+
 /// A row in a panel, with a label on the left and something else next to it.
 pub fn row(height: f32) -> Node {
     Node {
@@ -301,6 +329,8 @@ pub enum Look {
     Quiet,
     /// One of the options in a row of `options`.
     Option,
+    /// A row in a small menu.
+    Row,
 }
 
 /// Marks a button that is lit, because its menu is open or its option is in use.
@@ -313,6 +343,7 @@ pub fn button(look: Look) -> impl Bundle {
         Look::Menu => (UiRect::axes(px(14), px(9)), px(9)),
         Look::Primary | Look::Quiet => (UiRect::axes(px(14), px(8)), px(7)),
         Look::Option => (UiRect::axes(px(8), px(5)), px(5)),
+        Look::Row => (UiRect::axes(px(8), px(6)), px(6)),
     };
     (
         Button,
@@ -326,7 +357,12 @@ pub fn button(look: Look) -> impl Bundle {
             padding,
             column_gap: px(if look == Look::Option { 7 } else { 10 }),
             align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
+            justify_content: match look {
+                Look::Row => JustifyContent::Start,
+                _ => JustifyContent::Center,
+            },
+            // Otherwise rows would get lower instead of scrolling.
+            flex_shrink: if look == Look::Row { 0.0 } else { 1.0 },
             border: UiRect::all(px(1)),
             border_radius: BorderRadius::all(radius),
             ..default()
@@ -391,6 +427,7 @@ fn chevron_for(opens_up: bool) -> impl Bundle {
         Node {
             width: px(7),
             height: px(7),
+            flex_shrink: 0.0,
             border: UiRect {
                 right: px(1.5),
                 bottom: px(1.5),
@@ -438,6 +475,8 @@ fn color_buttons(
             Look::Option if lit => (MUTED.with_alpha(0.28), LINE, PAPER),
             Look::Option if hovered => (MUTED.with_alpha(0.1), Color::NONE, PAPER),
             Look::Option => (Color::NONE, Color::NONE, MUTED),
+            Look::Row if hovered => (MUTED.with_alpha(0.14), Color::NONE, PAPER),
+            Look::Row => (Color::NONE, Color::NONE, PAPER),
             Look::Menu if lit => (INK, BRASS, BRASS),
             Look::Menu if hovered => (INK.lighter(0.06), LINE.with_alpha(0.3), PAPER),
             Look::Menu => (INK, LINE, PAPER),

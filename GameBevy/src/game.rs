@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use world_view_bevy::{map::WorldMap, region::RegionKind};
+use world_view_bevy::map::WorldMap;
 
 use crate::{
     calendar::Date,
     data_folder,
     day::{self, Day},
-    json,
+    ground, json,
 };
 
 /// The file with the current day, and the folder with the files of all days.
@@ -125,20 +125,25 @@ impl Game {
     }
 
     /// Finds out which regions the cities are in on this map. Somebody may have replaced it since
-    /// the last time, and regions have other numbers on every map.
+    /// the last time, and regions have other numbers on every map. Those who would be in the sea
+    /// now have to be placed again.
     pub fn survey(&mut self, map: &WorldMap) -> Result<(), String> {
-        let place_cities = |day: &mut Day| {
+        let find_places = |day: &mut Day| {
             for city in &mut day.cities {
-                city.region = region_at(map, city.place());
+                city.region = ground::region_at(map, city.place());
+            }
+            for person in &mut day.people {
+                let can_stand = |place| ground::check(map, place).is_ok();
+                person.place = person.place.filter(|it| can_stand((*it).into()));
             }
         };
         let mut day = self.day.clone();
-        place_cities(&mut day);
+        find_places(&mut day);
         if day == self.day {
             return Ok(());
         }
         self.change(|day| {
-            place_cities(day);
+            find_places(day);
             Ok(())
         })
     }
@@ -154,16 +159,6 @@ impl Game {
         self.day = next;
         Ok(())
     }
-}
-
-/// The region that a city at some place is in. Only land counts, because that is where cities are.
-pub fn region_at(map: &WorldMap, place: Vec2) -> Option<u16> {
-    if !Rect::from_corners(Vec2::ZERO, map.size()).contains(place) {
-        return None;
-    }
-    let pixel = place.as_uvec2().min(map.area().max - 1);
-    let region = map.region_at(map.index(pixel.x, pixel.y))?;
-    (region.kind() == RegionKind::Land).then_some(region.raw())
 }
 
 fn day_file(folder: &Path, date: Date) -> PathBuf {
@@ -187,6 +182,8 @@ fn not_saved(why: String) -> String {
 #[cfg(test)]
 pub mod tests {
     use std::fs;
+
+    use world_view_bevy::region::RegionKind;
 
     use super::*;
     use crate::{data_folder::tests::Folder, day::tests::founded, founding::tests::map};
@@ -273,6 +270,17 @@ pub mod tests {
         // Where there is sea now, or nothing at all, it can't have any.
         assert_eq!(place(&mut game, 180.0), None);
         assert_eq!(place(&mut game, 1000.0), None);
+
+        // Nobody can stand there either.
+        for (x, stays) in [(20.0, true), (125.0, false), (20.0, true), (180.0, false)] {
+            game.change(|day| {
+                day.people[0].place = Some(Vec2::new(x, 60.0).into());
+                Ok(())
+            })
+            .unwrap();
+            game.survey(&map()).unwrap();
+            assert_eq!(game.day.people[0].place.is_some(), stays);
+        }
 
         // It doesn't write anything if nothing is different.
         fs::remove_file(&file).unwrap();

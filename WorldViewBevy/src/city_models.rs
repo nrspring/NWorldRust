@@ -6,7 +6,10 @@
 //! different colors. For that, the materials in the files have to be called `Walls` and `Roof`.
 //! From afar, there is only a simple shape for each house, which this works out from its model.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    f32::consts::FRAC_PI_2,
+};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -19,7 +22,9 @@ use bevy::{
 
 use crate::{
     camera::Viewpoint,
+    city_ground::Roof,
     city_plan::{Building, Kind},
+    city_site::Quad,
     map::Biome,
     model_files::ModelFiles,
     model_parts::{Contents, Corner, Finish, Part, Pictures, Piece, read},
@@ -287,6 +292,12 @@ impl CityModels {
         Some((bounds, dressed))
     }
 
+    /// What there is of a building in a flat city.
+    pub fn roof(&self, building: &Building, biome: Biome) -> Option<Roof> {
+        let (_, original) = self.model(building)?;
+        Some(original.simple.flat(building, Dress::of(building, biome)))
+    }
+
     /// The material for simple shapes.
     pub fn plain(
         &mut self,
@@ -332,6 +343,39 @@ struct Simple {
     is_wide: bool,
     walls: Vec3,
     roof: Vec3,
+}
+
+impl Simple {
+    fn roof_color(&self, dress: Dress) -> Vec3 {
+        if dress.is_snowy {
+            SNOW
+        } else {
+            self.roof * dress.tint(Part::Roof)
+        }
+    }
+
+    /// The roof on the ground below it.
+    fn flat(&self, building: &Building, dress: Dress) -> Roof {
+        let size = self.base.size();
+        let ground = Quad {
+            middle: building.place,
+            heading: building.heading,
+            size,
+        };
+        let middle = ground.at(self.base.center());
+        Roof {
+            ground: if self.is_wide {
+                Quad { middle, ..ground }
+            } else {
+                Quad {
+                    middle,
+                    heading: building.heading + FRAC_PI_2,
+                    size: size.yx(),
+                }
+            },
+            color: self.roof_color(dress),
+        }
+    }
 }
 
 /// Adds up what the surface of a building is like. What is large counts more.
@@ -454,10 +498,7 @@ impl SimpleShapes {
             base, eaves, ridge, ..
         } = *simple;
         let walls = simple.walls * dress.tint(Part::Walls);
-        let roof = match dress.is_snowy {
-            true => SNOW,
-            false => simple.roof * dress.tint(Part::Roof),
-        };
+        let roof = simple.roof_color(dress);
         // As if the ridge went along x. `turn` puts it where it belongs.
         let half = base.half_size();
         let half = if simple.is_wide { half } else { half.yx() };
@@ -521,6 +562,8 @@ impl SimpleShapes {
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::PI;
+
     use super::*;
 
     fn building(kind: Kind, whim: u32) -> Building {
@@ -661,6 +704,38 @@ mod tests {
         }
         let ridge = shapes.positions.iter().map(|it| it[1]).fold(0.0, f32::max);
         assert!((ridge - 3.6).abs() < 0.01);
+    }
+
+    #[test]
+    fn roofs_lie_where_the_buildings_are() {
+        // Its ridge goes from north to south as long as its front faces south.
+        let house = Simple {
+            base: Rect::new(-0.5, -0.8, 0.7, 0.8),
+            ..original().simple
+        };
+        for (heading, middle, size) in [
+            (PI, Vec2::new(5.1, 7.0), Vec2::new(1.2, 1.6)),
+            (FRAC_PI_2, Vec2::new(5.0, 6.9), Vec2::new(1.6, 1.2)),
+        ] {
+            let building = Building {
+                place: Vec2::new(5.0, 7.0),
+                heading,
+                ..building(Kind::Church, 0)
+            };
+            let dress = Dress::of(&building, Biome::Grassland);
+            let Roof { ground, color } = house.flat(&building, dress);
+            assert!(ground.middle.distance(middle) < 1e-4, "{}", ground.middle);
+            let corners = ground.corners();
+            let around = Rect::from_corners(corners[0], corners[2]);
+            assert!(around.size().distance(size) < 1e-4, "{around:?}");
+            let [ridge, _] = ground.axes();
+            let along = if heading == PI { Vec2::Y } else { Vec2::X };
+            assert!(ridge.dot(along).abs() > 0.999);
+            assert!(color.distance(house.roof) < 1e-4);
+        }
+        let building = building(Kind::Cottage, 0);
+        let dress = Dress::of(&building, Biome::Snow);
+        assert_eq!(house.flat(&building, dress).color, SNOW);
     }
 
     #[test]

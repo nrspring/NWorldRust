@@ -26,9 +26,27 @@ pub fn tidy(typed: &str, most: usize, what: &str) -> Result<String, String> {
     }
 }
 
+/// The first letters of the first and the last part of a name.
+pub fn initials(name: &str) -> String {
+    let mut letters = name
+        .split_whitespace()
+        .filter_map(|part| part.chars().find(|it| it.is_alphanumeric()));
+    let first = letters.next();
+    let both = first.into_iter().chain(letters.next_back());
+    both.flat_map(char::to_uppercase).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initials_are_the_first_letters() {
+        assert_eq!(initials("Mara Voss"), "MV");
+        assert_eq!(initials("mara de la \u{e9}toile"), "M\u{c9}");
+        assert_eq!(initials(" Mara "), "M");
+        assert_eq!(initials(" - "), "");
+    }
 
     #[test]
     fn names_get_tidied_up() {

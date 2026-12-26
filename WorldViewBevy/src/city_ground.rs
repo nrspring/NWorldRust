@@ -1,5 +1,7 @@
 //! The ground of cities: streets, squares, and what is around the houses. It lies on top of the
 //! land without hiding all of it. `drape.rs` says how.
+//!
+//! Flat cities also have their roofs there, as on a plan.
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
@@ -15,6 +17,7 @@ use crate::{
     city_site::{Quad, heading_of},
     drape::{Corner, drape},
     map::WorldMap,
+    picture::SUN,
     surface::{LandMaterial, MaterialFor, OnMap, show_look},
 };
 
@@ -48,16 +51,24 @@ impl OnMap for Streets {
     const ALPHA: AlphaMode = AlphaMode::Blend;
 }
 
-/// The mesh for the ground of a city of some size. Its origin is the middle of the city, at sea
-/// level: the graphics card knows how high the land is.
-pub fn ground_mesh(plan: &CityPlan, population: u32) -> Mesh {
+/// The roof of a building in a flat city.
+#[derive(Clone, Copy, Debug)]
+pub struct Roof {
+    /// What it covers. The ridge goes from the left to the right.
+    pub ground: Quad,
+    pub color: Vec3,
+}
+
+/// The mesh for the ground of a city of some size, with some roofs on it. Its origin is the middle
+/// of the city, at sea level: the graphics card knows how high the land is.
+pub fn ground_mesh(plan: &CityPlan, population: u32, roofs: &[Roof]) -> Mesh {
     let mut pieces = Pieces::new(plan.middle());
     let yards = plan.yards(population);
     for yard in &yards {
-        pieces.add(&yard.ground, yard.paving, Use::Around);
+        pieces.add(&yard.ground, Use::Around, yard.paving, Vec3::ZERO);
     }
     for yard in &yards {
-        pieces.add(&yard.ground, yard.paving, Use::Yard);
+        pieces.add(&yard.ground, Use::Yard, yard.paving, Vec3::ZERO);
     }
     for stretch in plan.stretches(population) {
         let way = stretch.to - stretch.from;
@@ -68,7 +79,12 @@ pub fn ground_mesh(plan: &CityPlan, population: u32) -> Mesh {
             // Where it bends, two parts of it have to overlap.
             size: Vec2::new(width, way.length() + 0.6 * width),
         };
-        pieces.add(&street, stretch.paving, Use::Street);
+        pieces.add(&street, Use::Street, stretch.paving, Vec3::ZERO);
+    }
+    let sun = SUN.xz().normalize();
+    for Roof { ground, color } in roofs {
+        let [_, front] = ground.axes();
+        pieces.add(ground, Use::Roof, front.dot(sun), *color);
     }
     pieces.into_mesh()
 }
@@ -80,17 +96,20 @@ enum Use {
     Street,
     /// People also walk around the yards, and little grows there.
     Around,
+    Roof,
 }
 
 /// The corners of a mesh. `streets.wesl` knows what they mean.
 struct Pieces {
     middle: Vec2,
-    /// In y, there is the paving.
+    /// In y, there is the paving. For roofs, it is how much their front faces the sun.
     positions: Vec<[f32; 3]>,
     offsets: Vec<[f32; 2]>,
-    /// Half of how wide and how deep the whole thing is. For streets, the width is below 0, and
-    /// for the ground around yards, the depth is.
+    /// Half of how wide and how deep the whole thing is. For streets, the width is below 0, for
+    /// the ground around yards, the depth is, and for roofs, both are.
     sizes: Vec<[f32; 2]>,
+    /// Only roofs have one.
+    colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
 }
 
@@ -101,15 +120,17 @@ impl Pieces {
             positions: Vec::new(),
             offsets: Vec::new(),
             sizes: Vec::new(),
+            colors: Vec::new(),
             indices: Vec::new(),
         }
     }
 
-    fn add(&mut self, ground: &Quad, paving: f32, used_as: Use) {
+    fn add(&mut self, ground: &Quad, used_as: Use, paving: f32, color: Vec3) {
         let (signs, soft) = match used_as {
             Use::Yard => (Vec2::ONE, SOFT),
             Use::Street => (Vec2::new(-1.0, 1.0), SOFT),
             Use::Around => (Vec2::new(1.0, -1.0), SOFTER),
+            Use::Roof => (Vec2::NEG_ONE, SOFT),
         };
         let size = signs * ground.size / 2.0;
         for piece in drape_ground(ground, soft) {
@@ -119,6 +140,7 @@ impl Pieces {
                 self.positions.push([x, paving, y]);
                 self.offsets.push(corner.about.xy().to_array());
                 self.sizes.push(size.to_array());
+                self.colors.push(color.extend(1.0).to_array());
             }
             for next in 1..piece.len() as u32 - 1 {
                 self.indices.extend([first, first + next, first + next + 1]);
@@ -134,6 +156,7 @@ impl Pieces {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.offsets)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, self.sizes)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
         .with_inserted_indices(Indices::U32(self.indices))
     }
 }

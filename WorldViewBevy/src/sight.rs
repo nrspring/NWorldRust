@@ -113,6 +113,19 @@ pub fn meet_between(
     None
 }
 
+/// Whether there is a mountain in front of something that is on the ground, or only a bit higher.
+pub fn is_behind_land(map: &WorldMap, eye: Vec3, place: Vec3) -> bool {
+    let sight = Sight {
+        from: eye,
+        direction: place - eye,
+    };
+    // One step for each map pixel is enough for mountains.
+    let steps = sight.direction.xz().length().ceil().max(1.0);
+    // The ground right in front of it would often count otherwise.
+    let end = 1.0 - (2.0 / sight.direction.length()).min(1.0);
+    meet_between(map, sight, (0.0, end), steps as usize).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +182,16 @@ mod tests {
         };
         assert!(along(15.0).is_some_and(|place| place.x < 50.0));
         assert_eq!(along(25.0), None);
+    }
+
+    #[test]
+    fn mountains_hide_what_is_behind_them() {
+        let map = ridge();
+        let place = Vec3::new(20.0, 0.6, 20.0);
+        let is_hidden = |x: f32, y: f32| is_behind_land(&map, Vec3::new(x, y, 20.0), place);
+        assert!(is_hidden(80.0, 10.0));
+        assert!(!is_hidden(80.0, 60.0));
+        assert!(!is_hidden(22.0, 10.0));
     }
 
     #[test]

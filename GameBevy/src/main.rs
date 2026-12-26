@@ -5,6 +5,7 @@
 //! `game.rs` has the state of the game and its files, and `day.rs` what is in them. The other
 //! modules show that, and ask the player what to change.
 
+mod aim;
 mod calendar;
 mod cards;
 mod colors;
@@ -16,6 +17,7 @@ mod flag;
 mod footer;
 mod founding;
 mod game;
+mod ground;
 mod header;
 mod ids;
 mod json;
@@ -23,7 +25,11 @@ mod menus;
 mod names;
 mod opening;
 mod overlays;
+mod people;
+mod people_menu;
+mod placing;
 mod settings;
+mod signs;
 mod site;
 mod towns;
 
@@ -35,6 +41,7 @@ use founding::FoundingPlugin;
 use header::HeaderPlugin;
 use menus::MenusPlugin;
 use opening::OpeningPlugin;
+use people::PeoplePlugin;
 use towns::TownsPlugin;
 use world_view_bevy::{WorldViewPlugin, model_files::ModelFilesPlugin};
 
@@ -54,7 +61,8 @@ fn main() {
         .add_plugins((
             WorldViewPlugin,
             (MenusPlugin, HeaderPlugin, FooterPlugin),
-            (FlagPlugin, TownsPlugin, CountryAreasPlugin, FoundingPlugin),
+            (FlagPlugin, TownsPlugin, CountryAreasPlugin, PeoplePlugin),
+            FoundingPlugin,
             OpeningPlugin {
                 settings: settings::file(),
             },

@@ -408,6 +408,19 @@ impl Viewpoint {
         self.fit_scale() * self.zoom
     }
 
+    /// Window pixels per map pixel for something that is somewhere else. The place has to be ahead.
+    pub(crate) fn scale_at(&self, place: Vec3) -> f32 {
+        let eye = self.camera();
+        let depth = (place - eye.place).dot(eye.forward) * (FIELD_OF_VIEW / 2.0).tan();
+        self.window.y / 2.0 / depth
+    }
+
+    /// The direction along the ground that is up in the window.
+    pub(crate) fn ahead(&self) -> Vec3 {
+        let (east, north) = self.heading.sin_cos();
+        Vec3::new(east, 0.0, -north)
+    }
+
     /// The angle between the direction of the camera and straight down.
     pub fn tilt(&self) -> f32 {
         (self.tilts * self.usual_tilt() + self.extra_tilt).clamp(0.0, MAX_TILT)

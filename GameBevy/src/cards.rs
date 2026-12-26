@@ -26,7 +26,7 @@ const WIDTH: f32 = 640.0;
 const LOW_WIDTH: f32 = 470.0;
 
 /// How many steps there are at the beginning of a game.
-const STEPS: usize = 3;
+const STEPS: usize = 4;
 
 pub struct CardsPlugin;
 
@@ -180,19 +180,21 @@ pub fn column(gap: f32) -> Node {
     }
 }
 
-/// Says which of the steps this is, and what to do.
-pub fn spawn_title(card: &mut ChildSpawnerCommands, step: usize, title: &str) {
-    let above = Node {
-        margin: UiRect::bottom(px(12)),
-        ..default()
-    };
-    card.spawn(above)
-        .with_children(|above| spawn_step(above, step));
+/// Says what to do, and which of the steps at the beginning this is, if it is one of them.
+pub fn spawn_title(card: &mut ChildSpawnerCommands, step: Option<usize>, title: &str) {
+    if let Some(step) = step {
+        let above = Node {
+            margin: UiRect::bottom(px(12)),
+            ..default()
+        };
+        card.spawn(above)
+            .with_children(|above| spawn_step(above, step));
+    }
     card.spawn(bold(title, 23.0, PAPER));
 }
 
 /// The same in a single line, for a card at the bottom.
-pub fn spawn_low_title(card: &mut ChildSpawnerCommands, step: usize, title: &str) {
+pub fn spawn_low_title(card: &mut ChildSpawnerCommands, step: Option<usize>, title: &str) {
     let row = Node {
         align_items: AlignItems::Center,
         justify_content: JustifyContent::SpaceBetween,
@@ -200,7 +202,9 @@ pub fn spawn_low_title(card: &mut ChildSpawnerCommands, step: usize, title: &str
     };
     card.spawn(row).with_children(|row| {
         row.spawn(bold(title, 18.0, PAPER));
-        spawn_step(row, step);
+        if let Some(step) = step {
+            spawn_step(row, step);
+        }
     });
 }
 
@@ -259,17 +263,27 @@ pub fn spawn_end(card: &mut ChildSpawnerCommands, fill: impl FnOnce(&mut ChildSp
         margin: UiRect::vertical(px(8)),
         ..default()
     };
-    let row = Node {
-        justify_content: JustifyContent::End,
-        column_gap: px(8),
-        ..default()
-    };
     card.spawn((
         Notice,
         text("", 13.0, WARNING),
         TextLayout::linebreak(LineBreak::WordOrCharacter),
         notice,
     ));
+    spawn_buttons(card, 0.0, fill);
+}
+
+/// A row for buttons, with some space above it, in window pixels.
+pub fn spawn_buttons(
+    card: &mut ChildSpawnerCommands,
+    space: f32,
+    fill: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    let row = Node {
+        margin: UiRect::top(px(space)),
+        justify_content: JustifyContent::End,
+        column_gap: px(8),
+        ..default()
+    };
     card.spawn(row).with_children(fill);
 }
 
