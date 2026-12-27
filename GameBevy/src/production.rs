@@ -1,8 +1,9 @@
 //! The rules for making military units.
 //!
 //! A city can raise one militia each day. Its members are a tenth of the people there at most, and
-//! they leave the city. A barracks, an archery range or a stable makes soldiers, archers or cavalry
-//! of a militia, and a shipyard builds ships.
+//! they leave the city. A barracks, an archery range or a stable trains them, and `troops.rs` says
+//! what they become there. What needs the most training takes a large building. A shipyard builds
+//! ships.
 //!
 //! All of these buildings do one thing at a time, and that takes some days. Everything that it
 //! costs is taken at the beginning. When it is done, the unit is on the map, and the building is
@@ -27,9 +28,6 @@ use crate::{
 const SHARE: u32 = 10;
 const LARGEST: u32 = 1_000;
 
-/// How many members a building trains in a day.
-const TRAINED_PER_DAY: u32 = 100;
-
 /// What a building is busy with.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Work {
@@ -42,7 +40,7 @@ pub struct Work {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Order {
-    /// This militia is trained. What becomes of it depends on the building.
+    /// This troop is trained. What becomes of it depends on the building, and on what it was.
     Training { troop: TroopId },
     Ship {
         kind: ShipKind,
@@ -68,7 +66,7 @@ impl Work {
     }
 }
 
-/// What it takes to train a militia.
+/// What it takes to train a troop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Training {
     /// What they are going to be.
@@ -82,7 +80,7 @@ impl Training {
         Self {
             kind,
             cost: kind.cost().times(members),
-            days: members.div_ceil(TRAINED_PER_DAY).max(1),
+            days: members.div_ceil(kind.trained_per_day()).max(1),
         }
     }
 }
@@ -106,10 +104,13 @@ impl Day {
         })
     }
 
-    /// What comes out of a building when its work is done, for example "Soldiers".
+    /// What comes out of a building when its work is done, for example "Archers".
     pub fn product_of(&self, building: &Building) -> Option<&'static str> {
         match building.work?.order {
-            Order::Training { .. } => TroopKind::from(building.kind).map(TroopKind::name),
+            Order::Training { troop } => {
+                let kind = self.troop(troop)?.kind.after(building.kind)?;
+                Some(kind.name())
+            }
             Order::Ship { kind, .. } => Some(kind.name()),
         }
     }
@@ -225,15 +226,27 @@ impl Day {
             .building(building)
             .ok_or("There is no such building.")?;
         let noun = building.kind.noun();
-        let kind = TroopKind::from(building.kind);
-        let kind = kind.ok_or_else(|| format!("Nobody can be trained in this {noun}."))?;
-        let troop = self.troop(id).ok_or("There is no such militia.")?;
+        if TroopKind::trained_in(building.kind).next().is_none() {
+            return Err(format!("Nobody can be trained in this {noun}."));
+        }
+        let troop = self.troop(id).ok_or("There is no such troop.")?;
         let name = &troop.name;
         if let Some(info) = self.unit(Unit::Troop(id)) {
             self.check_leads(&info)?;
         }
-        if troop.kind != TroopKind::Militia || self.training_of(id).is_some() {
-            return Err(format!("{name} can't be trained again."));
+        if self.training_of(id).is_some() {
+            return Err(format!("{name} is trained somewhere already."));
+        }
+        if !troop.kind.can_be_trained() {
+            return Err(format!("{} can't be trained again.", troop.kind.name()));
+        }
+        let kind = troop.kind.after(building.kind);
+        let kind = kind.ok_or_else(|| {
+            let who = troop.kind.name();
+            format!("{who} can't be trained in this {noun}.")
+        })?;
+        if kind.school().is_some_and(|it| it.size > building.size) {
+            return Err(format!("Only a large {noun} can train {}.", kind.noun()));
         }
         self.check_free(building)?;
         if region != Some(building.region) {
@@ -247,7 +260,7 @@ impl Day {
         Ok(training)
     }
 
-    /// Begins to train a militia. It goes into the building, and comes out of it at `place`.
+    /// Begins to train a troop. It goes into the building, and comes out of it at `place`.
     pub fn train(
         &mut self,
         id: TroopId,
@@ -256,7 +269,7 @@ impl Day {
         place: Vec2,
     ) -> Result<(), String> {
         let Training { kind, cost, days } = self.check_training(id, building, region)?;
-        let country = self.troop(id).ok_or("There is no such militia.")?.country;
+        let country = self.troop(id).ok_or("There is no such troop.")?.country;
         self.pay(country, &cost)?;
         let work = Work {
             order: Order::Training { troop: id },
@@ -336,9 +349,11 @@ impl Day {
         for (order, building, region) in done {
             let (news, id) = match order {
                 Order::Training { troop } => {
-                    let kind = TroopKind::from(building);
                     let troop = self.troops.iter_mut().find(|it| it.id == troop);
-                    let (Some(kind), Some(troop)) = (kind, troop) else {
+                    let Some((troop, kind)) = troop.and_then(|troop| {
+                        let kind = troop.kind.after(building)?;
+                        Some((troop, kind))
+                    }) else {
                         continue;
                     };
                     troop.kind = kind;
@@ -378,8 +393,8 @@ impl Day {
         }
     }
 
-    /// Says in the newsreel what is lost because a building is gone. A militia that was trained
-    /// there is on the map again, and is still a militia.
+    /// Says in the newsreel what is lost because a building is gone. A troop that was trained there
+    /// is on the map again, and is still what it was before.
     pub fn report_unfinished(&mut self, building: &Building) {
         let Some(work) = building.work else {
             return;
@@ -478,11 +493,18 @@ pub mod tests {
 
     #[test]
     fn training_takes_a_day_for_each_hundred() {
-        for (members, days) in [(1, 1), (100, 1), (101, 2), (250, 3), (1_000, 10)] {
+        for (members, days, more) in [(1, 1, 1), (100, 1, 2), (101, 2, 3), (250, 3, 5)] {
             assert_eq!(Training::new(TroopKind::Archers, members).days, days);
+            assert_eq!(Training::new(TroopKind::LongArchers, members).days, more);
         }
         let kinds = [
-            (BuildingKind::Barracks, TroopKind::Soldiers, 5_000, 0, 250),
+            (
+                BuildingKind::Barracks,
+                TroopKind::LightTroops,
+                5_000,
+                0,
+                250,
+            ),
             (
                 BuildingKind::ArcheryRange,
                 TroopKind::Archers,
@@ -490,7 +512,13 @@ pub mod tests {
                 500,
                 0,
             ),
-            (BuildingKind::Stable, TroopKind::Cavalry, 10_000, 0, 500),
+            (
+                BuildingKind::Stable,
+                TroopKind::LightCavalry,
+                10_000,
+                0,
+                500,
+            ),
         ];
         for (building, kind, coin, wood, iron) in kinds {
             let (mut day, id) = with_militia(250);
@@ -533,7 +561,62 @@ pub mod tests {
             };
             assert_eq!(after, expected);
         }
-        assert_eq!(TroopKind::Cavalry.moves(), 2.0 * MOVES);
+        assert_eq!(TroopKind::LightCavalry.moves(), 2.0 * MOVES);
+    }
+
+    #[test]
+    fn large_buildings_train_them_once_more() {
+        let region = GROUND.region;
+        for (building, first, second, cost) in [
+            (
+                BuildingKind::Barracks,
+                TroopKind::LightTroops,
+                TroopKind::HeavyTroops,
+                "15,000 coins, 750 iron",
+            ),
+            (
+                BuildingKind::ArcheryRange,
+                TroopKind::Archers,
+                TroopKind::LongArchers,
+                "7,500 coins, 1,500 wood",
+            ),
+            (
+                BuildingKind::Stable,
+                TroopKind::LightCavalry,
+                TroopKind::HeavyCavalry,
+                "30,000 coins, 1,500 iron",
+            ),
+        ] {
+            let (mut day, id) = with_militia(250);
+            let building = build(&mut day, building);
+            day.train(id, building, region, SPOT).unwrap();
+            let mut day = skip(&day, 3);
+            assert_eq!(day.troop(id).unwrap().kind, first);
+            let error = day.train(id, building, region, SPOT).unwrap_err();
+            let noun = day.buildings[0].kind.noun();
+            let expected = format!("Only a large {noun} can train {}.", second.noun());
+            assert_eq!(error, expected);
+
+            day.upgrade(building).unwrap();
+            let training = day.check_training(id, building, region).unwrap();
+            assert_eq!((training.kind, training.days), (second, 5));
+            assert_eq!(training.cost.in_words(), cost);
+            day.train(id, building, region, SPOT).unwrap();
+            assert_eq!(day.product_of(&day.buildings[0]), Some(second.name()));
+            let almost = skip(&day, 4);
+            assert_eq!(almost.troop(id).unwrap().kind, first);
+            let mut done = almost.next();
+            let troop = done.troop(id).unwrap();
+            assert_eq!((troop.kind, troop.members), (second, 250));
+            assert_eq!(done.buildings[0].work, None);
+            // There is nothing more to learn, but others can still begin there.
+            let error = done.train(id, building, region, SPOT).unwrap_err();
+            assert_eq!(error, format!("{} can't be trained again.", second.name()));
+            let city = done.cities[0].id;
+            let next = done.raise_militia(city, 10, CAMP).unwrap();
+            let training = done.check_training(next, building, region).unwrap();
+            assert_eq!(training.kind, first);
+        }
     }
 
     #[test]
@@ -571,16 +654,24 @@ pub mod tests {
         );
 
         day.train(id, barracks, region, SPOT).unwrap();
-        assert!(why(&day, id, barracks, region).contains("can't be trained again"));
+        assert!(why(&day, id, barracks, region).contains("is trained somewhere already"));
         let mut next = day.next();
         let second = next.raise_militia(next.cities[0].id, 5, CAMP).unwrap();
         assert_eq!(
             why(&next, second, barracks, region),
             "This barracks is busy. That takes 2 days more."
         );
-        let done = skip(&next, 2);
-        assert!(why(&done, id, barracks, region).contains("can't be trained again"));
+        let mut done = skip(&next, 2);
+        assert_eq!(
+            why(&done, id, barracks, region),
+            "Only a large barracks can train heavy troops."
+        );
         assert!(done.check_training(second, barracks, region).is_ok());
+        let range = build(&mut done, BuildingKind::ArcheryRange);
+        assert_eq!(
+            why(&done, id, range, region),
+            "Light troops can't be trained in this archery range."
+        );
     }
 
     #[test]

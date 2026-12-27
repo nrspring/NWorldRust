@@ -144,7 +144,7 @@ pub enum Event {
     },
     TroopDisbanded {
         name: String,
-        /// For example "500 soldiers".
+        /// For example "500 archers".
         what: String,
     },
     ShipScrapped {
@@ -582,11 +582,11 @@ mod tests {
                 Event::TrainingBegan {
                     name: name("Szohod 3f9a2b1c"),
                     members: 1_000,
-                    kind: TroopKind::Cavalry,
+                    kind: TroopKind::HeavyCavalry,
                     days: 10,
                 },
                 "Szohod 3f9a2b1c begins 10 days of training west of Port Aldor, to become 1,000 \
-                 cavalry",
+                 heavy cavalry",
             ),
             (
                 Event::TrainingEnded {

@@ -271,7 +271,7 @@ mod tests {
         }
         let lines = forecast(&day);
         assert_eq!(lines[1], fact("Troops and ships", "\u{2212}350 coins"));
-        assert_eq!(lines[3], fact("Ready", "100 soldiers, frigate"));
+        assert_eq!(lines[3], fact("Ready", "100 light troops, frigate"));
         assert_eq!(lines[4], Line::Note("1 unit hasn't moved today".into()));
         // It is about the player's country only.
         let color = crate::colors::CountryColor::ALL[1];

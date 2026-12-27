@@ -96,6 +96,11 @@ pub fn roughness(map: &WorldMap, place: Vec2) -> f32 {
     })
 }
 
+/// Whether there are woods at a place, in the same way.
+pub fn is_wooded(map: &WorldMap, place: Vec2) -> bool {
+    mixed(map, place, |index| share(map.cover_at(index).is_wooded)) >= 0.5
+}
+
 /// 1 for what is true, and 0 for what isn't.
 fn share(is_true: bool) -> f32 {
     f32::from(u8::from(is_true))

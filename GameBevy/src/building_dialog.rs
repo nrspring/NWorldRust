@@ -32,6 +32,10 @@ const NARROWEST: f32 = 160.0;
 const GAP: f32 = 12.0;
 const PADDING: f32 = 24.0;
 
+/// How much of the height of the window the dialog takes at most. The rest is for the header and
+/// the footer.
+const HIGHEST: f32 = 90.0;
+
 /// How many tiles are next to each other in the dialog of a shipyard, and how wide those are.
 const SHIPS: usize = 3;
 const SHIP_TILE: f32 = 206.0;
@@ -145,7 +149,7 @@ pub fn open(
     };
     let size = Node {
         width: px(2.0 * PADDING + count as f32 * (tile + GAP) - GAP),
-        max_height: percent(86),
+        max_height: percent(HIGHEST),
         padding: UiRect::all(px(PADDING)),
         ..column(0.0)
     };
@@ -476,9 +480,18 @@ mod tests {
             day.choose_country(aldoria).unwrap();
         });
         let button = find::<UpgradeButton>(&mut app);
-        let sizes = 5..10;
+        let sizes = 9..14;
         assert_eq!(words(&mut app)[2..4], ["", CONDITION]);
-        assert!(words(&mut app)[4].starts_with("Drag a militia in this region onto the barracks"));
+        assert_eq!(
+            words(&mut app)[4..9],
+            [
+                "Drag troops in this region onto the barracks to train them.",
+                "Light troops",
+                "From militia, 100 a day\n20 coins, 1 iron each\nThen 3 coins a day each",
+                "Heavy troops",
+                "Needs a large barracks",
+            ]
+        );
         assert_eq!(
             words(&mut app)[sizes.clone()],
             [
@@ -498,6 +511,13 @@ mod tests {
                 "What it was before",
                 "Large",
                 "What it is now"
+            ]
+        );
+        assert_eq!(
+            words(&mut app)[7..9],
+            [
+                "Heavy troops",
+                "From light troops, 50 a day\n60 coins, 3 iron each\nThen 5 coins a day each",
             ]
         );
         let node = app.world().get::<Node>(button).unwrap();

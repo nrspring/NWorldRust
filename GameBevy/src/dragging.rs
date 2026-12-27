@@ -1,7 +1,7 @@
-//! Dragging a militia onto a building that can train it. On its way, a figure of it is at the
-//! cursor. Over such a building, a ring says whether it can be trained there, and a few words say
-//! what that takes, or why it isn't possible. Before anything is paid, a dialog asks whether the
-//! player really wants that.
+//! Dragging a troop onto a building that can train it. On its way, a figure of it is at the cursor.
+//! Over such a building, a ring says whether it can be trained there, and a few words say what that
+//! takes, or why it isn't possible. Before anything is paid, a dialog asks whether the player
+//! really wants that.
 
 use bevy::{prelude::*, text::LineBreak, ui_widgets::Activate, window::PrimaryWindow};
 use world_view_bevy::{
@@ -24,6 +24,7 @@ use crate::{
     ground,
     ids::{BuildingId, TroopId},
     news::counted,
+    orders::Pictures,
     people::{color_of, figure_of},
     production::Training,
     radial::{Selected, Subjects},
@@ -68,7 +69,7 @@ impl Plugin for DraggingPlugin {
     }
 }
 
-/// The militia that the mouse holds on to at the moment, if there is one.
+/// The troop that the mouse holds on to at the moment, if there is one.
 #[derive(Resource, Default)]
 pub struct Dragging {
     held: Option<Held>,
@@ -88,46 +89,21 @@ struct Target {
     /// Where its middle is, as a map position.
     place: Vec2,
     ring: Ring,
-    /// What it takes to train the militia there, or why that isn't possible.
+    /// What it takes to train the troop there, or why that isn't possible.
     training: Result<Training, String>,
 }
 
 impl Dragging {
-    /// The ring around the building under the cursor, and whether the militia can be trained there.
+    /// The ring around the building under the cursor, and whether the troop can be trained there.
     pub fn ring(&self) -> Option<(Vec2, Ring, bool)> {
         let target = self.target.as_ref()?;
         Some((target.place, target.ring, target.training.is_ok()))
     }
 
-    /// The militia, once it is on its way.
+    /// The troop, once it is on its way.
     fn moving(&self) -> Option<TroopId> {
         let held = self.held.as_ref().filter(|it| it.is_moving);
         held.map(|it| it.troop)
-    }
-}
-
-/// The pictures of what a militia can become.
-#[derive(Resource)]
-struct Pictures(Vec<(TroopKind, Handle<Image>)>);
-
-impl FromWorld for Pictures {
-    fn from_world(world: &mut World) -> Self {
-        let files: [(_, &[u8]); 3] = [
-            (
-                TroopKind::Soldiers,
-                include_bytes!("../assets/units/soldiers.png"),
-            ),
-            (
-                TroopKind::Archers,
-                include_bytes!("../assets/units/archers.png"),
-            ),
-            (
-                TroopKind::Cavalry,
-                include_bytes!("../assets/units/cavalry.png"),
-            ),
-        ];
-        let pictures = files.map(|(kind, file)| (kind, tiles::load(world, file)));
-        Self(pictures.to_vec())
     }
 }
 
@@ -136,8 +112,8 @@ fn region_of(day: &Day, troop: TroopId, map: &WorldMap) -> Option<u16> {
     ground::region_at(map, day.unit(Unit::Troop(troop))?.place?)
 }
 
-/// Finds out whether the mouse holds on to a militia of the player's country. The map stays where
-/// it is then.
+/// Finds out whether the mouse holds on to a troop of the player's country that can learn
+/// something. The map stays where it is then.
 fn grab(
     buttons: Res<ButtonInput<MouseButton>>,
     founding: Res<Founding>,
@@ -153,7 +129,7 @@ fn grab(
         let day = game.day();
         let can_be_trained = |id: &TroopId| {
             let troop = day.troop(*id);
-            troop.is_some_and(|it| it.kind == TroopKind::Militia && Some(it.country) == day.player)
+            troop.is_some_and(|it| it.kind.can_be_trained() && Some(it.country) == day.player)
         };
         dragging.held = pointer.position().and_then(|start| {
             let Some(Subject::Unit(Unit::Troop(troop))) = subjects.unit_at(start) else {
@@ -179,7 +155,7 @@ fn building_at<'a>(
     place: Option<Vec2>,
     subjects: &Subjects,
 ) -> Option<&'a Building> {
-    let trains = |it: &&Building| TroopKind::from(it.kind).is_some();
+    let trains = |it: &&Building| TroopKind::trained_in(it.kind).next().is_some();
     if let Some(Subject::Building(id)) = subjects.building_at(cursor) {
         return day.building(id).filter(trains);
     }
@@ -301,7 +277,7 @@ fn spawn_words(mut commands: Commands) {
     let line = TextLayout::linebreak(LineBreak::NoWrap);
     commands
         .spawn((
-            Name::new("What a militia can become"),
+            Name::new("What a troop can become"),
             Words,
             node,
             BackgroundColor(INK),
@@ -371,7 +347,7 @@ fn show_words(
     visibility.set_if_neq(Visibility::Inherited);
 }
 
-/// The dialog that asks whether a militia should be trained in a building.
+/// The dialog that asks whether a troop should be trained in a building.
 #[derive(Component)]
 struct Question {
     troop: TroopId,
@@ -387,12 +363,11 @@ fn ask(
 ) {
     let day = game.day();
     let training = day.check_training(troop, building, region_of(day, troop, &map));
-    let (Ok(training), Some(militia)) = (training, day.troop(troop)) else {
+    let (Ok(training), Some(trained)) = (training, day.troop(troop)) else {
         return;
     };
-    let color = day.country_by(militia.country).map(|it| it.color);
-    let mut pictures = pictures.0.iter();
-    let picture = pictures.find(|it| it.0 == training.kind);
+    let color = day.country_by(trained.country).map(|it| it.color);
+    let picture = pictures.of_troops(training.kind);
     let size = Node {
         width: px(WIDTH),
         padding: UiRect::all(px(24)),
@@ -412,18 +387,18 @@ fn ask(
     let question = Question { troop, building };
     spawn_dialog(&mut commands, question, size, |card| {
         let kind = training.kind.noun();
-        spawn_heading(card, color, &format!("Train {} as {kind}?", militia.name));
-        if let Some((_, picture)) = picture {
-            card.spawn((ImageNode::new(picture.clone()), image));
+        spawn_heading(card, color, &format!("Train {} as {kind}?", trained.name));
+        if let Some(picture) = picture {
+            card.spawn((ImageNode::new(picture), image));
         }
         card.spawn(below(16.0)).with_children(|facts| {
-            let members = grouped(militia.members.into());
+            let members = grouped(trained.members.into());
             let days = counted(training.days as usize, "day");
             let facts_shown = vec![("Members", members), ("Ready in", days)];
             spawn_tiles(facts, 160.0, facts_shown);
         });
         let cost = training.cost.in_words();
-        let pay = grouped(training.kind.pay() * u64::from(militia.members));
+        let pay = grouped(training.kind.pay() * u64::from(trained.members));
         let words = format!(
             "This costs {cost}. All of it is paid now. After that, they get {pay} coins a day."
         );
@@ -454,7 +429,7 @@ fn train(
         let place = camps::outside_building(&map, day, trainer);
         // They can also come out where they have gone in.
         let place = place.or_else(|| day.unit(Unit::Troop(troop))?.place);
-        let place = place.ok_or("There is no such militia.")?;
+        let place = place.ok_or("There is no such troop.")?;
         day.train(troop, building, region, place)
     });
     match result {
@@ -471,7 +446,7 @@ mod tests {
     use crate::{
         buildings::tests::building_app,
         data_folder::tests::Folder,
-        day::BuildingKind,
+        day::{BuildingKind, BuildingSize},
         dialogs::tests::{click, is_open, words_in},
         founding::tests::{day, move_to, press_on_map},
         people::tests::load_figures,
@@ -541,7 +516,7 @@ mod tests {
         assert_eq!(says(&mut app), None);
         assert!(figures(&mut app)[0].distance(Vec2::new(40.0, 90.0)) < 0.1);
         move_to(&mut app, BARRACKS + Vec2::X);
-        let expected = "Train 250 soldiers|5,000 coins, 250 iron  \u{b7}  3 days";
+        let expected = "Train 250 light troops|5,000 coins, 250 iron  \u{b7}  3 days";
         assert_eq!(says(&mut app).unwrap(), expected);
         let mark = app.world().resource::<Mark>().0.unwrap();
         assert!(mark.center.distance(BARRACKS) < 0.1);
@@ -566,6 +541,51 @@ mod tests {
         // Nobody can grab it anymore.
         drag(&mut app, CAMP, BARRACKS);
         assert!(!app.world().resource::<LeftButton>().is_dragging);
+    }
+
+    #[test]
+    fn only_those_who_can_learn_something_are_dragged() {
+        let folder = Folder::new("dragging-again");
+        let mut app = drag_app(&folder);
+        let drag_as = |app: &mut App, kind: TroopKind, size: BuildingSize| {
+            let mut game = app.world_mut().resource_mut::<Game>();
+            game.change(|day| {
+                day.troops[0].kind = kind;
+                day.buildings[0].size = size;
+                Ok(())
+            })
+            .unwrap();
+            app.update();
+            load_figures(app);
+            app.update();
+            drag(app, CAMP, BARRACKS);
+            let is_dragging = app.world().resource::<LeftButton>().is_dragging;
+            let words = says(app);
+            press_on_map(app, KeyCode::Escape);
+            button(app, false);
+            assert!(!is_open(app));
+            is_dragging.then(|| words.unwrap())
+        };
+        let light = TroopKind::LightTroops;
+        assert_eq!(
+            drag_as(&mut app, light, BuildingSize::Medium).unwrap(),
+            "Only a large barracks can train heavy troops.|"
+        );
+        assert_eq!(
+            drag_as(&mut app, light, BuildingSize::Large).unwrap(),
+            "Train 250 heavy troops|15,000 coins, 750 iron  \u{b7}  5 days"
+        );
+        assert_eq!(
+            drag_as(&mut app, TroopKind::Archers, BuildingSize::Large).unwrap(),
+            "Archers can't be trained in this barracks.|"
+        );
+        for kind in [
+            TroopKind::HeavyTroops,
+            TroopKind::LongArchers,
+            TroopKind::HeavyCavalry,
+        ] {
+            assert_eq!(drag_as(&mut app, kind, BuildingSize::Large), None);
+        }
     }
 
     #[test]

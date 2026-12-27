@@ -41,6 +41,8 @@ impl From<Unit> for SomeId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Means {
     Land,
+    /// On horseback, which also goes over land, but not through woods.
+    Horse,
     Water(ShipKind),
 }
 
@@ -48,7 +50,8 @@ impl Means {
     /// Whether somebody can be at a place who travels like that.
     pub fn can_be_at(self, map: &WorldMap, place: Vec2) -> bool {
         match self {
-            Self::Land => ground::check(map, place).is_ok(),
+            // Riders can be in woods, on a path or a road.
+            Self::Land | Self::Horse => ground::check(map, place).is_ok(),
             Self::Water(ship) => ship.can_float(map, place),
         }
     }
@@ -81,7 +84,7 @@ impl Look {
 pub struct Info<'a> {
     pub unit: Unit,
     pub name: &'a str,
-    /// What they are, for example "Queen" or "500 soldiers".
+    /// What they are, for example "Queen" or "500 archers".
     pub what: String,
     pub country: CountryId,
     /// Where they are on the map, unless they aren't there.
@@ -148,7 +151,7 @@ impl Day {
             place: (!is_inside).then(|| troop.place.into()),
             moves: troop.moves,
             all_moves: troop.kind.moves(),
-            means: Means::Land,
+            means: troop.kind.means(),
             look: Look::of_people(troop.kind.model()),
         }
     }

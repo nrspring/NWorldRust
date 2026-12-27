@@ -1,11 +1,11 @@
 //! The part of a building's dialog that is about making military units. While the building is busy,
-//! it says with what. Otherwise, a shipyard shows all ships that it can build, and the others say
-//! how to get somebody trained. `production.rs` has the rules for that.
+//! it says with what. Otherwise, a shipyard shows all ships that it can build, and the others show
+//! who can be trained there, and how. `production.rs` has the rules for that.
 
 use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
 use world_view_bevy::{
     map::WorldMap,
-    widgets::{INK, Lit, Look, MUTED, PAPER, WARNING, bold, button, text},
+    widgets::{INK, LINE, Lit, Look, MUTED, PAPER, WARNING, bold, button, text},
 };
 
 use crate::{
@@ -22,11 +22,11 @@ use crate::{
     troops::TroopKind,
 };
 
-/// How wide the tile of a ship is at least, and what is between them, in window pixels.
+/// How wide the tiles are at least, and what is between them, in window pixels.
 const NARROWEST: f32 = 160.0;
 const GAP: f32 = 12.0;
 
-/// How much one can see of the picture of a ship that can't be built, from 0 to 1.
+/// How much one can see of the picture of what isn't possible, from 0 to 1.
 const FAINT: f32 = 0.35;
 
 pub struct OrdersPlugin;
@@ -46,17 +46,58 @@ impl Plugin for OrdersPlugin {
     }
 }
 
-/// The pictures of all ships.
+/// The pictures of all ships, and of all troops that have been trained.
 #[derive(Resource)]
-struct Pictures(Vec<(ShipKind, Handle<Image>)>);
+pub struct Pictures {
+    ships: Vec<(ShipKind, Handle<Image>)>,
+    troops: Vec<(TroopKind, Handle<Image>)>,
+}
 
 impl FromWorld for Pictures {
     fn from_world(world: &mut World) -> Self {
-        let all = ShipKind::ALL.into_iter();
-        let all = all.map(|kind| (kind, tiles::load(world, picture(kind))));
-        Self(all.collect())
+        let ships = ShipKind::ALL.map(|kind| (kind, tiles::load(world, picture(kind))));
+        let troops = TROOPS.map(|(kind, file)| (kind, tiles::load(world, file)));
+        Self {
+            ships: ships.into(),
+            troops: troops.into(),
+        }
     }
 }
+
+impl Pictures {
+    pub fn of_troops(&self, kind: TroopKind) -> Option<Handle<Image>> {
+        let picture = self.troops.iter().find(|it| it.0 == kind);
+        picture.map(|it| it.1.clone())
+    }
+}
+
+/// The files with the pictures of troops.
+const TROOPS: [(TroopKind, &[u8]); 6] = [
+    (
+        TroopKind::LightTroops,
+        include_bytes!("../assets/units/light_troops.png"),
+    ),
+    (
+        TroopKind::HeavyTroops,
+        include_bytes!("../assets/units/heavy_troops.png"),
+    ),
+    (
+        TroopKind::Archers,
+        include_bytes!("../assets/units/archers.png"),
+    ),
+    (
+        TroopKind::LongArchers,
+        include_bytes!("../assets/units/long_archers.png"),
+    ),
+    (
+        TroopKind::LightCavalry,
+        include_bytes!("../assets/units/light_cavalry.png"),
+    ),
+    (
+        TroopKind::HeavyCavalry,
+        include_bytes!("../assets/units/heavy_cavalry.png"),
+    ),
+];
 
 /// The file with the picture of a ship. All of them are from the game itself.
 fn picture(kind: ShipKind) -> &'static [u8] {
@@ -133,23 +174,55 @@ fn show_orders(
         None if building.kind == BuildingKind::Shipyard => {
             spawn_ships(part, day, &map, building, &pictures);
         }
-        None => {
-            if let Some(kind) = TroopKind::from(building.kind) {
-                let words = how_to_train(building.kind, kind);
-                part.spawn(text(words, 14.0, MUTED));
-            }
-        }
+        None => spawn_troops(part, building, &pictures),
     });
 }
 
-fn how_to_train(building: BuildingKind, kind: TroopKind) -> String {
-    format!(
-        "Drag a militia in this region onto the {} to train {}. That takes a day for every hundred \
-         members. Cost for each: {}.",
-        building.noun(),
-        kind.noun(),
-        kind.cost().in_words(),
-    )
+/// Shows who can be trained in a building. The player doesn't choose one of them here, because the
+/// troop that is dragged onto the building decides that.
+fn spawn_troops(part: &mut ChildSpawnerCommands, building: &Building, pictures: &Pictures) {
+    let noun = building.kind.noun();
+    let words = format!("Drag troops in this region onto the {noun} to train them.");
+    part.spawn(text(words, 14.0, MUTED));
+    part.spawn(tiles::grid(NARROWEST, GAP))
+        .with_children(|grid| {
+            for kind in TroopKind::trained_in(building.kind) {
+                let look = (
+                    BackgroundColor(MUTED.with_alpha(0.08)),
+                    BorderColor::all(LINE),
+                );
+                let picture = pictures.of_troops(kind).unwrap_or_default();
+                let (picture, words) = shown(picture, about_troops(building, kind));
+                grid.spawn((tiles::tile(), look))
+                    .with_children(|tile| tiles::fill(tile, picture, kind.name(), words));
+            }
+        });
+}
+
+/// What it takes to train somebody in a building, or why that isn't possible.
+fn about_troops(building: &Building, kind: TroopKind) -> Result<String, String> {
+    let school = kind.school().ok_or("Nobody is trained for that.")?;
+    if building.size < school.size {
+        return Err(format!("Needs a large {}", building.kind.noun()));
+    }
+    let (before, count) = (school.before.noun(), kind.trained_per_day());
+    let (cost, pay) = (kind.cost().in_words(), kind.pay());
+    Ok(format!(
+        "From {before}, {count} a day\n{cost} each\nThen {pay} coins a day each"
+    ))
+}
+
+/// The picture and the words on a tile for something that is possible or not.
+fn shown(picture: Handle<Image>, about: Result<String, String>) -> (ImageNode, impl Bundle) {
+    let mut picture = ImageNode::new(picture);
+    if about.is_err() {
+        picture.color = Color::WHITE.with_alpha(FAINT);
+    }
+    let (words, color) = match about {
+        Ok(words) => (words, MUTED),
+        Err(why) => (why, WARNING),
+    };
+    (picture, text(words, 12.0, color))
 }
 
 /// Says what a building is busy with, and how far it has got.
@@ -157,8 +230,8 @@ fn spawn_work(part: &mut ChildSpawnerCommands, day: &Day, building: &Building, w
     let what = match work.order {
         Order::Training { troop } => {
             let members = day.troop(troop).map_or(0, |it| it.members);
-            let kind = TroopKind::from(building.kind).unwrap_or(TroopKind::Militia);
-            format!("Training {} {}", grouped(members.into()), kind.noun())
+            let noun = day.product_of(building).unwrap_or_default().to_lowercase();
+            format!("Training {} {noun}", grouped(members.into()))
         }
         Order::Ship { kind, .. } => format!("Building a {}", kind.noun()),
     };
@@ -181,7 +254,7 @@ fn spawn_ships(
     day: &Day,
     map: &WorldMap,
     yard: &Building,
-    Pictures(pictures): &Pictures,
+    pictures: &Pictures,
 ) {
     part.spawn(bold("Ships", 15.0, PAPER));
     if let Err(why) = day.check_free(yard) {
@@ -190,7 +263,7 @@ fn spawn_ships(
     }
     part.spawn(tiles::grid(NARROWEST, GAP))
         .with_children(|grid| {
-            for (kind, picture) in pictures {
+            for (kind, picture) in &pictures.ships {
                 let about = about(day, map, yard, *kind);
                 spawn_ship(grid, *kind, picture.clone(), about);
             }
@@ -228,17 +301,10 @@ fn spawn_ship(
     about: Result<String, String>,
 ) {
     let is_possible = about.is_ok();
-    let mut picture = ImageNode::new(picture);
-    if !is_possible {
-        picture.color = Color::WHITE.with_alpha(FAINT);
-    }
-    let (words, color) = match about {
-        Ok(words) => (words, MUTED),
-        Err(why) => (why, WARNING),
-    };
+    let (picture, words) = shown(picture, about);
     let mut tile = grid.spawn((ShipTile(kind), button(Look::Quiet)));
     tile.insert(tiles::tile())
-        .with_children(|tile| tiles::fill(tile, picture, kind.name(), text(words, 12.0, color)))
+        .with_children(|tile| tiles::fill(tile, picture, kind.name(), words))
         .observe(choose);
     if !is_possible {
         tile.insert(InteractionDisabled);
@@ -429,7 +495,8 @@ mod tests {
 
     #[test]
     fn all_pictures_have_the_same_shape() {
-        for picture in ShipKind::ALL.map(picture).map(tiles::read) {
+        let ships = ShipKind::ALL.map(picture).into_iter();
+        for picture in ships.chain(TROOPS.map(|it| it.1)).map(tiles::read) {
             let shape = picture.width() as f32 / picture.height() as f32;
             assert!((shape - tiles::SHAPE).abs() < 0.01);
         }

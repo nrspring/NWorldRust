@@ -10,6 +10,7 @@ use world_view_bevy::{
     controls::Pointer,
     figures::{Figure, Pose, figure_at},
     map::WorldMap,
+    model_files::ModelFiles,
     models::{MakesRoom, Model, Shape, TeamColor},
     sight::is_behind_land,
     widgets::{BRASS, INK, MUTED, PAPER, bold, text},
@@ -24,6 +25,7 @@ use crate::{
     radial::{Selected, Taken},
     signs::{self, Plate, STEM, Stem, Words, free_bottom},
     subject::Subject,
+    troops,
     units::{Info, Look, Unit},
     walks::Walk,
 };
@@ -49,6 +51,7 @@ impl Plugin for PeoplePlugin {
         app.init_resource::<PeopleSigns>()
             .init_resource::<Pointed>()
             .add_systems(Startup, (spawn_label, spawn_layer))
+            .add_systems(Startup, bring_models.run_if(resource_exists::<ModelFiles>))
             .add_systems(
                 Update,
                 (
@@ -92,6 +95,12 @@ pub fn color_of(day: &Day, unit: &Info) -> CountryColor {
     country.map_or(CountryColor::numbered(9), |it| it.color)
 }
 
+fn bring_models(mut files: ResMut<ModelFiles>) {
+    for (name, content) in troops::MODELS {
+        files.bring(name, content);
+    }
+}
+
 fn show_people(
     game: Res<Game>,
     mut figures: Query<(Entity, &Somebody, &mut Model, &TeamColor, Option<&Walk>)>,
@@ -103,7 +112,7 @@ fn show_people(
         let unit = day.unit(*id);
         let place = unit.as_ref().and_then(|it| it.place);
         // A figure keeps the model and the color that it begins with, so there has to be another
-        // one when a militia becomes something else, or gets another country.
+        // one when a troop becomes something else, or gets another country.
         let is_same = unit
             .is_some_and(|it| model.name == it.look.model && color.0 == color_of(day, &it).into());
         let Some(place) = place.filter(|_| is_same) else {

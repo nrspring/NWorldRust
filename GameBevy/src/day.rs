@@ -29,7 +29,8 @@ pub const SETTLERS: u32 = 10_000;
 /// How much a new country has of each resource.
 const START: u64 = 100_000;
 
-/// How many moves everybody gets for each day, except for cavalry. `reach.rs` says how far that is.
+/// How many moves everybody gets for each day. Some troops get more or fewer, and `reach.rs` says
+/// how far a move takes them.
 pub const MOVES: f32 = 150.0;
 
 const NO_COUNTRY: &str = "There is no such country.";
@@ -201,11 +202,11 @@ pub enum BuildingKind {
     IronMine,
     SulphurMine,
     OilWell,
-    /// For soldiers.
+    /// For light and heavy troops.
     Barracks,
-    /// For archers.
+    /// For archers and long archers.
     ArcheryRange,
-    /// For cavalry.
+    /// For light and heavy cavalry.
     Stable,
     /// For warships and transports.
     Shipyard,

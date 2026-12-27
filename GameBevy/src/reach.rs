@@ -3,8 +3,8 @@
 //!
 //! Everybody gets the same number of moves for each day. Open land takes more of them than a path
 //! or the streets of a city, and those take more than a road. Hills and woods slow people down,
-//! unless there is a path or a road through them. Nobody gets over water without a bridge, and
-//! nobody gets up into the mountains.
+//! unless there is a path or a road through them, and riders don't get into woods at all without
+//! one. Nobody gets over water without a bridge, and nobody gets up into the mountains.
 //!
 //! Ships only go over water, and that takes them further than a path takes people, but not as far
 //! as a road. They don't fit under bridges.
@@ -135,7 +135,7 @@ pub struct Goal {
 impl Reach {
     pub fn new(map: &WorldMap, works: &Works, traveler: Traveler) -> Self {
         let lowest = match traveler.means {
-            Means::Land => ROAD,
+            Means::Land | Means::Horse => ROAD,
             Means::Water(ship) => ship.price(),
         };
         // There is some space around the farthest that anybody could get.
@@ -153,6 +153,21 @@ impl Reach {
         };
         let built = reach.lay_out(works);
         let cities: Vec<_> = works.cities.iter().map(|it| (it, it.reach())).collect();
+        let is_in_city = |place: Vec2| {
+            cities.iter().any(|(city, reach): &(&City, f32)| {
+                city.middle().distance(place) <= *reach && city.distance(place) <= 0.0
+            })
+        };
+        // Woods that riders don't get into. The streets of a city and what has been built through
+        // the woods aren't any of that.
+        let is_thicket = |place: Vec2, built: Built| {
+            traveler.means == Means::Horse
+                && built == Built::Nothing
+                && !is_in_city(place)
+                && ground::is_wooded(map, place)
+        };
+        // Riders who are in there all the same can still get out.
+        let is_inside = is_thicket(traveler.from, built[cells / 2]);
         let price = |place: Vec2, built: Built| match built {
             Built::Building => None,
             Built::Bridge => Some(ROAD),
@@ -160,25 +175,26 @@ impl Reach {
             Built::Road => Some(ROAD),
             Built::Path => Some(PATH),
             Built::Nothing if !ground::is_open(map, place) => None,
-            Built::Nothing => {
-                let is_in = |(city, reach): &(&City, f32)| {
-                    city.middle().distance(place) <= *reach && city.distance(place) <= 0.0
-                };
-                Some(match cities.iter().any(is_in) {
-                    true => PATH,
-                    false => LAND * (1.0 + ROUGH * ground::roughness(map, place)),
-                })
-            }
+            Built::Nothing if !is_inside && is_thicket(place, built) => None,
+            Built::Nothing => Some(match is_in_city(place) {
+                true => PATH,
+                false => LAND * (1.0 + ROUGH * ground::roughness(map, place)),
+            }),
         };
         let price = |place: Vec2, built: Built| match (traveler.means, built) {
-            (Means::Land, _) => price(place, built),
+            (Means::Land | Means::Horse, _) => price(place, built),
             (Means::Water(_), Built::Bridge | Built::Building) => None,
             (Means::Water(ship), _) => ship.can_float(map, place).then(|| ship.price()),
         };
         let price_of = |reach: &Self, cell: usize| {
             price(reach.middle_of(cell), built[cell]).unwrap_or(f32::INFINITY)
         };
-        reach.search(price_of);
+        // Once they are out of the woods, they don't go back in.
+        let is_closed = |reach: &Self, from: usize, to: usize| {
+            let woods = |cell: usize| is_thicket(reach.middle_of(cell), built[cell]);
+            is_inside && !woods(from) && woods(to)
+        };
+        reach.search(price_of, is_closed);
         let on_ground = built.iter().zip(&reach.costs);
         let on_ground = on_ground.map(|(built, cost)| cost.is_finite() && *built != Built::Bridge);
         reach.on_ground = on_ground.collect();
@@ -228,7 +244,11 @@ impl Reach {
     }
 
     /// Finds the best way to every cell. This is Dijkstra's algorithm.
-    fn search(&mut self, price_of: impl Fn(&Self, usize) -> f32) {
+    fn search(
+        &mut self,
+        price_of: impl Fn(&Self, usize) -> f32,
+        is_closed: impl Fn(&Self, usize, usize) -> bool,
+    ) {
         let mut price = |reach: &mut Self, cell: usize| {
             let known = reach.prices[cell];
             known.unwrap_or_else(|| {
@@ -256,6 +276,9 @@ impl Reach {
                     continue;
                 }
                 let next = self.index(next);
+                if is_closed(self, index, next) {
+                    continue;
+                }
                 // Nobody gets around a corner of something without going around it.
                 let [one, other] = between(step).map(|it| self.index(cell + it));
                 let [from, one, other, to] =
@@ -498,6 +521,55 @@ mod tests {
             reach.goal_near(map, place, 0.0).is_some()
         });
         reached.fold(0.0, f32::max)
+    }
+
+    fn ride(map: &WorldMap, works: &Works, from: Vec2) -> Reach {
+        let traveler = Traveler {
+            from,
+            moves: MANY,
+            all_moves: MOVES,
+            means: Means::Horse,
+        };
+        Reach::new(map, works, traveler)
+    }
+
+    #[test]
+    fn riders_only_get_through_woods_on_a_path_or_a_road() {
+        // Woods just east of where they are.
+        let map = map(
+            |_| Landform::Lowland,
+            |_| -9.0,
+            |at| at.x > 42.0 && at.x < 44.0,
+        );
+        let beyond = START + 4.5 * Vec2::X;
+        let inside = Vec2::new(43.0, START.y);
+
+        let open = Works::default();
+        let reach = ride(&map, &open, START);
+        assert!(reach.goal_near(&map, inside, 0.0).is_none());
+        assert!(reach.goal_near(&map, beyond, 0.0).is_none());
+        // On foot, people do get in.
+        let on_foot = walk(&map, &open, START, MANY);
+        assert!(on_foot.goal_near(&map, inside, 0.0).is_some());
+
+        for kind in [RoadKind::Path, RoadKind::Paved] {
+            // Also one that goes through the woods at a slant.
+            for end in [beyond, beyond + Vec2::Y] {
+                let works = Works {
+                    roads: vec![(kind, vec![START, end])],
+                    ..default()
+                };
+                let reach = ride(&map, &works, START);
+                assert!(reach.goal_near(&map, end, 0.0).is_some(), "{kind:?} {end}");
+            }
+        }
+
+        // Somebody who is in the woods can get out, to either side.
+        let reach = ride(&map, &open, inside);
+        for out in [41.0, 45.0] {
+            let out = Vec2::new(out, START.y);
+            assert!(reach.goal_near(&map, out, 0.0).is_some(), "{out}");
+        }
     }
 
     #[test]

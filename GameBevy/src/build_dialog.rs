@@ -132,7 +132,7 @@ impl Item {
                 BuildingKind::IronMine => "Goes where there is iron in the ground",
                 BuildingKind::SulphurMine => "Goes where there is sulphur in the ground",
                 BuildingKind::OilWell => "Goes where there is oil, but not at sea",
-                BuildingKind::Barracks => "For soldiers, in one of your own regions",
+                BuildingKind::Barracks => "For foot troops, in one of your own regions",
                 BuildingKind::ArcheryRange => "For archers, in one of your own regions",
                 BuildingKind::Stable => "For cavalry, in one of your own regions",
                 BuildingKind::Shipyard => "For ships, on the coast of your own regions",

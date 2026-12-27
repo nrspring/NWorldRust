@@ -62,9 +62,12 @@ impl TroopKind {
         match self {
             Self::Militia => 1,
             Self::Archers => 2,
-            Self::Soldiers => 3,
+            Self::LightTroops => 3,
+            Self::LongArchers => 4,
+            Self::HeavyTroops => 5,
             // Their horses eat too.
-            Self::Cavalry => 5,
+            Self::LightCavalry => 5,
+            Self::HeavyCavalry => 7,
         }
     }
 }
@@ -366,7 +369,7 @@ mod tests {
     fn units_get_their_pay() {
         let mut day = founded();
         add_troop(&mut day, "One", TroopKind::Militia, 100);
-        add_troop(&mut day, "Two", TroopKind::Cavalry, 40);
+        add_troop(&mut day, "Two", TroopKind::LightCavalry, 40);
         add_ship(&mut day, "Swan", ShipKind::Frigate);
         let next = day.next();
         assert_eq!(*coins(&mut next.clone()), 110_000 - 350);
@@ -383,14 +386,14 @@ mod tests {
         day.cities[0].population = 1_000;
         *coins(&mut day) = 0;
         let first = add_troop(&mut day, "One", TroopKind::Militia, 700);
-        let second = add_troop(&mut day, "Two", TroopKind::Soldiers, 200);
-        let third = add_troop(&mut day, "Three", TroopKind::Cavalry, 10);
+        let second = add_troop(&mut day, "Two", TroopKind::LightTroops, 200);
+        let third = add_troop(&mut day, "Three", TroopKind::LightCavalry, 10);
         add_ship(&mut day, "Swan", ShipKind::Frigate);
         let region = GROUND.region.unwrap();
         let barracks = day.build(BuildingKind::Barracks, SPOT, 0.0, region);
         let barracks = barracks.unwrap();
 
-        // 700 are for the first ones, and 300 are enough for 100 soldiers.
+        // 700 are for the first ones, and 300 are enough for 100 light troops.
         let next = day.next();
         assert_eq!(*coins(&mut next.clone()), 0);
         assert_eq!(next.troop(first).unwrap().members, 700);
