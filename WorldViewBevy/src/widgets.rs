@@ -210,6 +210,23 @@ pub fn popup_below(width: f32) -> impl Bundle {
     })
 }
 
+/// The same for a button at the right end of the header. It ends where the button does, and scrolls
+/// when it would be higher than this.
+pub fn popup_below_end(width: f32, highest: Val) -> impl Bundle {
+    let popup = popup_at(Node {
+        right: px(0),
+        top: percent(100),
+        margin: UiRect::top(px(8)),
+        min_width: px(width),
+        max_width: px(width),
+        max_height: highest,
+        padding: UiRect::axes(px(14), px(9)),
+        overflow: Overflow::scroll_y(),
+        ..default()
+    });
+    (ScrollArea, popup)
+}
+
 fn popup_at(place: Node) -> impl Bundle {
     (
         CoversMap,

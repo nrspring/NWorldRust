@@ -100,6 +100,23 @@ pub fn region_at(map: &WorldMap, place: Vec2) -> Option<u16> {
     (region.kind() == RegionKind::Land).then_some(region.raw())
 }
 
+/// The middle of every region on land, as a map position. That isn't always in the region.
+pub fn middles(map: &WorldMap) -> HashMap<u16, Vec2> {
+    let mut sums: HashMap<u16, (Vec2, f32)> = HashMap::new();
+    let width = map.area().width();
+    for (index, region) in (0..).zip(map.regions().ids()) {
+        if region.kind() == RegionKind::Land {
+            let (places, count) = sums.entry(region.raw()).or_default();
+            *places += UVec2::new(index % width, index / width).as_vec2() + 0.5;
+            *count += 1.0;
+        }
+    }
+    let middles = sums.into_iter();
+    middles
+        .map(|(id, (places, count))| (id, places / count))
+        .collect()
+}
+
 /// All regions with woods. It makes no difference that some of them have been cleared for something
 /// else.
 pub fn wooded_regions(map: &WorldMap) -> HashSet<u16> {
@@ -181,6 +198,16 @@ mod tests {
         assert_eq!(at(150.2), (false, true));
         assert!(!at(-0.5).0);
         assert_eq!(roughness(&map, Vec2::new(50.0, 70.0)), 0.0);
+    }
+
+    #[test]
+    fn finds_the_middles_of_regions() {
+        let map = map();
+        let land = region_at(&map, Vec2::new(50.0, 70.0)).unwrap();
+        // The mountains and the sea have none.
+        assert_eq!(middles(&map).len(), 1);
+        let middle = middles(&map)[&land];
+        assert!(middle.distance(Vec2::new(50.0, 75.0)) < 0.1, "{middle}");
     }
 
     #[test]

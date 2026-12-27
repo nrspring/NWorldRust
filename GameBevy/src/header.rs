@@ -1,6 +1,6 @@
-//! The bar along the top of the window. It has the player's country on the left, and the day in the
-//! middle. If there is something wrong, it says so on the right. A click on the country says more
-//! about it, and about the others.
+//! The bar along the top of the window. It has the player's country on the left, the day in the
+//! middle, and the newsreel on the right. If there is something wrong, it says so next to that. A
+//! click on the country says more about it, and about the others.
 
 use bevy::{prelude::*, text::LineBreak};
 use world_view_bevy::widgets::{PAPER, WARNING, bold, header, text};
@@ -11,6 +11,7 @@ use crate::{
     day_menu::{DayMenuPlugin, spawn_day_menu},
     flag::{Cloth, small_flag},
     game::Game,
+    newsreel::{NewsreelPlugin, spawn_newsreel},
     towns::Homeless,
 };
 
@@ -21,7 +22,7 @@ pub struct HeaderPlugin;
 
 impl Plugin for HeaderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((CountryDialogPlugin, DayMenuPlugin))
+        app.add_plugins((CountryDialogPlugin, DayMenuPlugin, NewsreelPlugin))
             .add_systems(Startup, spawn_header)
             .add_systems(
                 Update,
@@ -47,9 +48,8 @@ struct NationName;
 struct Warning;
 
 fn spawn_header(mut commands: Commands) {
-    // What doesn't fit next to the day is cut off. The menu below the pill isn't, so this is only
-    // about the texts.
-    let widest = percent(35);
+    // What doesn't fit next to the day is cut off. What hangs below the pills isn't, so this is
+    // only about the texts.
     let cut = Node {
         min_width: px(0),
         overflow: Overflow::clip_x(),
@@ -57,7 +57,7 @@ fn spawn_header(mut commands: Commands) {
     };
     let nation = Node {
         display: Display::None,
-        max_width: widest,
+        max_width: percent(35),
         height: percent(100),
         align_items: AlignItems::Center,
         column_gap: px(8),
@@ -72,11 +72,13 @@ fn spawn_header(mut commands: Commands) {
         justify_content: JustifyContent::Center,
         ..default()
     };
-    let warning = Node {
-        max_width: widest,
+    let end = Node {
+        max_width: percent(40),
+        height: percent(100),
         margin: UiRect::left(auto()),
-        padding: UiRect::horizontal(px(8)),
-        ..cut.clone()
+        align_items: AlignItems::Center,
+        column_gap: px(8),
+        ..default()
     };
     let line = || {
         let whole = Node {
@@ -90,15 +92,18 @@ fn spawn_header(mut commands: Commands) {
             spawn_opener(nation, |pill| {
                 pill.spawn((NationFlag, small_flag(CountryColor::numbered(0), 13.0)));
                 let name = (NationName, bold("", 13.0, PAPER), line());
-                pill.spawn(cut).with_child(name);
+                pill.spawn(cut.clone()).with_child(name);
             });
         });
+        // In a narrow window, the calendar is in front of the news.
         header
-            .spawn((middle, Pickable::IGNORE))
+            .spawn((middle, Pickable::IGNORE, ZIndex(1)))
             .with_children(spawn_day_menu);
-        header
-            .spawn(warning)
-            .with_child((Warning, text("", 13.0, WARNING), line()));
+        header.spawn(end).with_children(|end| {
+            end.spawn(cut)
+                .with_child((Warning, text("", 13.0, WARNING), line()));
+            spawn_newsreel(end);
+        });
     });
 }
 

@@ -33,6 +33,8 @@ mod json;
 mod menus;
 mod moves;
 mod names;
+mod news;
+mod newsreel;
 mod opening;
 mod overlays;
 mod palette;

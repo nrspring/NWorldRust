@@ -16,6 +16,7 @@ use crate::{
     buildings::Structure,
     day::Day,
     game::Game,
+    ground,
     ids::PersonId,
     people::Somebody,
     radial::Selected,
@@ -149,6 +150,7 @@ fn reach_of(
 /// on the ground go away.
 pub fn send(
     In(goal): In<Goal>,
+    map: Res<WorldMap>,
     mut travel: ResMut<Travel>,
     mut game: ResMut<Game>,
     mut selected: ResMut<Selected>,
@@ -160,7 +162,8 @@ pub fn send(
         return;
     };
     let (id, route) = (*id, reach.route(&goal));
-    if let Err(why) = game.change(|day| day.move_person(id, goal.place, goal.cost)) {
+    let region = ground::region_at(&map, goal.place);
+    if let Err(why) = game.change(|day| day.move_person(id, goal.place, region, goal.cost)) {
         travel.trouble = Some(why);
         return;
     }

@@ -23,9 +23,10 @@ use world_view_bevy::{
 use crate::{
     alert::{self, Alert},
     buildings::Structure,
-    day::{BuildingKind, Day, Road, RoadEnd},
+    day::{Building, BuildingKind, Day, Road, RoadEnd},
     game::Game,
     ids::{BridgeId, BuildingId, CountryId},
+    news::{Event, News},
     people::PeopleSigns,
     radial::Selected,
     signs::{self, Plate, Stem, free_bottom},
@@ -157,15 +158,43 @@ fn check(day: &Day, region: u16) -> Result<(), String> {
     })
 }
 
-/// The buildings that are offline.
+/// All buildings that are offline.
+fn cut_off(day: &Day) -> Vec<BuildingId> {
+    let buildings = day.buildings.iter();
+    let cut_off = buildings.filter(|it| check_building(day, it.kind, it.region).is_err());
+    cut_off.map(|it| it.id).collect()
+}
+
+/// Adds to the news of a day which buildings have gone offline or come back. `before` is how
+/// everything was until the player changed something.
+pub fn report(before: &Day, day: &mut Day) {
+    let [were_offline, are_offline] = [cut_off(before), cut_off(day)];
+    for building in day.buildings.clone() {
+        let Building {
+            id, kind, region, ..
+        } = building;
+        let is_offline = are_offline.contains(&id);
+        // It isn't news that a new one is offline. The dialog has said so.
+        let is_new = before.building(id).is_none();
+        if is_new || is_offline == were_offline.contains(&id) {
+            continue;
+        }
+        let event = match is_offline {
+            true => Event::BuildingOffline { kind },
+            false => Event::BuildingOnline { kind },
+        };
+        let owner = day.owner_of(region).map(|it| it.id);
+        let news = News::new(owner, event).about(id);
+        day.newsreel.push(news.in_region(Some(region)));
+    }
+}
+
+/// The buildings that are offline at the moment.
 #[derive(Resource, Default)]
 struct Offline(Vec<BuildingId>);
 
 fn find_offline(game: Res<Game>, mut offline: ResMut<Offline>) {
-    let day = game.day();
-    let buildings = day.buildings.iter();
-    let cut_off = buildings.filter(|it| check_building(day, it.kind, it.region).is_err());
-    offline.0 = cut_off.map(|it| it.id).collect();
+    offline.0 = cut_off(game.day());
 }
 
 /// What all of these signs are in, with the way that they are drawn.

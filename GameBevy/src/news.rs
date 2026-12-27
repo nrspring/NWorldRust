@@ -1,0 +1,429 @@
+//! What has happened, as the newsreel tells it. Every day has a newsreel of its own, so all of them
+//! together are the history of the game.
+//!
+//! In the saved game, each item has a type and the numbers and names that belong to it. The words
+//! for that are made when somebody wants to read them. They still have to be right when what an
+//! item is about has been destroyed, so everything that is needed for them is in the item, except
+//! for the names of countries.
+
+use bevy::math::Vec2;
+use serde::{Deserialize, Serialize};
+use world_view_bevy::roads::RoadKind;
+
+use crate::{
+    calendar::Date,
+    colors::CountryColor,
+    day::{BuildingKind, BuildingSize, City, Day},
+    dialogs::grouped,
+    ids::{CountryId, SomeId},
+};
+
+/// Something that has happened.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct News {
+    /// What it is about in the first place, if that has an id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<SomeId>,
+    /// The country that has done it, or that it has happened to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<CountryId>,
+    /// The region where it was, as the map has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<u16>,
+    /// Where that is, such as "west of Port Aldor".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    #[serde(flatten)]
+    pub event: Event,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    DayBegan,
+    CountryFounded,
+    CountryRecolored {
+        from: CountryColor,
+        to: CountryColor,
+    },
+    /// The player leads the country now.
+    PlayerChanged {
+        from: CountryId,
+    },
+    RegionClaimed,
+    TitleTypeAdded {
+        name: String,
+    },
+    PersonJoined {
+        name: String,
+        title: String,
+    },
+    /// They have come to the map.
+    PersonPlaced {
+        name: String,
+    },
+    PersonMoved {
+        name: String,
+        moves: f32,
+    },
+    PersonChangedCountry {
+        name: String,
+        from: CountryId,
+    },
+    CityFounded {
+        name: String,
+        population: u32,
+    },
+    CityChangedCountry {
+        name: String,
+        from: CountryId,
+    },
+    CityDestroyed {
+        name: String,
+        population: u32,
+    },
+    BuildingBuilt {
+        kind: BuildingKind,
+        size: BuildingSize,
+    },
+    BuildingUpgraded {
+        kind: BuildingKind,
+        /// The new one.
+        size: BuildingSize,
+    },
+    BuildingDestroyed {
+        kind: BuildingKind,
+        size: BuildingSize,
+    },
+    /// Nothing gets from there to a city anymore.
+    BuildingOffline {
+        kind: BuildingKind,
+    },
+    BuildingOnline {
+        kind: BuildingKind,
+    },
+    RoadBuilt {
+        kind: RoadKind,
+    },
+    /// A path has become a road.
+    PathPaved,
+    RoadBlocked {
+        kind: RoadKind,
+    },
+    /// The roadblock is gone.
+    RoadOpened {
+        kind: RoadKind,
+    },
+    RoadDestroyed {
+        kind: RoadKind,
+    },
+    BridgeBuilt,
+    BridgeDestroyed {
+        /// How many roads and paths have gone with it.
+        roads: usize,
+    },
+    /// Somebody has replaced the map, so all of this is gone.
+    LandChanged {
+        buildings: usize,
+        bridges: usize,
+        roads: usize,
+        claims: usize,
+    },
+}
+
+impl News {
+    pub fn new(country: Option<CountryId>, event: Event) -> Self {
+        Self {
+            subject: None,
+            country,
+            region: None,
+            place: None,
+            event,
+        }
+    }
+
+    pub fn about(self, subject: impl Into<SomeId>) -> Self {
+        Self {
+            subject: Some(subject.into()),
+            ..self
+        }
+    }
+
+    pub fn in_region(self, region: Option<u16>) -> Self {
+        Self { region, ..self }
+    }
+
+    /// What the newsreel says. The day is the one that this is from.
+    pub fn headline(&self, day: &Day) -> String {
+        let name_of = |id: Option<CountryId>| {
+            let country = id.and_then(|it| day.country_by(it));
+            country.map_or("Somebody", |it| &it.name)
+        };
+        let country = name_of(self.country);
+        let place = self.place.as_ref();
+        let place = place.map_or(String::new(), |it| format!(" {it}"));
+        match &self.event {
+            Event::DayBegan => format!("{} begins", new_day(day.date)),
+            Event::CountryFounded => format!("The nation of {country} is founded"),
+            Event::CountryRecolored { .. } => format!("{country} changes its color"),
+            Event::PlayerChanged { from } => {
+                let from = name_of(Some(*from));
+                format!("The player switches from {from} to {country}")
+            }
+            Event::RegionClaimed => format!("{country} claims a region{place}"),
+            Event::TitleTypeAdded { name } => format!("{name} is a new type of title"),
+            Event::PersonJoined { name, title } => format!("{title} {name} joins {country}"),
+            Event::PersonPlaced { name } => format!("{name} arrives{place}"),
+            Event::PersonMoved { name, moves } => {
+                let moves = counted(moves.ceil() as usize, "move");
+                match place.is_empty() {
+                    true => format!("{name} travels, using {moves}"),
+                    false => format!("{name} travels to a place{place}, using {moves}"),
+                }
+            }
+            Event::PersonChangedCountry { name, from } => {
+                format!("{name} leaves {} for {country}", name_of(Some(*from)))
+            }
+            Event::CityFounded { name, population } => {
+                format!("{country} founds {name}, {}", city_of(*population))
+            }
+            Event::CityChangedCountry { name, from } => {
+                format!("{name} passes from {} to {country}", name_of(Some(*from)))
+            }
+            Event::CityDestroyed { name, population } => {
+                format!("{country} destroys {name}, {}", city_of(*population))
+            }
+            Event::BuildingBuilt { kind, .. } => format!("{country} builds {}{place}", kind.one()),
+            Event::BuildingUpgraded { kind, size } => {
+                let size = size.name().to_lowercase();
+                format!("{country} upgrades the {}{place} to {size}", kind.noun())
+            }
+            Event::BuildingDestroyed { kind, size } => {
+                let size = size.name().to_lowercase();
+                format!("{country} destroys the {size} {}{place}", kind.noun())
+            }
+            Event::BuildingOffline { kind } => format!("The {}{place} goes offline", kind.noun()),
+            Event::BuildingOnline { kind } => format!("The {}{place} is online", kind.noun()),
+            Event::RoadBuilt { kind } => format!("{country} builds a {}{place}", noun(*kind)),
+            Event::PathPaved => format!("{country} paves a path{place}"),
+            Event::RoadBlocked { kind } => format!("{country} blocks a {}{place}", noun(*kind)),
+            Event::RoadOpened { kind } => {
+                format!("{country} opens a {}{place} again", noun(*kind))
+            }
+            Event::RoadDestroyed { kind } => format!("{country} destroys a {}{place}", noun(*kind)),
+            Event::BridgeBuilt => format!("{country} builds a bridge{place}"),
+            Event::BridgeDestroyed { roads: 0 } => format!("{country} destroys a bridge{place}"),
+            Event::BridgeDestroyed { roads } => {
+                let roads = counted(*roads, "road");
+                format!("{country} destroys a bridge{place}, and {roads} with it")
+            }
+            Event::LandChanged {
+                buildings,
+                bridges,
+                roads,
+                claims,
+            } => {
+                let gone = [
+                    (*buildings, "building"),
+                    (*bridges, "bridge"),
+                    (*roads, "road"),
+                    (*claims, "claimed region"),
+                ];
+                let gone = gone.into_iter().filter(|it| it.0 > 0);
+                let gone: Vec<_> = gone.map(|(count, noun)| counted(count, noun)).collect();
+                format!("The land isn't the same anymore. Lost: {}", gone.join(", "))
+            }
+        }
+    }
+}
+
+/// Only what is new about a day.
+fn new_day(Date { year, month, day }: Date) -> String {
+    match (month, day) {
+        (1, 1) => format!("Year {year}"),
+        (_, 1) => format!("Month {month}"),
+        _ => format!("Day {day}"),
+    }
+}
+
+fn city_of(population: u32) -> String {
+    format!("a city of {} people", grouped(population.into()))
+}
+
+fn noun(kind: RoadKind) -> &'static str {
+    match kind {
+        RoadKind::Path => "path",
+        RoadKind::Paved => "road",
+    }
+}
+
+fn counted(count: usize, noun: &str) -> String {
+    match count {
+        1 => format!("1 {noun}"),
+        _ => format!("{count} {noun}s"),
+    }
+}
+
+/// Where a region is, in a way that is easy to understand: near the city in it, or in some
+/// direction from the closest one. `middle` is the middle of the region.
+pub fn place_name(cities: &[City], region: u16, middle: Vec2) -> Option<String> {
+    if let Some(city) = cities.iter().find(|it| it.region == Some(region)) {
+        return Some(format!("near {}", city.name));
+    }
+    let distance = |it: &City| it.place().distance(middle);
+    let closest = cities
+        .iter()
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+    let direction = direction(middle - closest.place());
+    Some(format!("{direction} of {}", closest.name))
+}
+
+/// South is where `y` is larger.
+fn direction(way: Vec2) -> &'static str {
+    const NAMES: [&str; 8] = [
+        "east",
+        "southeast",
+        "south",
+        "southwest",
+        "west",
+        "northwest",
+        "north",
+        "northeast",
+    ];
+    let eighths = way.to_angle() / std::f32::consts::FRAC_PI_4;
+    NAMES[eighths.round().rem_euclid(8.0) as usize % 8]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::day::tests::{GROUND, founded};
+
+    #[test]
+    fn places_have_names_that_people_understand() {
+        let day = founded();
+        let city = &day.cities[0];
+        let region = GROUND.region.unwrap();
+        let name = |region, way: Vec2| place_name(&day.cities, region, city.place() + way);
+        assert_eq!(name(region, Vec2::X).unwrap(), "near Port Aldor");
+        for (way, expected) in [
+            ([5.0, 0.0], "east"),
+            ([5.0, 1.0], "east"),
+            ([5.0, 5.0], "southeast"),
+            ([0.0, 5.0], "south"),
+            ([-5.0, 4.0], "southwest"),
+            ([-5.0, 0.1], "west"),
+            ([-5.0, -0.1], "west"),
+            ([-5.0, -4.0], "northwest"),
+            ([1.0, -5.0], "north"),
+            ([4.0, -5.0], "northeast"),
+        ] {
+            let name = name(region + 1, way.into()).unwrap();
+            assert_eq!(name, format!("{expected} of Port Aldor"));
+        }
+        assert_eq!(place_name(&[], region, Vec2::ONE), None);
+
+        // The closest one counts.
+        let mut other = city.clone();
+        (other.name, other.x, other.region) = ("Aldhaven".into(), city.x + 50.0, Some(3));
+        let cities = [city.clone(), other];
+        let name = place_name(&cities, 4, city.place() + 30.0 * Vec2::X);
+        assert_eq!(name.unwrap(), "west of Aldhaven");
+    }
+
+    #[test]
+    fn headlines_say_what_has_happened() {
+        let mut day = founded();
+        day.found_country("Borduria", CountryColor::ALL[1]).unwrap();
+        let [aldoria, borduria] = [0, 1].map(|it| day.countries[it].id);
+        let kind = BuildingKind::IronMine;
+        let path = RoadKind::Path;
+        let [small, large] = [BuildingSize::Small, BuildingSize::Large];
+        let name = |name: &str| name.to_string();
+        for (event, expected) in [
+            (
+                Event::RegionClaimed,
+                "Borduria claims a region west of Port Aldor",
+            ),
+            (
+                Event::PlayerChanged { from: aldoria },
+                "The player switches from Aldoria to Borduria",
+            ),
+            (
+                Event::PersonMoved {
+                    name: name("Tom Hale"),
+                    moves: 34.2,
+                },
+                "Tom Hale travels to a place west of Port Aldor, using 35 moves",
+            ),
+            (
+                Event::CityDestroyed {
+                    name: name("Szohod"),
+                    population: 12_345,
+                },
+                "Borduria destroys Szohod, a city of 12,345 people",
+            ),
+            (
+                Event::BuildingBuilt { kind, size: small },
+                "Borduria builds an iron mine west of Port Aldor",
+            ),
+            (
+                Event::BuildingUpgraded { kind, size: large },
+                "Borduria upgrades the iron mine west of Port Aldor to large",
+            ),
+            (
+                Event::BuildingDestroyed { kind, size: large },
+                "Borduria destroys the large iron mine west of Port Aldor",
+            ),
+            (
+                Event::BuildingOffline { kind },
+                "The iron mine west of Port Aldor goes offline",
+            ),
+            (
+                Event::RoadOpened { kind: path },
+                "Borduria opens a path west of Port Aldor again",
+            ),
+            (
+                Event::BridgeDestroyed { roads: 1 },
+                "Borduria destroys a bridge west of Port Aldor, and 1 road with it",
+            ),
+            (
+                Event::LandChanged {
+                    buildings: 2,
+                    bridges: 0,
+                    roads: 1,
+                    claims: 0,
+                },
+                "The land isn't the same anymore. Lost: 2 buildings, 1 road",
+            ),
+        ] {
+            let news = News {
+                place: Some(name("west of Port Aldor")),
+                ..News::new(Some(borduria), event)
+            };
+            assert_eq!(news.headline(&day), expected);
+            // It says the same after it has been saved.
+            let json = serde_json::to_string(&news).unwrap();
+            assert_eq!(serde_json::from_str::<News>(&json).unwrap(), news);
+        }
+
+        // It also works without a place.
+        let claimed = News::new(None, Event::RegionClaimed);
+        assert_eq!(claimed.headline(&day), "Somebody claims a region");
+        let event = Event::PersonMoved {
+            name: name("Tom Hale"),
+            moves: 0.4,
+        };
+        let moved = News::new(Some(borduria), event);
+        assert_eq!(moved.headline(&day), "Tom Hale travels, using 1 move");
+    }
+
+    #[test]
+    fn a_new_day_says_what_is_new() {
+        let name = |year, month, day| new_day(Date { year, month, day });
+        assert_eq!(name(1, 1, 2), "Day 2");
+        assert_eq!(name(1, 4, 1), "Month 4");
+        assert_eq!(name(3, 1, 1), "Year 3");
+        assert_eq!(name(3, 1, 12), "Day 12");
+    }
+}

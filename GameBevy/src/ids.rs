@@ -16,8 +16,19 @@ macro_rules! ids {
                 Self(Uuid::new_v4())
             }
         }
+
+        impl From<$name> for SomeId {
+            fn from(id: $name) -> Self {
+                Self(id.0)
+            }
+        }
     )+};
 }
+
+/// The id of anything. That is for what can be about all kinds of things, such as news.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SomeId(Uuid);
 
 ids!(
     CountryId,

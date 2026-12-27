@@ -6,7 +6,8 @@
 //! them too.
 
 use std::{
-    collections::HashSet,
+    array,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -20,6 +21,8 @@ use crate::{
     data_folder,
     day::{self, Bridge, Day, RoadEnd},
     ground, json,
+    news::{Event, News, place_name},
+    supply,
 };
 
 /// The file with the current day, and the folder with the files of all days.
@@ -35,6 +38,8 @@ pub struct Game {
     /// The folder with the files.
     folder: PathBuf,
     day: Day,
+    /// The middle of each region on the map, which is empty until `survey` has seen that.
+    middles: HashMap<u16, Vec2>,
 }
 
 /// What is in the main file.
@@ -107,7 +112,11 @@ impl Game {
             // This comes last, so that there is always a day to go on with.
             json::write(&folder.join(MAIN), &Main::new(date))?;
         }
-        Ok(Self { folder, day })
+        Ok(Self {
+            folder,
+            day,
+            middles: HashMap::new(),
+        })
     }
 
     /// The current day.
@@ -116,13 +125,19 @@ impl Game {
     }
 
     /// Changes something about the current day. If that isn't possible or can't be saved,
-    /// everything stays as it was, and the error says why.
+    /// everything stays as it was, and the error says why. What `Day` writes into the newsreel gets
+    /// its place here, and what follows from it is added.
     pub fn change<T>(
         &mut self,
         change: impl FnOnce(&mut Day) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut day = self.day.clone();
         let result = change(&mut day)?;
+        supply::report(&self.day, &mut day);
+        for news in day.newsreel.iter_mut().skip(self.day.newsreel.len()) {
+            let region = news.region.filter(|it| self.middles.contains_key(it));
+            news.place = region.and_then(|it| place_name(&day.cities, it, self.middles[&it]));
+        }
         json::write(&day_file(&self.folder, day.date), &day).map_err(not_saved)?;
         self.day = day;
         Ok(result)
@@ -134,8 +149,14 @@ impl Game {
     /// were, or which regions somebody has claimed. Buildings such as mines are gone where there
     /// can't be any now.
     pub fn survey(&mut self, map: &WorldMap) -> Result<(), String> {
+        self.middles = ground::middles(map);
         let division = Some(ground::division(map));
         let find_places = |day: &mut Day| {
+            let count = |day: &Day| {
+                let [buildings, bridges] = [day.buildings.len(), day.bridges.len()];
+                [buildings, bridges, day.roads.len(), day.claims.len()]
+            };
+            let before = count(day);
             for city in &mut day.cities {
                 city.region = ground::region_at(map, city.place());
             }
@@ -157,6 +178,9 @@ impl Game {
                 day.roads.clear();
                 day.claims.clear();
                 day.division = division;
+                for news in &mut day.newsreel {
+                    news.region = None;
+                }
             }
             // Its river can be gone on its own.
             let is_needed = |it: &Bridge| ground::is_fresh_water(map, Vec2::new(it.x, it.y));
@@ -166,6 +190,17 @@ impl Game {
                 RoadEnd::Middle | RoadEnd::Border(_) => true,
             };
             day.roads.retain(|road| road.ends.iter().all(has_bridge));
+            let after = count(day);
+            let [buildings, bridges, roads, claims] = array::from_fn(|it| before[it] - after[it]);
+            if before != after {
+                let event = Event::LandChanged {
+                    buildings,
+                    bridges,
+                    roads,
+                    claims,
+                };
+                day.newsreel.push(News::new(None, event));
+            }
         };
         let mut day = self.day.clone();
         find_places(&mut day);
@@ -211,15 +246,18 @@ fn not_saved(why: String) -> String {
 
 #[cfg(test)]
 pub mod tests {
-    use std::fs;
+    use std::{fs, sync::Arc};
 
-    use world_view_bevy::region::RegionKind;
+    use world_view_bevy::{
+        region::{RegionId, RegionKind, RegionMap},
+        roads::RoadKind,
+    };
 
     use super::*;
     use crate::{
         data_folder::tests::Folder,
-        day::{BuildingKind, tests::founded},
-        founding::tests::map,
+        day::{BuildingKind, Road, tests::founded},
+        founding::tests::{SIZE, map},
     };
 
     /// A game that is saved in a folder, with everything that the player has to begin with.
@@ -348,6 +386,84 @@ pub mod tests {
         fs::remove_file(&file).unwrap();
         game.survey(&map()).unwrap();
         assert!(!file.exists());
+    }
+
+    /// The land of `map` in two halves, and the region of the eastern one.
+    fn divided_map() -> (WorldMap, u16) {
+        let mut map = map();
+        let east = RegionId::new(RegionKind::Land, 9);
+        let ids = map.regions().ids().iter().enumerate();
+        let ids = ids.map(|(index, id)| match index % SIZE.x as usize {
+            50..100 => east,
+            _ => *id,
+        });
+        let regions = RegionMap::new(ids.collect());
+        map.set_regions(Arc::new(regions));
+        (map, east.raw())
+    }
+
+    #[test]
+    fn the_news_says_where_it_was() {
+        let folder = Folder::new("news-places");
+        let mut game = founded_game(&folder);
+        let (divided, east) = divided_map();
+        let before = game.day.newsreel.clone();
+        game.survey(&divided).unwrap();
+        let home = game.day.cities[0].region.unwrap();
+        assert!(home != east);
+        let latest = |game: &Game, count: usize| {
+            let news = &game.day.newsreel;
+            let news = news[news.len() - count..].iter();
+            news.map(|it| it.headline(&game.day)).collect::<Vec<_>>()
+        };
+        // Nothing has got lost.
+        assert_eq!(game.day.newsreel.len(), before.len());
+
+        let place = Vec2::new(70.0, 60.0);
+        game.change(|day| {
+            day.claim_region(east)?;
+            day.build(BuildingKind::Sawmill, place, 0.0, east)
+        })
+        .unwrap();
+        let expected = [
+            "Aldoria claims a region east of Port Aldor",
+            "Aldoria builds a sawmill east of Port Aldor",
+        ];
+        assert_eq!(latest(&game, 2), expected);
+        let person = game.day.people[0].id;
+        game.change(|day| day.place_person(person, place, Some(home)))
+            .unwrap();
+        assert_eq!(latest(&game, 1), ["Mara Voss arrives near Port Aldor"]);
+
+        // It also says what follows from something.
+        let ends = [RoadEnd::Middle, RoadEnd::Border(home)];
+        let road = Road::new(RoadKind::Path, east, ends);
+        game.change(|day| day.build_road(road, None)).unwrap();
+        let expected = [
+            "Aldoria builds a path east of Port Aldor",
+            "The sawmill east of Port Aldor is online",
+        ];
+        assert_eq!(latest(&game, 2), expected);
+        game.change(|day| day.block_road(road, Some(place)))
+            .unwrap();
+        let expected = [
+            "Aldoria blocks a path east of Port Aldor",
+            "The sawmill east of Port Aldor goes offline",
+        ];
+        assert_eq!(latest(&game, 2), expected);
+        let sawmill = game.day.buildings[0].id;
+        game.change(|day| day.destroy_building(sawmill)).unwrap();
+        let expected = "Aldoria destroys the small sawmill east of Port Aldor";
+        assert_eq!(latest(&game, 2)[1], expected);
+
+        // On another map, there are other regions, but the news stays right.
+        let count = game.day.newsreel.len();
+        game.survey(&map()).unwrap();
+        assert_eq!(game.day.newsreel.len(), count + 1);
+        let lost = "The land isn't the same anymore. Lost: 1 road, 1 claimed region";
+        assert_eq!(latest(&game, 2), [expected, lost]);
+        assert!(game.day.newsreel.iter().all(|it| it.region.is_none()));
+        assert_eq!(Game::open(&folder.0).unwrap().day, game.day);
     }
 
     #[test]

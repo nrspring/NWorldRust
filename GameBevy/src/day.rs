@@ -1,6 +1,8 @@
 //! The world of the game on a single day, as it is in the file of that day. What refers to
 //! something else does so by its id.
 
+use std::mem;
+
 use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
 use world_view_bevy::{map::Mineral, roads::RoadKind};
@@ -10,6 +12,7 @@ use crate::{
     colors::CountryColor,
     ids::{BridgeId, BuildingId, CityId, CountryId, PersonId, TitleTypeId},
     names::{self, LONG, SHORT},
+    news::{Event, News},
 };
 
 /// The version of these files. The game before this one had the first two.
@@ -60,6 +63,10 @@ pub struct Day {
     /// mean something as long as this is the same. That is also so for claims.
     #[serde(default)]
     pub division: Option<u32>,
+    /// What has happened on this day, the oldest first. Files from before there was a newsreel
+    /// don't have this.
+    #[serde(default)]
+    pub newsreel: Vec<News>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -452,17 +459,19 @@ impl Day {
             bridges: Vec::new(),
             roads: Vec::new(),
             division: None,
+            newsreel: Vec::new(),
         }
     }
 
     /// How the day after this one begins. Everything goes on as it is, and everybody has all of
-    /// their moves again.
+    /// their moves again. Only the newsreel begins anew.
     pub fn next(&self) -> Self {
         let mut next = self.clone();
         next.date = self.date.next();
         for person in &mut next.people {
             person.moves = MOVES;
         }
+        next.newsreel = vec![News::new(None, Event::DayBegan)];
         next
     }
 
@@ -588,21 +597,31 @@ impl Day {
             color,
             stock,
         });
-        self.player = Some(id);
-        Ok(())
+        let news = News::new(Some(id), Event::CountryFounded);
+        self.newsreel.push(news.about(id));
+        self.choose_country(id)
     }
 
     /// Lets the player lead another country from now on.
     pub fn choose_country(&mut self, id: CountryId) -> Result<(), String> {
         self.country_by(id).ok_or(NO_COUNTRY)?;
-        self.player = Some(id);
+        let before = self.player.replace(id);
+        if let Some(from) = before.filter(|it| *it != id) {
+            let news = News::new(Some(id), Event::PlayerChanged { from });
+            self.newsreel.push(news.about(id));
+        }
         Ok(())
     }
 
     /// Gives a country another color, for its flag and everything that belongs to it.
     pub fn recolor(&mut self, id: CountryId, color: CountryColor) -> Result<(), String> {
         let country = self.countries.iter_mut().find(|it| it.id == id);
-        country.ok_or(NO_COUNTRY)?.color = color;
+        let country = country.ok_or(NO_COUNTRY)?;
+        let from = mem::replace(&mut country.color, color);
+        if from != color {
+            let news = News::new(Some(id), Event::CountryRecolored { from, to: color });
+            self.newsreel.push(news.about(id));
+        }
         Ok(())
     }
 
@@ -610,7 +629,13 @@ impl Day {
     pub fn assign_city(&mut self, id: CityId, country: CountryId) -> Result<(), String> {
         self.country_by(country).ok_or(NO_COUNTRY)?;
         let city = self.cities.iter_mut().find(|it| it.id == id);
-        city.ok_or(NO_CITY)?.country = country;
+        let city = city.ok_or(NO_CITY)?;
+        let from = mem::replace(&mut city.country, country);
+        if from != country {
+            let name = city.name.clone();
+            let news = News::new(Some(country), Event::CityChangedCountry { name, from });
+            self.newsreel.push(news.about(id).in_region(city.region));
+        }
         Ok(())
     }
 
@@ -622,7 +647,10 @@ impl Day {
         let index = index.ok_or("There is no such person.")?;
         if self.people[index].country != country {
             let mut person = self.people.remove(index);
-            person.country = country;
+            let from = mem::replace(&mut person.country, country);
+            let name = person.name.clone();
+            let news = News::new(Some(country), Event::PersonChangedCountry { name, from });
+            self.newsreel.push(news.about(id));
             self.people.push(person);
         }
         Ok(())
@@ -651,6 +679,12 @@ impl Day {
         let title_type = names::tidy(title_type, SHORT, "a title type")?;
         let title_type = self.title_type(title_type);
         let id = PersonId::new();
+        let event = Event::PersonJoined {
+            name: name.clone(),
+            title: title.clone(),
+        };
+        let news = News::new(Some(country), event);
+        self.newsreel.push(news.about(id));
         self.people.push(Person {
             id,
             name,
@@ -672,7 +706,11 @@ impl Day {
     ) -> Result<(), String> {
         self.check_region(region)?;
         let person = self.people.iter_mut().find(|it| it.id == id);
-        person.ok_or("There is nobody to place.")?.place = Some(place.into());
+        let person = person.ok_or("There is nobody to place.")?;
+        person.place = Some(place.into());
+        let name = person.name.clone();
+        let news = News::new(Some(person.country), Event::PersonPlaced { name });
+        self.newsreel.push(news.about(id).in_region(region));
         Ok(())
     }
 
@@ -691,17 +729,30 @@ impl Day {
     /// Moves somebody of the player's country to another place, which takes this many of their
     /// moves. Somebody else has to find out whether there is a way. They can also go to regions of
     /// other countries.
-    pub fn move_person(&mut self, id: PersonId, place: Vec2, cost: f32) -> Result<(), String> {
+    pub fn move_person(
+        &mut self,
+        id: PersonId,
+        place: Vec2,
+        region: Option<u16>,
+        cost: f32,
+    ) -> Result<(), String> {
         let person = self.person(id).filter(|it| it.place.is_some());
         let person = person.ok_or("There is nobody to send anywhere.")?;
         self.check_leads(person)?;
         if cost > person.moves {
             return Err(format!("{} can't get that far today.", person.name));
         }
+        let tenths = |moves: f32| (moves * 10.0).round() / 10.0;
+        let event = Event::PersonMoved {
+            name: person.name.clone(),
+            moves: tenths(cost),
+        };
+        let news = News::new(Some(person.country), event);
         for person in self.people.iter_mut().filter(|it| it.id == id) {
             person.place = Some(place.into());
-            person.moves = ((person.moves - cost) * 10.0).round() / 10.0;
+            person.moves = tenths(person.moves - cost);
         }
+        self.newsreel.push(news.about(id).in_region(region));
         Ok(())
     }
 
@@ -712,6 +763,9 @@ impl Day {
             return known.id;
         }
         let id = TitleTypeId::new();
+        let event = Event::TitleTypeAdded { name: name.clone() };
+        let news = News::new(self.player, event);
+        self.newsreel.push(news.about(id));
         self.title_types.push(TitleType { id, name });
         id
     }
@@ -722,6 +776,12 @@ impl Day {
         self.check_site(ground.region)?;
         let name = names::tidy(name, SHORT, "a name for your city")?;
         let id = CityId::new();
+        let event = Event::CityFounded {
+            name: name.clone(),
+            population: SETTLERS,
+        };
+        let news = News::new(Some(country), event);
+        self.newsreel.push(news.about(id).in_region(ground.region));
         // The region is theirs because of the city now.
         self.claims.retain(|it| Some(it.region) != ground.region);
         self.cities.push(City {
@@ -744,6 +804,8 @@ impl Day {
             return Err(format!("This region belongs to {} already.", owner.name));
         }
         self.claims.push(Claim { region, country });
+        let news = News::new(Some(country), Event::RegionClaimed);
+        self.newsreel.push(news.in_region(Some(region)));
         Ok(())
     }
 
@@ -757,10 +819,13 @@ impl Day {
     ) -> Result<BuildingId, String> {
         self.check_building(kind, region)?;
         let id = BuildingId::new();
+        let size = kind.sizes()[0];
+        let news = News::new(self.player, Event::BuildingBuilt { kind, size });
+        self.newsreel.push(news.about(id).in_region(Some(region)));
         self.buildings.push(Building {
             id,
             kind,
-            size: kind.sizes()[0],
+            size,
             x: place.x,
             y: place.y,
             heading,
@@ -771,10 +836,13 @@ impl Day {
 
     /// Makes a building as large as the next size, unless it belongs to another country.
     pub fn upgrade(&mut self, id: BuildingId) -> Result<(), String> {
-        let building = self.building(id).ok_or(NO_BUILDING)?;
-        self.check_region(Some(building.region))?;
-        let next = building.size.next();
-        let next = next.ok_or("It is as large as it can get.")?;
+        let Building {
+            kind, size, region, ..
+        } = *self.building(id).ok_or(NO_BUILDING)?;
+        self.check_region(Some(region))?;
+        let next = size.next().ok_or("It is as large as it can get.")?;
+        let news = News::new(self.player, Event::BuildingUpgraded { kind, size: next });
+        self.newsreel.push(news.about(id).in_region(Some(region)));
         for building in self.buildings.iter_mut().filter(|it| it.id == id) {
             building.size = next;
         }
@@ -787,6 +855,9 @@ impl Day {
             self.check_region(Some(region))?;
         }
         self.bridges.push(bridge);
+        let news = News::new(self.player, Event::BridgeBuilt);
+        let region = Some(bridge.regions[0]);
+        self.newsreel.push(news.about(bridge.id).in_region(region));
         Ok(())
     }
 
@@ -796,6 +867,11 @@ impl Day {
         self.check_region(Some(road.region))?;
         self.roads.retain(|it| Some(*it) != before);
         self.roads.push(road);
+        let event = match before {
+            Some(before) if before.kind != road.kind => Event::PathPaved,
+            _ => Event::RoadBuilt { kind: road.kind },
+        };
+        self.report_road(road, event);
         Ok(())
     }
 
@@ -814,6 +890,12 @@ impl Day {
                 "{name} is your only city. Found another one first."
             ));
         }
+        let event = Event::CityDestroyed {
+            name: name.clone(),
+            population: city.population,
+        };
+        let news = News::new(Some(country), event);
+        self.newsreel.push(news.about(id).in_region(region));
         self.cities.retain(|it| it.id != id);
         if let Some(region) = region.filter(|it| self.owner_of(*it).is_none()) {
             self.claims.push(Claim { region, country });
@@ -823,9 +905,13 @@ impl Day {
 
     /// Destroys a building, unless it belongs to another country.
     pub fn destroy_building(&mut self, id: BuildingId) -> Result<(), String> {
-        let building = self.building(id).ok_or(NO_BUILDING)?;
-        self.check_region(Some(building.region))?;
+        let Building {
+            kind, size, region, ..
+        } = *self.building(id).ok_or(NO_BUILDING)?;
+        self.check_region(Some(region))?;
         self.buildings.retain(|it| it.id != id);
+        let news = News::new(self.player, Event::BuildingDestroyed { kind, size });
+        self.newsreel.push(news.about(id).in_region(Some(region)));
         Ok(())
     }
 
@@ -833,13 +919,19 @@ impl Day {
     /// too, and so do these others that have no other way.
     pub fn destroy_bridge(&mut self, id: BridgeId, others: &[Road]) -> Result<(), String> {
         let bridge = self.bridges.iter().find(|it| it.id == id);
-        for region in bridge.ok_or("There is no such bridge.")?.regions {
+        let regions = bridge.ok_or("There is no such bridge.")?.regions;
+        for region in regions {
             self.check_region(Some(region))?;
         }
         self.bridges.retain(|it| it.id != id);
+        let count = self.roads.len();
         let ends_there = |it: &Road| it.ends.contains(&RoadEnd::Bridge(id));
         self.roads
             .retain(|it| !ends_there(it) && !others.contains(it));
+        let roads = count - self.roads.len();
+        let news = News::new(self.player, Event::BridgeDestroyed { roads });
+        let region = Some(regions[0]);
+        self.newsreel.push(news.about(id).in_region(region));
         Ok(())
     }
 
@@ -847,6 +939,7 @@ impl Day {
     pub fn destroy_road(&mut self, road: Road) -> Result<(), String> {
         self.check_region(Some(road.region))?;
         self.roads.retain(|it| *it != road);
+        self.report_road(road, Event::RoadDestroyed { kind: road.kind });
         Ok(())
     }
 
@@ -856,7 +949,19 @@ impl Day {
         self.check_region(Some(road.region))?;
         let piece = self.roads.iter_mut().find(|it| **it == road);
         piece.ok_or("There is no such road.")?.roadblock = place.map(Into::into);
+        let kind = road.kind;
+        let event = match place {
+            Some(_) => Event::RoadBlocked { kind },
+            None => Event::RoadOpened { kind },
+        };
+        self.report_road(road, event);
         Ok(())
+    }
+
+    /// Writes down what the player's country has done to a piece of a road. Those have no ids.
+    fn report_road(&mut self, road: Road, event: Event) {
+        let news = News::new(self.player, event);
+        self.newsreel.push(news.in_region(Some(road.region)));
     }
 }
 
@@ -1372,19 +1477,21 @@ pub mod tests {
         let mut day = founded();
         let (aldoria, mara) = (day.player.unwrap(), day.people[0].id);
         let there = Vec2::new(24.0, 61.0);
-        day.move_person(mara, there, MOVES - 29.98).unwrap();
+        day.move_person(mara, there, Some(8), MOVES - 29.98)
+            .unwrap();
         let person = day.person(mara).unwrap();
         assert_eq!((person.place, person.moves), (Some(there.into()), 30.0));
 
         let before = day.clone();
-        let error = day.move_person(mara, SPOT, 30.5).unwrap_err();
+        let error = day.move_person(mara, SPOT, None, 30.5).unwrap_err();
         assert_eq!(error, "Mara Voss can't get that far today.");
         let tom = day.add_person("Tom Hale", "King", "Monarch").unwrap();
         // They aren't anywhere yet.
-        assert!(day.move_person(tom, SPOT, 1.0).is_err());
-        assert!(day.move_person(PersonId::new(), SPOT, 1.0).is_err());
+        assert!(day.move_person(tom, SPOT, None, 1.0).is_err());
+        let nobody = PersonId::new();
+        assert!(day.move_person(nobody, SPOT, None, 1.0).is_err());
         day.found_country("Borduria", CountryColor::ALL[0]).unwrap();
-        let error = day.move_person(mara, SPOT, 1.0).unwrap_err();
+        let error = day.move_person(mara, SPOT, None, 1.0).unwrap_err();
         assert_eq!(error, "Only Aldoria can send Mara Voss somewhere.");
         assert_eq!(day.people[0], before.people[0]);
 
@@ -1392,7 +1499,7 @@ pub mod tests {
         day.choose_country(aldoria).unwrap();
         let mut next = day.next();
         assert_eq!(next.person(mara).unwrap().moves, MOVES);
-        next.move_person(mara, SPOT, MOVES).unwrap();
+        next.move_person(mara, SPOT, None, MOVES).unwrap();
         assert_eq!(next.person(mara).unwrap().moves, 0.0);
 
         // In older files, everybody has all of them.
@@ -1408,7 +1515,162 @@ pub mod tests {
         let today = founded();
         let tomorrow = today.next();
         assert_eq!(tomorrow.date, today.date.next());
-        let date = today.date;
-        assert_eq!(Day { date, ..tomorrow }, today);
+        // The news of a day stays with it.
+        assert_eq!(tomorrow.newsreel, [News::new(None, Event::DayBegan)]);
+        let (date, newsreel) = (today.date, today.newsreel.clone());
+        assert_eq!(
+            Day {
+                date,
+                newsreel,
+                ..tomorrow
+            },
+            today
+        );
+    }
+
+    /// What the newsreel says about everything that has happened since it was this long.
+    fn news_since(day: &Day, before: usize) -> Vec<String> {
+        let news = day.newsreel[before..].iter();
+        news.map(|it| it.headline(day)).collect()
+    }
+
+    #[test]
+    fn everything_that_happens_is_in_the_newsreel() {
+        let mut day = founded();
+        let region = GROUND.region.unwrap();
+        let aldoria = day.player.unwrap();
+        let (mara, port) = (day.people[0].id, day.cities[0].id);
+        assert_eq!(
+            news_since(&day, 0),
+            [
+                "The nation of Aldoria is founded",
+                "Monarch is a new type of title",
+                "Queen Mara Voss joins Aldoria",
+                "Aldoria founds Port Aldor, a city of 10,000 people",
+                "Mara Voss arrives",
+            ]
+        );
+
+        let mut count = day.newsreel.len();
+        let mut expect = |day: &Day, expected: &[&str]| {
+            assert_eq!(news_since(day, count), expected);
+            count = day.newsreel.len();
+        };
+        day.claim_region(5).unwrap();
+        expect(&day, &["Aldoria claims a region"]);
+        assert_eq!(day.newsreel.last().unwrap().region, Some(5));
+        let well = day.build(BuildingKind::OilWell, SPOT, 0.0, 5).unwrap();
+        day.upgrade(well).unwrap();
+        day.destroy_building(well).unwrap();
+        expect(
+            &day,
+            &[
+                "Aldoria builds an oil well",
+                "Aldoria upgrades the oil well to medium",
+                "Aldoria destroys the medium oil well",
+            ],
+        );
+        day.move_person(mara, SPOT, Some(5), 12.34).unwrap();
+        expect(&day, &["Mara Voss travels, using 13 moves"]);
+
+        let bridge = Bridge {
+            id: BridgeId::new(),
+            x: 12.0,
+            y: 34.0,
+            ahead: [1.0, 0.0],
+            width: 1.0,
+            reach: 1.0,
+            regions: [region, 5],
+        };
+        day.build_bridge(bridge).unwrap();
+        let ends = [RoadEnd::Middle, RoadEnd::Bridge(bridge.id)];
+        let path = Road::new(RoadKind::Path, region, ends);
+        let road = Road::new(RoadKind::Paved, region, ends);
+        day.build_road(path, None).unwrap();
+        day.build_road(road, Some(path)).unwrap();
+        day.block_road(road, Some(SPOT)).unwrap();
+        let blocked = day.roads[0];
+        day.block_road(blocked, None).unwrap();
+        day.destroy_road(road).unwrap();
+        day.build_road(path, None).unwrap();
+        day.destroy_bridge(bridge.id, &[]).unwrap();
+        expect(
+            &day,
+            &[
+                "Aldoria builds a bridge",
+                "Aldoria builds a path",
+                "Aldoria paves a path",
+                "Aldoria blocks a road",
+                "Aldoria opens a road again",
+                "Aldoria destroys a road",
+                "Aldoria builds a path",
+                "Aldoria destroys a bridge, and 1 road with it",
+            ],
+        );
+
+        let color = CountryColor::ALL[1];
+        day.found_country("Borduria", color).unwrap();
+        let borduria = day.player.unwrap();
+        day.choose_country(aldoria).unwrap();
+        day.recolor(aldoria, CountryColor::ALL[2]).unwrap();
+        day.assign_person(mara, borduria).unwrap();
+        day.assign_city(port, borduria).unwrap();
+        expect(
+            &day,
+            &[
+                "The nation of Borduria is founded",
+                "The player switches from Aldoria to Borduria",
+                "The player switches from Borduria to Aldoria",
+                "Aldoria changes its color",
+                "Mara Voss leaves Aldoria for Borduria",
+                "Port Aldor passes from Aldoria to Borduria",
+            ],
+        );
+
+        // It isn't news when nothing is different, or when something isn't possible.
+        day.choose_country(aldoria).unwrap();
+        day.recolor(aldoria, CountryColor::ALL[2]).unwrap();
+        day.assign_person(mara, borduria).unwrap();
+        day.assign_city(port, borduria).unwrap();
+        assert!(day.claim_region(region).is_err());
+        assert!(day.destroy_city(port).is_err());
+        assert!(day.build_road(road, None).is_err());
+        expect(&day, &[]);
+        day.choose_country(borduria).unwrap();
+        day.destroy_city(port).unwrap();
+        expect(
+            &day,
+            &[
+                "The player switches from Aldoria to Borduria",
+                "Borduria destroys Port Aldor, a city of 10,000 people",
+            ],
+        );
+    }
+
+    #[test]
+    fn the_newsreel_is_easy_to_understand_for_other_programs() {
+        let mut day = founded();
+        let mine = day.build(BuildingKind::IronMine, SPOT, 0.0, 5).unwrap();
+        day.newsreel.last_mut().unwrap().place = Some("west of Port Aldor".into());
+        let mut json = serde_json::to_value(&day).unwrap();
+        assert_eq!(serde_json::from_value::<Day>(json.clone()).unwrap(), day);
+        let expected = serde_json::json!({
+            "subject": mine,
+            "country": day.player,
+            "region": 5,
+            "place": "west of Port Aldor",
+            "type": "building_built",
+            "kind": "iron_mine",
+            "size": "small",
+        });
+        assert_eq!(json["newsreel"][5], expected);
+        let expected = serde_json::json!({ "type": "day_began" });
+        let next = serde_json::to_value(day.next()).unwrap();
+        assert_eq!(next["newsreel"], serde_json::json!([expected]));
+
+        // Older files have none.
+        json.as_object_mut().unwrap().remove("newsreel").unwrap();
+        let old: Day = serde_json::from_value(json).unwrap();
+        assert!(old.newsreel.is_empty());
     }
 }
