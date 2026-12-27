@@ -20,7 +20,7 @@ use crate::{
     calendar::Date,
     data_folder,
     day::{self, Bridge, Day, Place, RoadEnd},
-    ground, json,
+    forts, ground, json,
     news::{Event, News, place_name},
     production::Order,
     supply,
@@ -135,6 +135,7 @@ impl Game {
     ) -> Result<T, String> {
         let mut day = self.day.clone();
         let result = change(&mut day)?;
+        forts::turn_out(&self.day, &mut day);
         supply::report(&self.day, &mut day);
         self.name_places(&mut day, self.day.newsreel.len());
         json::write(&day_file(&self.folder, day.date), &day).map_err(not_saved)?;

@@ -1,6 +1,7 @@
 //! What there is to know about a building that isn't in a city, such as a mine or a barracks. It
 //! shows all sizes, and this is where the player upgrades it to the next one. `orders.rs` has the
-//! part about the military units that some of them make.
+//! part about the military units that some of them make, and `garrison.rs` the one about those who
+//! are in a fort.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -16,12 +17,16 @@ use crate::{
     cards::{Notice, column, spawn_end},
     daily::output,
     day::{BuildingKind, BuildingSize, Country},
-    dialogs::{Close, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
+    dialogs::{Close, grouped, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
+    forts,
     game::Game,
+    garrison::{self, GarrisonPlugin},
     ids::BuildingId,
     news::counted,
     orders::{self, OrdersPlugin},
+    siege_switch,
     stock::Stock,
+    subject::Subject,
     supply, tiles,
 };
 
@@ -48,7 +53,7 @@ pub struct BuildingDialogPlugin;
 impl Plugin for BuildingDialogPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Pictures>()
-            .add_plugins(OrdersPlugin)
+            .add_plugins((OrdersPlugin, GarrisonPlugin))
             .add_systems(
                 Update,
                 (show_state, show_condition)
@@ -91,6 +96,7 @@ pub fn pictures(kind: BuildingKind) -> Vec<&'static [u8]> {
         BuildingKind::ArcheryRange => files!("archery_range": "medium" "large"),
         BuildingKind::Stable => files!("stables": "medium" "large"),
         BuildingKind::Shipyard => files!("shipyard": "medium" "large"),
+        BuildingKind::Fort => files!("fort": "medium" "large"),
     }
 }
 
@@ -175,14 +181,24 @@ pub fn open(
         card.spawn(scrolling(0.0))
             .insert(list)
             .with_children(|list| {
-                if building.kind.is_military() {
+                if building.kind == BuildingKind::Fort {
+                    garrison::spawn_garrison(list, id);
+                    siege_switch::spawn_siege(list, Subject::Building(id));
+                } else if building.kind.is_military() {
                     orders::spawn_orders(list, id);
-                    let below = Node {
+                }
+                if building.kind.is_military() {
+                    let above = if building.kind == BuildingKind::Fort {
+                        18.0
+                    } else {
+                        0.0
+                    };
+                    let around = Node {
                         flex_shrink: 0.0,
-                        margin: UiRect::bottom(px(9)),
+                        margin: UiRect::vertical(px(9)).with_top(px(above)),
                         ..default()
                     };
-                    list.spawn((bold("Size", 15.0, PAPER), below));
+                    list.spawn((bold("Size", 15.0, PAPER), around));
                 }
                 list.spawn(tiles::grid(NARROWEST, GAP))
                     .with_children(|grid| {
@@ -339,6 +355,10 @@ fn show_state(
             ("The upgrade after that", MUTED)
         };
         words.0 = match output(building.kind, *size) {
+            _ if building.kind == BuildingKind::Fort => {
+                let room = grouped(forts::room(*size).into());
+                format!("{state}\nRoom for {room}")
+            }
             Stock::NOTHING => state.into(),
             stock => format!("{state}\n{} a day", stock.in_words()),
         };

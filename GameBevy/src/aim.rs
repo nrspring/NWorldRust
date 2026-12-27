@@ -211,8 +211,8 @@ fn show_ring(
         (Some(Err(_)), Some(cursor)) if ground::is_on_map(&map, cursor) => {
             Some(ring(cursor, BAD_RING, BAD))
         }
-        // What the next click destroys, where it puts a roadblock or takes one away, where a
-        // militia would be trained, or where the next click sends somebody.
+        // What the next click destroys, where it puts a roadblock or takes one away, the building
+        // that somebody is dragged onto, or where the next click sends somebody.
         _ => match (destroying.ring(), blocking.spot()) {
             (Some((center, reach)), _) => Some(ring(center, reach, BAD)),
             (_, Some((place, false))) => Some(ring(place, roadblocks::RING, BAD)),

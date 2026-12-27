@@ -89,6 +89,29 @@ pub enum Event {
         gone: u32,
         members: u32,
     },
+    FortBesieged {
+        size: BuildingSize,
+    },
+    FortRelieved {
+        size: BuildingSize,
+    },
+    /// Nothing is left for those inside.
+    FortStarved {
+        size: BuildingSize,
+    },
+    /// Somebody has gone into a fort.
+    FortEntered {
+        name: String,
+        /// For example "Queen" or "with 500 archers".
+        what: String,
+    },
+    FortLeft {
+        name: String,
+    },
+    /// They had to come out, because the fort is gone or belongs to others now.
+    FortLost {
+        name: String,
+    },
     CountryFounded,
     CountryRecolored {
         from: CountryColor,
@@ -282,6 +305,7 @@ impl News {
         let country = name_of(self.country);
         let place = self.place.as_ref();
         let place = place.map_or(String::new(), |it| format!(" {it}"));
+        let small = |size: &BuildingSize| size.name().to_lowercase();
         match &self.event {
             Event::DayBegan => format!("{} begins", new_day(day.date)),
             Event::IncomeCame { stock } => format!("{country} takes in {}", stock.in_words()),
@@ -329,6 +353,21 @@ impl News {
                 let left = grouped((*members).into());
                 format!("{name}, under siege, loses {gone} and falls to {left}")
             }
+            Event::FortBesieged { size } => {
+                format!("The {} fort{place} is put under siege", small(size))
+            }
+            Event::FortRelieved { size } => {
+                format!("The siege of the {} fort{place} is lifted", small(size))
+            }
+            Event::FortStarved { size } => {
+                let size = small(size);
+                format!("The {size} fort{place}, under siege, is out of supplies")
+            }
+            Event::FortEntered { name, what } => {
+                format!("{name}, {what}, goes into the fort{place}")
+            }
+            Event::FortLeft { name } => format!("{name} comes out of the fort{place}"),
+            Event::FortLost { name } => format!("{name} has to leave the fort{place}"),
             Event::CountryFounded => format!("The nation of {country} is founded"),
             Event::CountryRecolored { .. } => format!("{country} changes its color"),
             Event::PlayerChanged { from } => {
@@ -396,11 +435,11 @@ impl News {
             }
             Event::BuildingBuilt { kind, .. } => format!("{country} builds {}{place}", kind.one()),
             Event::BuildingUpgraded { kind, size } => {
-                let size = size.name().to_lowercase();
+                let size = small(size);
                 format!("{country} upgrades the {}{place} to {size}", kind.noun())
             }
             Event::BuildingDestroyed { kind, size } => {
-                let size = size.name().to_lowercase();
+                let size = small(size);
                 format!("{country} destroys the {size} {}{place}", kind.noun())
             }
             Event::BuildingOffline { kind } => format!("The {}{place} goes offline", kind.noun()),
@@ -489,7 +528,7 @@ pub fn people(count: u32) -> String {
 pub fn counted(count: usize, noun: &str) -> String {
     match count {
         1 => format!("1 {noun}"),
-        _ => format!("{count} {noun}s"),
+        _ => format!("{} {noun}s", grouped(count as u64)),
     }
 }
 

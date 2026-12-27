@@ -90,7 +90,8 @@ fn lines(today: &Day, tomorrow: &Day) -> Vec<Line> {
                 ready.push(format!("{} {}", grouped((*members).into()), kind.noun()));
             }
             Event::ShipLaunched { kind, .. } => ready.push(kind.noun()),
-            Event::CityShrank { .. }
+            Event::FortStarved { .. }
+            | Event::CityShrank { .. }
             | Event::TroopShrank { .. }
             | Event::TroopUnpaid { .. }
             | Event::ShipUnpaid { .. }

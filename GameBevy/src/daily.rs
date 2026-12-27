@@ -4,7 +4,8 @@
 //! 2. Troops are trained and ships are done (`production.rs`).
 //! 3. The cities pay taxes, and the buildings in the regions deliver what they take from the land,
 //!    as long as there is a way to a city (`supply.rs`).
-//! 4. Cities and troops under siege lose some of their people (`siege.rs`).
+//! 4. Cities and troops under siege lose some of their people (`siege.rs`). Those in a fort under
+//!    siege live on its supplies (`forts.rs`).
 //! 5. Troops and ships are paid. If there aren't enough coins, some of them leave.
 //! 6. The other cities grow.
 //! 7. Everybody has all of their moves again.
@@ -52,7 +53,8 @@ pub fn output(kind: BuildingKind, size: BuildingSize) -> Stock {
         BuildingKind::Barracks
         | BuildingKind::ArcheryRange
         | BuildingKind::Stable
-        | BuildingKind::Shipyard => {}
+        | BuildingKind::Shipyard
+        | BuildingKind::Fort => {}
     }
     stock
 }
@@ -116,6 +118,7 @@ impl Day {
         next.finish_work();
         next.collect_income();
         next.suffer_sieges(self);
+        next.use_supplies();
         next.pay_units();
         next.grow_cities();
         next.rest();
@@ -270,6 +273,7 @@ mod tests {
             place: SPOT.into(),
             moves: 0.0,
             under_siege: false,
+            fort: None,
         });
         id
     }

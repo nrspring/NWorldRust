@@ -10,6 +10,7 @@ use world_view_bevy::{map::Mineral, roads::RoadKind};
 use crate::{
     calendar::Date,
     colors::CountryColor,
+    forts::Siege,
     ids::{BridgeId, BuildingId, CityId, CountryId, PersonId, TitleTypeId},
     names::{self, LONG, SHORT},
     news::{Event, News},
@@ -108,6 +109,10 @@ pub struct Person {
     /// How many moves they have left today.
     #[serde(default = "all_moves")]
     pub moves: f32,
+    /// The fort that they are in, if there is one. They aren't on the map then, and `place` is
+    /// where they have gone in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fort: Option<BuildingId>,
 }
 
 fn all_moves() -> f32 {
@@ -180,12 +185,15 @@ pub struct Building {
     pub heading: f32,
     /// The region there, as the map has it. There is never more than one of each kind in it.
     pub region: u16,
-    /// What it is making at the moment. Only those for military units do that.
+    /// What it is making at the moment. Only those that train troops or build ships do that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<Work>,
     /// How many days ago it was new. `wear.rs` says how long it lasts.
     #[serde(default)]
     pub worn: u32,
+    /// Of all buildings, only a fort can be under siege.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub siege: Option<Siege>,
 }
 
 impl Building {
@@ -194,7 +202,8 @@ impl Building {
     }
 }
 
-/// There is one for each resource that the land has, and one for each kind of military units.
+/// There is one for each resource that the land has, one for each kind of military units, and one
+/// where those are safe.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BuildingKind {
@@ -213,10 +222,12 @@ pub enum BuildingKind {
     Stable,
     /// For warships and transports.
     Shipyard,
+    /// `forts.rs` says who can be inside.
+    Fort,
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Sawmill,
         Self::Quarry,
         Self::IronMine,
@@ -226,6 +237,7 @@ impl BuildingKind {
         Self::ArcheryRange,
         Self::Stable,
         Self::Shipyard,
+        Self::Fort,
     ];
 
     pub fn name(self) -> &'static str {
@@ -239,6 +251,7 @@ impl BuildingKind {
             Self::ArcheryRange => "Archery range",
             Self::Stable => "Stable",
             Self::Shipyard => "Shipyard",
+            Self::Fort => "Fort",
         }
     }
 
@@ -251,7 +264,7 @@ impl BuildingKind {
     pub fn one(self) -> String {
         let article = match self {
             Self::Sawmill | Self::Quarry | Self::SulphurMine => "a",
-            Self::Barracks | Self::Stable | Self::Shipyard => "a",
+            Self::Barracks | Self::Stable | Self::Shipyard | Self::Fort => "a",
             Self::IronMine | Self::OilWell | Self::ArcheryRange => "an",
         };
         format!("{article} {}", self.noun())
@@ -269,6 +282,7 @@ impl BuildingKind {
             Self::ArcheryRange => "Archery ranges",
             Self::Stable => "Stables",
             Self::Shipyard => "Shipyards",
+            Self::Fort => "Forts",
         }
     }
 
@@ -278,7 +292,9 @@ impl BuildingKind {
             Self::Sawmill | Self::Quarry | Self::IronMine | Self::SulphurMine | Self::OilWell => {
                 false
             }
-            Self::Barracks | Self::ArcheryRange | Self::Stable | Self::Shipyard => true,
+            Self::Barracks | Self::ArcheryRange | Self::Stable | Self::Shipyard | Self::Fort => {
+                true
+            }
         }
     }
 
@@ -659,6 +675,7 @@ impl Day {
             country,
             place: None,
             moves: MOVES,
+            fort: None,
         });
         Ok(id)
     }
@@ -757,6 +774,7 @@ impl Day {
             region,
             work: None,
             worn: 0,
+            siege: None,
         });
         Ok(id)
     }
@@ -765,9 +783,16 @@ impl Day {
     /// then.
     pub fn upgrade(&mut self, id: BuildingId) -> Result<(), String> {
         let Building {
-            kind, size, region, ..
+            kind,
+            size,
+            region,
+            siege,
+            ..
         } = *self.building(id).ok_or(NO_BUILDING)?;
         self.check_region(Some(region))?;
+        if siege.is_some() {
+            return Err("It can't be upgraded while it is under siege.".into());
+        }
         let next = size.next().ok_or("It is as large as it can get.")?;
         let news = News::new(self.player, Event::BuildingUpgraded { kind, size: next });
         self.newsreel.push(news.about(id).in_region(Some(region)));

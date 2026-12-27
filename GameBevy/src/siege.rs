@@ -1,5 +1,6 @@
 //! Cities and troops under siege. The player says which ones are, and when that is over. As long as
-//! it lasts, they lose some of their people whenever a day ends, and a city doesn't grow.
+//! it lasts, they lose some of their people whenever a day ends, and a city doesn't grow. For the
+//! troops in a fort, that only begins when it has nothing left for them. `forts.rs` is about that.
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -8,7 +9,7 @@ use std::{
 
 use crate::{
     calendar::Date,
-    day::Day,
+    day::{Building, Day},
     ids::{CityId, SomeId, TroopId},
     news::{Event, News, city_of},
     troops::Troop,
@@ -66,14 +67,16 @@ impl Day {
 
     /// The same for a troop. Nobody gets to those who are inside of a building.
     pub fn set_troop_siege(&mut self, id: TroopId, under_siege: bool) -> Result<(), String> {
-        let is_inside = self.training_of(id).is_some();
+        let is_trained = self.training_of(id).is_some();
         let troop = self.troops.iter_mut().find(|it| it.id == id);
         let troop = troop.ok_or("There is no such troop.")?;
-        if is_inside {
+        let inside = match troop.fort {
+            Some(_) => Some("in a fort"),
+            None => is_trained.then_some("in training"),
+        };
+        if let Some(inside) = inside {
             let name = &troop.name;
-            return Err(format!(
-                "{name} is in training, and can't be besieged there."
-            ));
+            return Err(format!("{name} is {inside}, and can't be besieged there."));
         }
         if mem::replace(&mut troop.under_siege, under_siege) != under_siege {
             let what = format!("with {}", troop.what());
@@ -84,9 +87,13 @@ impl Day {
         Ok(())
     }
 
-    /// Whether a troop loses members because of a siege. As long as it is trained, it doesn't.
+    /// Whether a troop loses members because of a siege. As long as it is trained, it doesn't, and
+    /// neither does it in a fort that still has something for it.
     pub fn is_besieged(&self, troop: &Troop) -> bool {
-        troop.under_siege && self.training_of(troop.id).is_none()
+        match troop.fort {
+            Some(fort) => self.building(fort).is_some_and(Building::is_starved),
+            None => troop.under_siege && self.training_of(troop.id).is_none(),
+        }
     }
 
     /// What a day of all sieges takes. `before` is how that day has ended: nobody gets to those who

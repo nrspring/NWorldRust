@@ -1,7 +1,7 @@
 //! Something on the map that the player can click on and ask about.
 
 use crate::{
-    day::{Building, Country, Day},
+    day::{Building, BuildingKind, Country, Day},
     dialogs::{Fact, grouped},
     ids::{BuildingId, CityId, CountryId},
     stock::Stock,
@@ -25,7 +25,8 @@ pub struct About<'a> {
     pub facts: Vec<Fact>,
     /// Why it doesn't do what it is there for. That matters even more.
     pub trouble: Option<&'static str>,
-    /// Whether it is under siege. Buildings and people never are, and neither are ships.
+    /// Whether it is under siege. People never are, and neither are ships. Of the buildings, only
+    /// forts can be.
     pub is_besieged: bool,
 }
 
@@ -61,15 +62,17 @@ impl Subject {
                     Err(_) if building.wear().is_out() => Some("Worn out"),
                     Err(_) => Some("Offline"),
                 };
+                let first = match building.kind {
+                    BuildingKind::Fort => Some(("Garrison", day.garrison_in_words(building))),
+                    _ => work_fact(day, building),
+                };
+                let size = ("Size", building.size.name().into());
                 About {
                     name: building.kind.name(),
                     country: day.owner_of(building.region),
-                    facts: work_facts(day, building)
-                        .into_iter()
-                        .chain([("Size", building.size.name().into())])
-                        .collect(),
+                    facts: first.into_iter().chain([size]).collect(),
                     trouble,
-                    is_besieged: false,
+                    is_besieged: building.siege.is_some(),
                 }
             }
         })
@@ -94,8 +97,14 @@ impl Subject {
     }
 
     /// Whether the player can put it under siege.
-    pub fn can_be_besieged(self) -> bool {
-        matches!(self, Self::City(_) | Self::Unit(Unit::Troop(_)))
+    pub fn can_be_besieged(self, day: &Day) -> bool {
+        match self {
+            Self::City(_) | Self::Unit(Unit::Troop(_)) => true,
+            Self::Unit(Unit::Person(_) | Unit::Ship(_)) => false,
+            Self::Building(id) => day
+                .building(id)
+                .is_some_and(|it| it.kind == BuildingKind::Fort),
+        }
     }
 
     /// Puts it under siege, or lifts the siege.
@@ -103,7 +112,10 @@ impl Subject {
         match self {
             Self::City(id) => day.set_city_siege(id, is_besieged),
             Self::Unit(Unit::Troop(id)) => day.set_troop_siege(id, is_besieged),
-            _ => Err("Only cities and troops can be under siege.".into()),
+            Self::Building(id) => day.set_fort_siege(id, is_besieged),
+            Self::Unit(Unit::Person(_) | Unit::Ship(_)) => {
+                Err("Only cities, forts and troops can be under siege.".into())
+            }
         }
     }
 }
@@ -145,7 +157,7 @@ fn pay_fact(coins: u64) -> Fact {
 }
 
 /// What a building is making at the moment, and how long that takes.
-fn work_facts(day: &Day, building: &Building) -> Option<Fact> {
+fn work_fact(day: &Day, building: &Building) -> Option<Fact> {
     let left = building.work?.time_left(day.date);
     Some((day.product_of(building)?, format!("Ready in {left}")))
 }

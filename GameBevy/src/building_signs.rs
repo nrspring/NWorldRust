@@ -1,6 +1,7 @@
 //! The signs over buildings that there is something to say about, as long as they aren't too far
 //! away. What is offline has a spinning red triangle over it, and what is busy says what it is
-//! making and how long that still takes.
+//! making and how long that still takes. A fort says how many are inside, and also has a triangle
+//! while it is under siege.
 
 use bevy::{prelude::*, text::LineBreak};
 use world_view_bevy::{
@@ -15,7 +16,9 @@ use world_view_bevy::{
 use crate::{
     alert::{self, Alert},
     buildings::Structure,
-    day::Day,
+    cards::column,
+    day::{BuildingKind, Day},
+    dialogs::grouped,
     game::Game,
     ids::BuildingId,
     people::PeopleSigns,
@@ -62,7 +65,14 @@ impl Plugin for BuildingSignsPlugin {
 /// What a sign says.
 #[derive(Component, Clone, Debug, PartialEq)]
 enum Message {
-    Offline,
+    /// Only the triangle.
+    Alert,
+    Garrison {
+        /// How many people are in the fort.
+        inside: String,
+        /// Whether there is a triangle as well.
+        is_alert: bool,
+    },
     Busy {
         /// For example "Light troops" and "3 days".
         what: &'static str,
@@ -78,12 +88,32 @@ struct Signs(Vec<(BuildingId, Message)>);
 
 fn find_signs(game: Res<Game>, mut signs: ResMut<Signs>) {
     let day = game.day();
-    signs.0 = busy(day).collect();
+    let offline = supply::cut_off(day);
+    signs.0 = busy(day).chain(garrisons(day)).collect();
     // What is worn out still ends what it is busy with.
-    let mut offline = supply::cut_off(day);
-    offline.retain(|id| signs.0.iter().all(|it| it.0 != *id));
-    let offline = offline.into_iter().map(|it| (it, Message::Offline));
+    let offline = offline.into_iter();
+    let offline: Vec<_> = offline
+        .filter(|id| signs.0.iter().all(|it| it.0 != *id))
+        .map(|it| (it, Message::Alert))
+        .collect();
     signs.0.extend(offline);
+}
+
+/// The forts that somebody is in, or that are under siege.
+fn garrisons(day: &Day) -> impl Iterator<Item = (BuildingId, Message)> {
+    let buildings = day.buildings.iter();
+    let forts = buildings.filter(|it| it.kind == BuildingKind::Fort);
+    forts.filter_map(|fort| {
+        let is_alert = fort.siege.is_some() || fort.wear().is_out();
+        let message = match day.count_garrison(fort.id) {
+            0 => is_alert.then_some(Message::Alert)?,
+            inside => Message::Garrison {
+                inside: grouped(inside.into()),
+                is_alert,
+            },
+        };
+        Some((fort.id, message))
+    })
 }
 
 fn busy(day: &Day) -> impl Iterator<Item = (BuildingId, Message)> {
@@ -120,8 +150,8 @@ fn spawn_sign(
 ) {
     // The icon has some space below the triangle.
     let (color, space) = match message {
-        Message::Offline => (alert::RED, alert::BELOW),
-        Message::Busy { .. } => (BRASS, 0.0),
+        Message::Alert => (alert::RED, alert::BELOW),
+        Message::Garrison { .. } | Message::Busy { .. } => (BRASS, 0.0),
     };
     let stem = Node {
         flex_shrink: 0.0,
@@ -133,15 +163,38 @@ fn spawn_sign(
     let anchor = (Anchor(id), message.clone(), signs::anchor());
     layer.spawn(anchor).with_children(|anchor| {
         match message {
-            Message::Offline => _ = anchor.spawn((Plate, alert::icon(alert))),
-            Message::Busy { what, left, share } => spawn_busy(anchor, what, left, *share),
+            Message::Alert => _ = anchor.spawn((Plate, alert::icon(alert))),
+            Message::Garrison { inside, is_alert } => {
+                let whole = Node {
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::Center,
+                    ..column(signs::ABOVE - alert::BELOW)
+                };
+                let whole = (Plate, whole, Pickable::IGNORE);
+                anchor.spawn(whole).with_children(|whole| {
+                    if *is_alert {
+                        whole.spawn(alert::icon(alert));
+                    }
+                    let words = ("Garrison", inside.as_str());
+                    whole
+                        .spawn(plate())
+                        .with_children(|it| spawn_words(it, words));
+                });
+            }
+            Message::Busy { what, left, share } => {
+                anchor.spawn((Plate, plate())).with_children(|plate| {
+                    spawn_words(plate, (what, left));
+                    progress::spawn_bar(plate, *share, 3.0);
+                });
+            }
         }
         anchor.spawn((Stem, stem, color, Pickable::IGNORE));
     });
 }
 
-fn spawn_busy(anchor: &mut ChildSpawnerCommands, what: &str, left: &str, share: f32) {
-    let plate = Node {
+/// The box that words are in.
+fn plate() -> impl Bundle {
+    let node = Node {
         flex_shrink: 0.0,
         flex_direction: FlexDirection::Column,
         row_gap: px(4),
@@ -150,28 +203,27 @@ fn spawn_busy(anchor: &mut ChildSpawnerCommands, what: &str, left: &str, share: 
         border_radius: BorderRadius::all(px(8)),
         ..default()
     };
+    (
+        node,
+        BackgroundColor(INK.with_alpha(0.9)),
+        BorderColor::all(BRASS.with_alpha(0.45)),
+        BoxShadow::new(Color::BLACK.with_alpha(0.35), px(0), px(2), px(0), px(7)),
+        Pickable::IGNORE,
+    )
+}
+
+/// What it is about, and next to that how much or how long.
+fn spawn_words(plate: &mut ChildSpawnerCommands, (what, value): (&str, &str)) {
     let row = Node {
         column_gap: px(7),
         align_items: AlignItems::Center,
         ..default()
     };
     let line = TextLayout::linebreak(LineBreak::NoWrap);
-    anchor
-        .spawn((
-            Plate,
-            plate,
-            BackgroundColor(INK.with_alpha(0.9)),
-            BorderColor::all(BRASS.with_alpha(0.45)),
-            BoxShadow::new(Color::BLACK.with_alpha(0.35), px(0), px(2), px(0), px(7)),
-            Pickable::IGNORE,
-        ))
-        .with_children(|plate| {
-            plate.spawn((row, Pickable::IGNORE)).with_children(|row| {
-                row.spawn((text(what, 12.0, MUTED), line, Pickable::IGNORE));
-                row.spawn((bold(left, 12.0, PAPER), line, Pickable::IGNORE));
-            });
-            progress::spawn_bar(plate, share, 3.0);
-        });
+    plate.spawn((row, Pickable::IGNORE)).with_children(|row| {
+        row.spawn((text(what, 12.0, MUTED), line, Pickable::IGNORE));
+        row.spawn((bold(value, 12.0, PAPER), line, Pickable::IGNORE));
+    });
 }
 
 /// Puts the signs over their buildings, and takes away those that aren't right anymore.
@@ -220,8 +272,8 @@ fn show_signs(
             continue;
         };
         let size = match message {
-            Message::Offline => alert::TRIANGLE,
-            Message::Busy { .. } => {
+            Message::Alert => alert::TRIANGLE,
+            Message::Garrison { .. } | Message::Busy { .. } => {
                 let mut plates = parts.iter().filter_map(|it| plates.get(it).ok());
                 let plate = plates.next();
                 plate.map_or(Vec2::ZERO, |it| it.size() * it.inverse_scale_factor())
@@ -270,9 +322,10 @@ mod tests {
     use crate::{
         buildings::tests::building_app,
         data_folder::tests::Folder,
-        day::{BuildingKind, Road, RoadEnd, tests::SPOT},
+        day::{Road, RoadEnd, tests::SPOT},
         dialogs::tests::words_in,
         founding::tests::day,
+        units::Unit,
     };
 
     fn change(app: &mut App, change: &dyn Fn(&mut Day) -> Result<(), String>) {
@@ -370,5 +423,39 @@ mod tests {
         assert_eq!(signs(&mut app), [(id, vec![])]);
         change(&mut app, &Day::repair_everything);
         assert!(signs(&mut app).is_empty());
+    }
+
+    #[test]
+    fn forts_say_how_many_are_inside() {
+        let folder = Folder::new("fort-signs");
+        let mut app = building_app(&folder);
+        change(&mut app, &|day| {
+            day.choose_country(day.countries[0].id)?;
+            day.cities[0].population = 10_000;
+            let region = day.cities[0].region.unwrap();
+            day.build(BuildingKind::Fort, Vec2::new(30.0, 100.0), 3.0, region)?;
+            day.raise_militia(day.cities[0].id, 1_000, SPOT).map(|_| ())
+        });
+        let id = day(&app).buildings[0].id;
+        let alerts = |app: &mut App| {
+            let world = app.world_mut();
+            let mut icons = world.query::<&MaterialNode<Alert>>();
+            icons.iter(world).count()
+        };
+        // An empty one is just there, like other buildings.
+        assert!(signs(&mut app).is_empty());
+        let before = alerts(&mut app);
+        change(&mut app, &|day| day.set_fort_siege(id, true));
+        assert_eq!(signs(&mut app), [(id, vec![])]);
+        assert_eq!(alerts(&mut app), before + 1);
+        let militia = Unit::Troop(day(&app).troops[0].id);
+        change(&mut app, &|day| {
+            day.enter_fort(militia, id, day.cities[0].region)
+        });
+        let words = vec![(id, vec!["Garrison".to_owned(), "1,000".into()])];
+        assert_eq!(signs(&mut app), words);
+        change(&mut app, &|day| day.set_fort_siege(id, false));
+        assert_eq!(signs(&mut app), words);
+        assert!(alerts(&mut app) <= before);
     }
 }

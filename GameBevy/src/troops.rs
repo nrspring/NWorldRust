@@ -8,7 +8,7 @@ use crate::{
     calendar::Date,
     day::{BuildingKind, BuildingSize, MOVES, Place},
     dialogs::grouped,
-    ids::{CityId, CountryId, TroopId},
+    ids::{BuildingId, CityId, CountryId, TroopId},
     stock::Stock,
     units::Means,
 };
@@ -47,13 +47,17 @@ pub struct Troop {
     /// The city that they are from, and the day when it raised them.
     pub city: CityId,
     pub raised: Date,
-    /// Where they are. While they are trained, it is where they will come out of the building.
+    /// Where they are. While they are trained, it is where they will come out of the building, and
+    /// while they are in a fort, it is where they have gone in.
     pub place: Place,
     /// How many moves they have left today.
     pub moves: f32,
     /// `siege.rs` says what that means. Files from before there were sieges don't have this.
     #[serde(default)]
     pub under_siege: bool,
+    /// The fort that they are in, if there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fort: Option<BuildingId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

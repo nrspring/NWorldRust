@@ -39,7 +39,7 @@ use crate::{
 
 /// How wide the dialog is, how wide a tile in it at least, and what is between them, in window
 /// pixels.
-const WIDTH: f32 = 1160.0;
+const WIDTH: f32 = 900.0;
 const NARROWEST: f32 = 146.0;
 const GAP: f32 = 12.0;
 
@@ -81,6 +81,7 @@ enum Item {
 /// is enough room for that, and then every row has the same number of items.
 const GROUPS: [(&str, &[Item]); 4] = [
     ("Transport", &[Item::Road, Item::Path, Item::Bridge]),
+    ("Population", &[Item::City, Item::Individual]),
     (
         "Military",
         &[
@@ -88,9 +89,9 @@ const GROUPS: [(&str, &[Item]); 4] = [
             Item::Building(BuildingKind::ArcheryRange),
             Item::Building(BuildingKind::Stable),
             Item::Building(BuildingKind::Shipyard),
+            Item::Building(BuildingKind::Fort),
         ],
     ),
-    ("Population", &[Item::City, Item::Individual]),
     (
         "Industry",
         &[
@@ -136,6 +137,7 @@ impl Item {
                 BuildingKind::ArcheryRange => "For archers, in one of your own regions",
                 BuildingKind::Stable => "For cavalry, in one of your own regions",
                 BuildingKind::Shipyard => "For ships, on the coast of your own regions",
+                BuildingKind::Fort => "Keeps troops safe, in one of your own regions",
             },
         }
     }
@@ -348,7 +350,7 @@ fn open(
 
     let size = Node {
         width: px(WIDTH),
-        max_height: percent(86),
+        max_height: percent(90),
         padding: UiRect::all(px(24)),
         ..column(16.0)
     };

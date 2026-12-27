@@ -70,7 +70,7 @@ pub fn reach(kind: BuildingKind) -> f32 {
         BuildingKind::Quarry => 2.0,
         BuildingKind::IronMine | BuildingKind::SulphurMine => 2.3,
         BuildingKind::OilWell => 1.8,
-        BuildingKind::Barracks => 2.7,
+        BuildingKind::Barracks | BuildingKind::Fort => 2.7,
         BuildingKind::ArcheryRange | BuildingKind::Stable | BuildingKind::Shipyard => 2.3,
     }
 }
@@ -137,6 +137,7 @@ fn model_name(kind: BuildingKind, size: BuildingSize) -> String {
         BuildingKind::ArcheryRange => "archery_range",
         BuildingKind::Stable => "stables",
         BuildingKind::Shipyard => "shipyard",
+        BuildingKind::Fort => "fort",
     };
     let size = match size {
         BuildingSize::Small => "small",
@@ -955,7 +956,8 @@ pub mod tests {
         assert_eq!(names[14], "large_oil_well");
         assert_eq!(names[15], "medium_barracks");
         assert_eq!(names[22], "large_shipyard");
-        assert_eq!(names.len(), 23);
+        assert_eq!(names[23], "medium_fort");
+        assert_eq!(names.len(), 25);
         let count = names.iter().collect::<HashSet<_>>().len();
         assert_eq!(count, names.len());
     }

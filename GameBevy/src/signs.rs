@@ -17,7 +17,7 @@ pub const STEM: f32 = 22.0;
 pub const SPACE: f32 = 5.0;
 
 /// How far the triangle is above the name, in window pixels.
-const ABOVE: f32 = 4.0;
+pub const ABOVE: f32 = 4.0;
 
 /// The box with the name, and what is above it.
 #[derive(Component)]

@@ -5,10 +5,9 @@
 use bevy::{
     input_focus::{FocusCause, InputFocus},
     prelude::*,
-    ui::Checked,
-    ui_widgets::{Activate, ValueChange},
+    ui_widgets::Activate,
 };
-use world_view_bevy::widgets::{MUTED, PAPER, bold, scroll_area, switch_for, text};
+use world_view_bevy::widgets::{MUTED, PAPER, bold, scroll_area, text};
 
 use crate::{
     cards::{Notice, column},
@@ -19,6 +18,7 @@ use crate::{
     },
     game::Game,
     raising::{self, RaisingPlugin},
+    siege_switch::{self, SiegeSwitchPlugin},
     subject::Subject,
     units::Unit,
 };
@@ -31,12 +31,13 @@ pub struct SubjectDialogPlugin;
 
 impl Plugin for SubjectDialogPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(RaisingPlugin).add_systems(
-            Update,
-            show_subject
-                .run_if(any_with_component::<SubjectDialog>)
-                .run_if(resource_exists::<Game>),
-        );
+        app.add_plugins((RaisingPlugin, SiegeSwitchPlugin))
+            .add_systems(
+                Update,
+                show_subject
+                    .run_if(any_with_component::<SubjectDialog>)
+                    .run_if(resource_exists::<Game>),
+            );
     }
 }
 
@@ -47,10 +48,6 @@ pub struct SubjectDialog(Subject);
 /// What has everything that can be different after a change.
 #[derive(Component)]
 struct Details;
-
-/// The switch that puts it under siege.
-#[derive(Component)]
-struct SiegeSwitch;
 
 pub fn open(commands: &mut Commands, day: &Day, subject: Subject) {
     let size = Node {
@@ -70,8 +67,13 @@ pub fn open(commands: &mut Commands, day: &Day, subject: Subject) {
             ..column(18.0)
         };
         card.spawn((Details, details));
-        if subject.can_be_besieged() {
-            spawn_siege(card, subject);
+        if subject.can_be_besieged(day) {
+            let around = Node {
+                flex_direction: FlexDirection::Column,
+                ..below(18.0)
+            };
+            card.spawn(around)
+                .with_children(|part| siege_switch::spawn_siege(part, subject));
         }
         if let Subject::City(city) = subject {
             raising::spawn_raising(card, city);
@@ -89,40 +91,6 @@ pub fn open(commands: &mut Commands, day: &Day, subject: Subject) {
         });
         spawn_close(card);
     });
-}
-
-/// The part with the switch for a siege.
-fn spawn_siege(card: &mut ChildSpawnerCommands, subject: Subject) {
-    let part = Node {
-        flex_shrink: 0.0,
-        margin: UiRect::top(px(18)),
-        ..column(0.0)
-    };
-    let words = match subject {
-        Subject::City(_) => "While this is on, it loses 5 to 10 percent of its people each day.",
-        _ => "While this is on, they lose 5 to 10 percent of their members each day.",
-    };
-    card.spawn(part).with_children(|part| {
-        let name = bold("Under siege", 15.0, PAPER);
-        let mut switch = part.spawn((SiegeSwitch, switch_for(name, "")));
-        // Its name is right above the words, and there is some space around it for the cursor.
-        switch
-            .entry::<Node>()
-            .and_modify(|mut node| node.margin = UiRect::horizontal(px(-9)));
-        switch.observe(besiege);
-        part.spawn(text(words, 13.0, MUTED));
-    });
-}
-
-fn besiege(
-    change: On<ValueChange<bool>>,
-    dialog: Single<&SubjectDialog>,
-    mut game: ResMut<Game>,
-    mut notice: Single<&mut Text, With<Notice>>,
-) {
-    let SubjectDialog(subject) = **dialog;
-    let result = game.change(|day| subject.set_siege(day, change.value));
-    notice.0 = result.err().unwrap_or_default();
 }
 
 fn hint(subject: Subject, countries: usize) -> &'static str {
@@ -161,7 +129,6 @@ fn show_subject(
     dialog: Single<Ref<SubjectDialog>>,
     rows: Query<(Entity, &CountryRow)>,
     details: Single<Entity, With<Details>>,
-    switch: Option<Single<Entity, With<SiegeSwitch>>>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
@@ -172,13 +139,6 @@ fn show_subject(
         commands.trigger(Close);
         return;
     };
-    if let Some(switch) = switch {
-        let mut switch = commands.entity(*switch);
-        match about.is_besieged {
-            true => _ = switch.insert(Checked),
-            false => _ = switch.remove::<Checked>(),
-        }
-    }
     let row = light_row(&rows, about.country.map(|it| it.id), &mut commands);
     if let Some(row) = row.filter(|_| dialog.is_added()) {
         focus.set(row, FocusCause::Navigated);
@@ -194,6 +154,7 @@ fn show_subject(
 
 #[cfg(test)]
 mod tests {
+    use bevy::{ui::Checked, ui_widgets::ValueChange};
     use world_view_bevy::models::TeamColor;
 
     use super::*;
@@ -205,6 +166,7 @@ mod tests {
         founding::tests::{app, day, press_on_map},
         game::tests::founded_game,
         people::{Somebody, tests::load_figures},
+        siege_switch::SiegeSwitch,
         signs::SiegeIcon,
         towns::NameSign,
     };

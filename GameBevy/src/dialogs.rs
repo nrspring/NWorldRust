@@ -219,9 +219,12 @@ pub fn spawn_tiles(dialog: &mut ChildSpawnerCommands, narrowest: f32, facts: Vec
         row_gap: px(10),
         ..default()
     };
+    let shares = narrowest < 190.0;
     let tile = Node {
         min_width: px(narrowest),
-        flex_grow: if narrowest < 190.0 { 1.0 } else { 0.0 },
+        // Those in a row are as wide as each other, whatever is in them.
+        flex_basis: if shares { px(narrowest) } else { auto() },
+        flex_grow: if shares { 1.0 } else { 0.0 },
         padding: UiRect::axes(px(15), px(12)),
         border: UiRect::all(px(1)),
         border_radius: BorderRadius::all(px(9)),

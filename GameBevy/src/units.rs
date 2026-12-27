@@ -9,7 +9,7 @@ use world_view_bevy::map::WorldMap;
 use crate::{
     day::{Day, MOVES, Person},
     ground,
-    ids::{CountryId, PersonId, ShipId, SomeId, TroopId},
+    ids::{BuildingId, CountryId, PersonId, ShipId, SomeId, TroopId},
     news::{Event, News},
     ships::{Ship, ShipKind},
     troops::Troop,
@@ -88,6 +88,8 @@ pub struct Info<'a> {
     pub country: CountryId,
     /// Where they are on the map, unless they aren't there.
     pub place: Option<Vec2>,
+    /// The fort that they are in instead.
+    pub fort: Option<BuildingId>,
     /// How many moves they have left today, and how many they get for each day.
     pub moves: f32,
     pub all_moves: f32,
@@ -111,7 +113,11 @@ impl<'a> From<&'a Person> for Info<'a> {
             name: &person.name,
             what: person.title.clone(),
             country: person.country,
-            place: person.place.map(Vec2::from),
+            place: person
+                .place
+                .filter(|_| person.fort.is_none())
+                .map(Vec2::from),
+            fort: person.fort,
             moves: person.moves,
             all_moves: MOVES,
             is_besieged: false,
@@ -130,6 +136,7 @@ impl<'a> From<&'a Ship> for Info<'a> {
             what: ship.kind.name().into(),
             country: ship.country,
             place: Some(ship.place.into()),
+            fort: None,
             moves: ship.moves,
             all_moves: MOVES,
             is_besieged: false,
@@ -145,13 +152,14 @@ impl<'a> From<&'a Ship> for Info<'a> {
 
 impl Day {
     fn info_of<'a>(&self, troop: &'a Troop) -> Info<'a> {
-        let is_inside = self.training_of(troop.id).is_some();
+        let is_inside = troop.fort.is_some() || self.training_of(troop.id).is_some();
         Info {
             unit: Unit::Troop(troop.id),
             name: &troop.name,
             what: troop.what(),
             country: troop.country,
             place: (!is_inside).then(|| troop.place.into()),
+            fort: troop.fort,
             moves: troop.moves,
             all_moves: troop.kind.moves(),
             is_besieged: self.is_besieged(troop),
