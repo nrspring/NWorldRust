@@ -77,6 +77,15 @@ impl Look {
         Self::of_people(kind.model())
     }
 
+    pub fn of_ship(kind: ShipKind, heading: f32) -> Self {
+        let (model, size) = kind.model();
+        Self {
+            model,
+            size,
+            heading,
+        }
+    }
+
     const fn of_people(model: &'static str) -> Self {
         Self {
             model,
@@ -158,7 +167,6 @@ impl<'a> From<&'a Person> for Info<'a> {
 
 impl<'a> From<&'a Ship> for Info<'a> {
     fn from(ship: &'a Ship) -> Self {
-        let (model, size) = ship.kind.model();
         Self {
             unit: Unit::Ship(ship.id),
             name: &ship.name,
@@ -172,11 +180,7 @@ impl<'a> From<&'a Ship> for Info<'a> {
             all_moves: MOVES,
             is_besieged: false,
             means: Means::Water(ship.kind),
-            look: Look {
-                model,
-                size,
-                heading: ship.heading,
-            },
+            look: Look::of_ship(ship.kind, ship.heading),
         }
     }
 }

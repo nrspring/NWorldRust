@@ -134,6 +134,10 @@ pub enum Event {
         /// For example "1,200 people in 3 units".
         what: String,
     },
+    /// The same for a whole fleet.
+    FleetDropped {
+        ships: usize,
+    },
     /// Nobody is in it anymore.
     ArmyEnded {
         name: String,
@@ -401,6 +405,10 @@ impl News {
             Event::ArmyLeft { name, army } => format!("{name} leaves {army}"),
             Event::ArmyDropped { name, what } => {
                 format!("{name}, {what}, appears out of nowhere{place}")
+            }
+            Event::FleetDropped { ships } => {
+                let ships = counted(*ships, "ship");
+                format!("A fleet of {country}, {ships}, appears out of nowhere{place}")
             }
             Event::ArmyEnded { name } => format!("{name} breaks up"),
             Event::CountryFounded => format!("The nation of {country} is founded"),

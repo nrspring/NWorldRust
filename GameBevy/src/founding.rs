@@ -6,7 +6,7 @@
 //! `placing.rs` for that of the leader. Everything that the player builds later goes the same way:
 //! `build_dialog.rs` begins with it, and `roads.rs` and `buildings.rs` are for what isn't there at
 //! the beginning. `destroying.rs` is for the opposite, `roadblocks.rs` for closing roads,
-//! and `army_drop.rs` for a cheat.
+//! and `army_drop.rs` and `fleet_drop.rs` for cheats.
 //! Another country that the player founds later only needs a name and a color.
 
 use bevy::{
@@ -39,6 +39,7 @@ use crate::{
     destroying::DestroyingPlugin,
     dialogs::DialogKeys,
     flag::{Cloth, spawn_large_flag},
+    fleet_drop::FleetDropPlugin,
     game::Game,
     ids::{self, PersonId},
     names::{LONG, SHORT, initials},
@@ -56,7 +57,8 @@ impl Plugin for FoundingPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((CardsPlugin, AimPlugin))
             .add_plugins((SitePlugin, PlacingPlugin, RoadsPlugin, BuildingsPlugin))
-            .add_plugins((RoadblocksPlugin, DestroyingPlugin, ArmyDropPlugin))
+            .add_plugins((RoadblocksPlugin, DestroyingPlugin))
+            .add_plugins((ArmyDropPlugin, FleetDropPlugin))
             .init_resource::<Founding>()
             .add_systems(
                 Update,
@@ -101,6 +103,8 @@ pub enum Step {
     Building(BuildingKind),
     /// Clicking on the map where a whole army should appear. That is a cheat.
     DropArmy,
+    /// The same for a whole fleet.
+    DropFleet,
     /// Clicking on roads that should have a roadblock, or none anymore. This goes on until the
     /// player has had enough.
     Roadblock,
@@ -119,9 +123,19 @@ impl Step {
             | Self::Bridge
             | Self::Building(_)
             | Self::DropArmy
+            | Self::DropFleet
             | Self::Roadblock
             | Self::Destroy => true,
         }
+    }
+
+    /// Whether something is going to be right where the player clicks. The next click shows on the
+    /// map then, or why nothing can be there.
+    pub fn has_aim(self) -> bool {
+        matches!(
+            self,
+            Self::Site | Self::Place(_) | Self::Building(_) | Self::DropArmy | Self::DropFleet
+        )
     }
 
     /// What the player has to do next to begin with everything.

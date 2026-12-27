@@ -40,7 +40,7 @@ impl Plugin for PlacingPlugin {
     }
 }
 
-/// The figure at the cursor. It is also there for an army that a cheat drops.
+/// The figure at the cursor. It is also there for an army or a fleet that a cheat drops.
 #[derive(Component)]
 pub struct Preview;
 

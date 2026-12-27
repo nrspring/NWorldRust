@@ -33,6 +33,7 @@ mod destroying;
 mod dialogs;
 mod dragging;
 mod flag;
+mod fleet_drop;
 mod footer;
 mod forecast;
 mod formations;

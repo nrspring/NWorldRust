@@ -31,7 +31,7 @@ const BESIDE: [f32; 5] = [1.9, 2.9, 4.0, 5.2, 6.5];
 
 /// How far troops are from each other at least, and ships, in map pixels.
 const APART: f32 = 1.3;
-const SHIPS_APART: f32 = 3.2;
+pub const SHIPS_APART: f32 = 3.2;
 
 /// How far apart the places are where somebody looks for the edge of a city, in map pixels, and how
 /// many of them there are at most.

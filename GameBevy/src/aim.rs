@@ -20,6 +20,7 @@ use crate::{
     day::Day,
     destroying::Destroying,
     dragging::Dragging,
+    fleet_drop,
     founding::{Founding, Step},
     game::Game,
     ground,
@@ -106,6 +107,7 @@ impl Aim {
             Step::Site => Some(site::middle_near(map, day, cursor)),
             Step::Place(_) => Some(placing::spot_at(map, day, cursor)),
             Step::DropArmy => Some(army_drop::spot_at(map, cursor)),
+            Step::DropFleet => Some(fleet_drop::spot_at(map, day, cursor)),
             Step::Building(kind) => {
                 let spot = buildings::spot_at(map, day, surroundings, kind, cursor, deposit);
                 Some(spot)
@@ -164,11 +166,7 @@ fn take_aim(
     surroundings: Surroundings,
     mut aim: ResMut<Aim>,
 ) {
-    let is_wanted = matches!(
-        founding.step,
-        Some(Step::Site | Step::Place(_) | Step::Building(_) | Step::DropArmy)
-    );
-    let is_wanted = is_wanted && pointer.is_on_map();
+    let is_wanted = founding.step.is_some_and(Step::has_aim) && pointer.is_on_map();
     let place = is_wanted.then(|| pointer.place(&viewpoint, &map)).flatten();
     let cursor = place.map(Vec3::xz);
     // This takes a moment, so it only happens when something is different.
@@ -209,6 +207,7 @@ fn show_ring(
         Some(Step::Site) => site::RING,
         Some(Step::Building(kind)) => buildings::ring(kind),
         Some(Step::DropArmy) => army_drop::RING,
+        Some(Step::DropFleet) => fleet_drop::RING,
         _ => placing::RING,
     };
     mark.set_if_neq(Mark(match (&aim.place, aim.cursor) {

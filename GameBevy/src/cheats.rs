@@ -7,6 +7,7 @@ use world_view_bevy::widgets::{Look, MUTED, PAPER, button, chevron_up, popup, te
 use crate::{
     army_drop,
     cards::column,
+    fleet_drop,
     founding::{Founding, Step},
     game::Game,
     menus::{Menu, ShowMenus, spawn_menu},
@@ -28,15 +29,17 @@ impl Plugin for CheatsPlugin {
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum Cheat {
     DropArmy,
+    DropFleet,
 }
 
 impl Cheat {
     /// In the order in which they are in the menu.
-    const ALL: [Self; 1] = [Self::DropArmy];
+    const ALL: [Self; 2] = [Self::DropArmy, Self::DropFleet];
 
     fn name(self) -> &'static str {
         match self {
             Self::DropArmy => "Drop an army",
+            Self::DropFleet => "Drop a fleet",
         }
     }
 
@@ -44,6 +47,7 @@ impl Cheat {
     fn what(self) -> String {
         match self {
             Self::DropArmy => army_drop::contents(),
+            Self::DropFleet => fleet_drop::contents(),
         }
     }
 
@@ -51,6 +55,7 @@ impl Cheat {
     fn step(self) -> Step {
         match self {
             Self::DropArmy => Step::DropArmy,
+            Self::DropFleet => Step::DropFleet,
         }
     }
 }
@@ -142,24 +147,39 @@ mod tests {
         let folder = Folder::new("cheats");
         drop(founded_game(&folder));
         let mut app = cheat_app(&folder);
-        assert!(!menu(&mut app).is_locked);
-        menu(&mut app).is_open = true;
-        app.update();
-        let entity = find::<Cheat>(&mut app);
-        assert_eq!(
-            words_in(&mut app, entity),
-            [
-                "Drop an army",
-                "1,000 light troops, 500 heavy troops\n300 light cavalry, 100 heavy cavalry\n\
-                 500 archers, 200 long archers"
-            ]
-        );
-        app.world_mut().trigger(Activate { entity });
-        app.update();
-        assert_eq!(step(&app), Some(Step::DropArmy));
-        assert!(!menu(&mut app).is_open);
-        // They can choose another cheat instead.
-        assert!(!menu(&mut app).is_locked);
+        for (cheat, step_of_it, words) in [
+            (
+                Cheat::DropArmy,
+                Step::DropArmy,
+                [
+                    "Drop an army",
+                    "1,000 light troops, 500 heavy troops\n300 light cavalry, 100 heavy cavalry\n\
+                     500 archers, 200 long archers",
+                ],
+            ),
+            (
+                Cheat::DropFleet,
+                Step::DropFleet,
+                [
+                    "Drop a fleet",
+                    "Open sea: 2 large warships, 4 medium warships\n\
+                     Coast: 2 large warships, 2 medium warships, 2 frigates",
+                ],
+            ),
+        ] {
+            // The player can also choose the next one instead of the first.
+            assert!(!menu(&mut app).is_locked);
+            menu(&mut app).is_open = true;
+            app.update();
+            let world = app.world_mut();
+            let mut cheats = world.query::<(Entity, &Cheat)>();
+            let (entity, _) = cheats.iter(world).find(|it| *it.1 == cheat).unwrap();
+            assert_eq!(words_in(&mut app, entity), words);
+            app.world_mut().trigger(Activate { entity });
+            app.update();
+            assert_eq!(step(&app), Some(step_of_it));
+            assert!(!menu(&mut app).is_open);
+        }
         press_on_map(&mut app, KeyCode::Escape);
         assert_eq!(step(&app), None);
 

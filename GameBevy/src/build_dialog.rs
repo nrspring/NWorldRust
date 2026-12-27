@@ -244,6 +244,7 @@ fn busy_with(step: Option<Step>, day: &Day) -> Option<String> {
         Step::Place(id) => format!("Placing {}", day.person(id)?.name),
         Step::Building(kind) => format!("Building {}", kind.one()),
         Step::DropArmy => "Dropping an army".into(),
+        Step::DropFleet => "Dropping a fleet".into(),
         Step::Roadblock => "Blocking roads".into(),
         Step::Destroy => "Destroying".into(),
         Step::Country | Step::Person | Step::CityName => return None,
@@ -294,9 +295,7 @@ fn show_problem(
     trouble: Single<(&mut Text, &mut TextColor), With<Trouble>>,
 ) {
     let why = match founding.step {
-        Some(Step::Site | Step::Place(_) | Step::Building(_) | Step::DropArmy)
-            if game.day().missing().is_none() =>
-        {
+        Some(step) if step.has_aim() && game.day().missing().is_none() => {
             aim.place.as_ref().and_then(|it| it.as_ref().err())
         }
         Some(Step::Destroy) => destroying.trouble(),
