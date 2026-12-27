@@ -1,9 +1,9 @@
-//! Battles. Each has a map of its own, with nothing but the region where both sides have met
+//! Battles. Each has a map of its own, with nothing but the region where all sides have met
 //! (`battle_scene.rs`). While there is one, the rest of the game waits: the saved game, the map of
 //! the world and everything that keeps track of them are put aside, so nothing can change them.
 //! They come back when the player leaves.
 //!
-//! Nothing is decided in a battle yet. Both sides only stand there and look at each other.
+//! Nothing is decided in a battle yet. All sides only stand there and look at each other.
 
 use std::mem;
 
@@ -30,8 +30,7 @@ use crate::{
     founding::Founding,
     game::Game,
     ground,
-    ids::CountryId,
-    meetings::{Meeting, MeetingsPlugin, meetings, spawn_swords},
+    meetings::{self, Meeting, MeetingsPlugin, meetings, spawn_swords},
     news::{counted, people, place_name},
     units::Unit,
 };
@@ -56,8 +55,8 @@ impl Plugin for BattlePlugin {
 /// What the player wants.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Change {
-    /// A battle in this region against this country.
-    Begin(RegionId, CountryId),
+    /// A battle in this region, against everybody else who is there.
+    Begin(RegionId),
     /// To go back to the map of the world.
     End,
 }
@@ -98,7 +97,7 @@ fn use_key(keys: Keys, mut next: ResMut<Next>) {
 
 fn change(world: &mut World) {
     match world.resource_mut::<Next>().0.take() {
-        Some(Change::Begin(region, enemy)) => _ = begin(world, region, enemy),
+        Some(Change::Begin(region)) => _ = begin(world, region),
         Some(Change::End) => _ = end(world),
         None => {}
     }
@@ -106,7 +105,7 @@ fn change(world: &mut World) {
 
 /// Begins a battle. Without a result, everything stays as it is: there is nobody to fight against
 /// anymore, or the player is busy with something else.
-fn begin(world: &mut World, region: RegionId, enemy: CountryId) -> Option<()> {
+fn begin(world: &mut World, region: RegionId) -> Option<()> {
     let is_busy = world.resource::<Founding>().step.is_some();
     let mut dialogs = world.query_filtered::<(), With<Dialog>>();
     if is_busy || dialogs.iter(world).next().is_some() {
@@ -116,7 +115,7 @@ fn begin(world: &mut World, region: RegionId, enemy: CountryId) -> Option<()> {
     let map = world.get_resource::<WorldMap>()?;
     let day = world.get_resource::<Game>()?.day();
     let mut all = meetings(day, map).into_iter();
-    let meeting = all.find(|it| it.region == region && it.countries[1] == enemy)?;
+    let meeting = all.find(|it| it.region == region)?;
     let scene = Scene::new(day, map, &meeting)?;
     let bar = Bar::new(day, map, &meeting);
 
@@ -191,10 +190,13 @@ fn show_world_ui(world: &mut World, is_shown: bool) {
     }
 }
 
+/// If there are more sides than this, there is no room in the header for how strong each is.
+const MOST_STRENGTHS: usize = 4;
+
 /// What the header says during a battle.
 struct Bar {
     title: String,
-    sides: [Side; 2],
+    sides: Vec<Side>,
 }
 
 struct Side {
@@ -207,12 +209,12 @@ struct Side {
 impl Bar {
     fn new(day: &Day, map: &WorldMap, meeting: &Meeting) -> Self {
         let region = meeting.region.raw();
-        let middle = meeting.places[0].midpoint(meeting.places[1]);
-        let middle = ground::middles(map).get(&region).copied().unwrap_or(middle);
+        let middle = ground::middles(map).get(&region).copied();
+        let middle = middle.unwrap_or(meeting.middle());
         let place = place_name(&day.cities, region, middle);
-        let side = |number: usize| {
-            let country = day.country_by(meeting.countries[number]);
-            let units = units_of(day, &meeting.units[number]);
+        let side = |side: &meetings::Side| {
+            let country = day.country_by(side.country);
+            let units = units_of(day, &side.units);
             Side {
                 name: country.map_or(String::new(), |it| it.name.clone()),
                 color: country.map_or(CountryColor::numbered(9), |it| it.color),
@@ -227,7 +229,7 @@ impl Bar {
         };
         Self {
             title: place.map_or("Battle".into(), |it| format!("Battle {it}")),
-            sides: [side(0), side(1)],
+            sides: meeting.sides.iter().map(side).collect(),
         }
     }
 
@@ -273,18 +275,28 @@ impl Bar {
                 bar.spawn(title)
                     .with_child((text(self.title, 13.0, MUTED), line()));
                 bar.spawn(row(14.0)).with_children(|middle| {
-                    let [own, other] = self.sides;
-                    middle.spawn(row(8.0)).with_children(|side| {
-                        side.spawn(small_flag(own.color, 13.0));
-                        side.spawn((bold(own.name, 13.0, PAPER), line()));
-                        side.spawn((text(own.strength, 13.0, MUTED), line()));
-                    });
-                    spawn_swords(middle, 17.0);
-                    middle.spawn(row(8.0)).with_children(|side| {
-                        side.spawn((text(other.strength, 13.0, MUTED), line()));
-                        side.spawn((bold(other.name, 13.0, PAPER), line()));
-                        side.spawn(small_flag(other.color, 13.0));
-                    });
+                    let count = self.sides.len();
+                    for (number, it) in self.sides.into_iter().enumerate() {
+                        if number > 0 {
+                            spawn_swords(middle, 17.0);
+                        }
+                        // If there are two, the flags are at both ends.
+                        let direction = match (count, number) {
+                            (2, 1) => FlexDirection::RowReverse,
+                            _ => FlexDirection::Row,
+                        };
+                        let row = Node {
+                            flex_direction: direction,
+                            ..row(8.0)
+                        };
+                        middle.spawn(row).with_children(|side| {
+                            side.spawn(small_flag(it.color, 13.0));
+                            side.spawn((bold(it.name, 13.0, PAPER), line()));
+                            if count <= MOST_STRENGTHS {
+                                side.spawn((text(it.strength, 13.0, MUTED), line()));
+                            }
+                        });
+                    }
                 });
                 bar.spawn(outer(JustifyContent::End)).with_children(|end| {
                     end.spawn(pill_button())
@@ -316,12 +328,13 @@ mod tests {
     use crate::{
         battle_scene::Combatant,
         data_folder::tests::Folder,
+        dialogs::tests::words_in,
         founding::{
             Step as Doing,
             tests::{app, day, map, press_on_map},
         },
         game::tests::founded_game,
-        meetings::tests::met,
+        meetings::tests::{met, met_with},
         people::Somebody,
         radial::Selected,
         subject::Subject,
@@ -329,7 +342,10 @@ mod tests {
 
     /// The game on a day on which there could be a battle, with what begins that.
     fn ready(folder: &Folder) -> (App, Change) {
-        let (day, [_, enemy]) = met();
+        ready_on(folder, met().0)
+    }
+
+    fn ready_on(folder: &Folder, day: Day) -> (App, Change) {
         let mut game = founded_game(folder);
         game.change(|it| {
             *it = day;
@@ -339,7 +355,7 @@ mod tests {
         let app = app(folder);
         let map = app.world().resource::<WorldMap>();
         let region = meetings(app.world().resource::<Game>().day(), map)[0].region;
-        (app, Change::Begin(region, enemy))
+        (app, Change::Begin(region))
     }
 
     fn go(app: &mut App, change: Change) {
@@ -371,7 +387,7 @@ mod tests {
         let center = app.world().resource::<Viewpoint>().shot().center;
 
         go(&mut app, begin);
-        let Change::Begin(region, _) = begin else {
+        let Change::Begin(region) = begin else {
             unreachable!()
         };
         assert!(!app.world().contains_resource::<Game>());
@@ -410,6 +426,25 @@ mod tests {
     }
 
     #[test]
+    fn a_battle_can_have_more_than_two_sides() {
+        let folder = Folder::new("battle-of-four");
+        let (mut app, begin) = ready_on(&folder, met_with(3).0);
+        app.world_mut().spawn((Header, Node::default()));
+        go(&mut app, begin);
+        assert!(!app.world().contains_resource::<Game>());
+        assert_eq!(count::<Combatant>(&mut app), 6);
+        let world = app.world_mut();
+        let mut bars = world.query_filtered::<Entity, With<Header>>();
+        let bar = bars.single(world).unwrap();
+        let words = words_in(&mut app, bar);
+        for name in ["Aldoria", "Borduria", "Country 1", "Country 2"] {
+            assert!(words.iter().any(|it| it == name), "{words:?}");
+        }
+        press_on_map(&mut app, KeyCode::Escape);
+        assert!(app.world().contains_resource::<Game>());
+    }
+
+    #[test]
     fn a_battle_only_begins_when_it_can() {
         let folder = Folder::new("no-battle");
         let (mut app, begin) = ready(&folder);
@@ -443,7 +478,9 @@ mod tests {
         let map = map();
         let bar = Bar::new(&day, &map, &meetings(&day, &map)[0]);
         assert_eq!(bar.title, "Battle near Port Aldor");
-        let [own, other] = &bar.sides;
+        let [own, other] = &bar.sides[..] else {
+            panic!("There are two sides.");
+        };
         assert_eq!((&*own.name, &*own.strength), ("Aldoria", "1,101 people"));
         assert_eq!((&*other.name, &*other.strength), ("Borduria", "500 people"));
         assert_eq!(strength(0, 1), "1 ship");

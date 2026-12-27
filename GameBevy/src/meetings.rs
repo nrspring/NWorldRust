@@ -1,10 +1,11 @@
-//! Where units of the player's country have met those of another one. A sign there offers a battle.
+//! Where units of the player's country have met those of others. A sign there offers a battle.
 //! `battle.rs` begins it when the player clicks on that.
 //!
-//! Both sides need somebody who can fight: a troop, an army with one, or a ship. Everybody else in
-//! the region comes along. Those who are in a fort or in training stay there.
+//! All countries in the region take part, each on a side of its own. They need somebody who can
+//! fight for that: a troop, an army with one, or a ship. Everybody else whom they have in the
+//! region comes along. Those who are in a fort or in training stay there.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, iter};
 
 use bevy::{prelude::*, text::LineBreak, ui_widgets::Activate};
 use world_view_bevy::{
@@ -65,16 +66,29 @@ impl Plugin for MeetingsPlugin {
     }
 }
 
-/// The units of two countries that are in the same region.
+/// The units of two or more countries that are in the same region.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Meeting {
     pub region: RegionId,
-    /// The player's country, and the other one.
-    pub countries: [CountryId; 2],
-    /// All units of both that are on the map there.
-    pub units: [Vec<Unit>; 2],
+    /// The first one is the player's country.
+    pub sides: Vec<Side>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Side {
+    pub country: CountryId,
+    /// All of its units that are on the map there.
+    pub units: Vec<Unit>,
     /// Where those are on average, as a map position.
-    pub places: [Vec2; 2],
+    pub place: Vec2,
+}
+
+impl Meeting {
+    /// The middle between all sides.
+    pub fn middle(&self) -> Vec2 {
+        let sum: Vec2 = self.sides.iter().map(|it| it.place).sum();
+        sum / self.sides.len() as f32
+    }
 }
 
 impl Info<'_> {
@@ -109,17 +123,18 @@ pub fn meetings(day: &Day, map: &WorldMap) -> Vec<Meeting> {
             continue;
         };
         let others = day.countries.iter().map(|it| it.id);
-        for enemy in others.filter(|it| *it != player && can_fight(*it)) {
-            let countries = [player, enemy];
-            found.push(Meeting {
-                region,
-                countries,
-                units: countries.map(|it| side(it).map(|it| it.0.unit).collect()),
-                places: countries.map(|it| {
-                    let sum: Vec2 = side(it).map(|it| it.1).sum();
-                    sum / side(it).count().max(1) as f32
-                }),
-            });
+        let others = others.filter(|it| *it != player && can_fight(*it));
+        let sides = iter::once(player).chain(others).map(|country| {
+            let sum: Vec2 = side(country).map(|it| it.1).sum();
+            Side {
+                country,
+                units: side(country).map(|it| it.0.unit).collect(),
+                place: sum / side(country).count() as f32,
+            }
+        });
+        let sides: Vec<_> = sides.collect();
+        if sides.len() > 1 {
+            found.push(Meeting { region, sides });
         }
     }
     found
@@ -127,16 +142,16 @@ pub fn meetings(day: &Day, map: &WorldMap) -> Vec<Meeting> {
 
 /// All of them that there are at the moment, with the colors of the countries.
 #[derive(Resource, Default, PartialEq)]
-struct Meetings(Vec<(Meeting, [CountryColor; 2])>);
+struct Meetings(Vec<(Meeting, Vec<CountryColor>)>);
 
 fn find_meetings(game: Res<Game>, map: Res<WorldMap>, mut all: ResMut<Meetings>) {
     let day = game.day();
-    let color = |id: CountryId| {
-        let country = day.country_by(id);
+    let color = |side: &Side| {
+        let country = day.country_by(side.country);
         country.map_or(CountryColor::numbered(9), |it| it.color)
     };
     let found = meetings(day, &map).into_iter();
-    let found = found.map(|it| (it.countries.map(color), it));
+    let found = found.map(|it| (it.sides.iter().map(color).collect(), it));
     all.set_if_neq(Meetings(found.map(|(colors, it)| (it, colors)).collect()));
 }
 
@@ -161,23 +176,19 @@ fn spawn_signs(all: Res<Meetings>, layer: Single<Entity, With<Layer>>, mut comma
         .despawn_children()
         .with_children(|layer| {
             for (meeting, colors) in &all.0 {
-                spawn_sign(layer, meeting, *colors);
+                spawn_sign(layer, meeting, colors);
             }
         });
 }
 
-fn spawn_sign(
-    layer: &mut ChildSpawnerCommands,
-    meeting: &Meeting,
-    [own, other]: [CountryColor; 2],
-) {
+fn spawn_sign(layer: &mut ChildSpawnerCommands, meeting: &Meeting, colors: &[CountryColor]) {
     let stem = Node {
         flex_shrink: 0.0,
         width: px(1.5),
         height: px(STEM),
         ..default()
     };
-    let change = Change::Begin(meeting.region, meeting.countries[1]);
+    let change = Change::Begin(meeting.region);
     layer
         .spawn((Sign(meeting.clone()), signs::anchor()))
         .with_children(|anchor| {
@@ -187,10 +198,14 @@ fn spawn_sign(
                 .and_modify(|mut node| node.flex_shrink = 0.0);
             pill.with_children(|pill| {
                 let line = TextLayout::linebreak(LineBreak::NoWrap);
-                pill.spawn((Detail, small_flag(own, 11.0)));
-                spawn_swords(pill, 15.0);
-                pill.spawn((Detail, bold("Battle", 13.0, PAPER), line));
-                pill.spawn((Detail, small_flag(other, 11.0)));
+                // The player's flag is on the left, and all others are on the right.
+                for (number, color) in colors.iter().enumerate() {
+                    if number == 1 {
+                        spawn_swords(pill, 15.0);
+                        pill.spawn((Detail, bold("Battle", 13.0, PAPER), line));
+                    }
+                    pill.spawn((Detail, small_flag(*color, 11.0)));
+                }
             })
             .observe(move |_: On<Activate>, mut next: ResMut<Next>| next.0 = Some(change));
             anchor.spawn((
@@ -244,7 +259,7 @@ pub fn spawn_swords(parent: &mut ChildSpawnerCommands, side: f32) {
         });
 }
 
-/// Puts the signs between the two sides, above all names. While somebody is still on their way, or
+/// Puts the signs between all sides, above all names. While somebody is still on their way, or
 /// the player is busy with something else, there is none.
 fn place_signs(
     viewpoint: Res<Viewpoint>,
@@ -267,9 +282,9 @@ fn place_signs(
     }
     let mut taken = names.0.clone();
     for (Sign(meeting), parts, mut transform, mut visibility) in &mut signs {
-        let middle = meeting.places[0].midpoint(meeting.places[1]);
+        let middle = meeting.middle();
         let place = middle.extend(height_at(&map, middle)).xzy();
-        let is_there = |it: &Somebody| meeting.units.iter().any(|side| side.contains(&it.0));
+        let is_there = |it: &Somebody| meeting.sides.iter().any(|side| side.units.contains(&it.0));
         let is_hidden = founding.step.is_some()
             || walking.iter().any(is_there)
             || !viewpoint.is_ahead(place)
@@ -328,6 +343,30 @@ pub mod tests {
         (day, [player, enemy])
     }
 
+    /// The same with this many other countries. The second one has 200 heavy troops in the south.
+    pub fn met_with(others: u32) -> (Day, Vec<CountryId>) {
+        let (mut day, countries) = met();
+        let mut countries = countries.to_vec();
+        for number in 1..others {
+            let name = format!("Country {number}");
+            day.found_country(&name, CountryColor::numbered(1 + number))
+                .unwrap();
+            let country = day.player.unwrap();
+            add_troop(&mut day, "Guards", TroopKind::HeavyTroops, 200);
+            let place = Vec2::new(95.0 - 25.0 * number as f32, 90.0);
+            if let Some(troop) = day.troops.last_mut() {
+                (troop.country, troop.place) = (country, place.into());
+            }
+            countries.push(country);
+        }
+        day.choose_country(countries[0]).unwrap();
+        (day, countries)
+    }
+
+    pub fn countries_in(meeting: &Meeting) -> Vec<CountryId> {
+        meeting.sides.iter().map(|it| it.country).collect()
+    }
+
     #[test]
     fn units_of_two_countries_can_fight_where_they_have_met() {
         let map = map();
@@ -336,18 +375,42 @@ pub mod tests {
         assert_eq!(found.len(), 1);
         let found = &found[0];
         assert_eq!(Some(found.region.raw()), HERE);
-        assert_eq!(found.countries, countries);
+        assert_eq!(countries_in(found), countries);
         let army = Unit::Army(day.armies[0].id);
         let leader = Unit::Person(day.people[0].id);
-        assert_eq!(found.units[0], [leader, army]);
-        assert_eq!(found.units[1], [Unit::Troop(day.troops[2].id)]);
-        assert!(found.places[0].x < 40.0 && found.places[1].x == 80.0);
+        let [own, other] = &found.sides[..] else {
+            panic!("{found:?}");
+        };
+        assert_eq!(own.units, [leader, army]);
+        assert_eq!(other.units, [Unit::Troop(day.troops[2].id)]);
+        assert!(own.place.x < 40.0 && other.place.x == 80.0);
 
         // It is the same battle for the others.
         let mut others = day.clone();
         others.choose_country(countries[1]).unwrap();
         let found = &meetings(&others, &map)[0];
-        assert_eq!(found.countries, [countries[1], countries[0]]);
+        assert_eq!(countries_in(found), [countries[1], countries[0]]);
+    }
+
+    #[test]
+    fn everybody_in_the_region_fights_in_the_same_battle() {
+        let map = map();
+        let (day, countries) = met_with(2);
+        let found = meetings(&day, &map);
+        assert_eq!(found.len(), 1);
+        assert_eq!(countries_in(&found[0]), countries);
+        // They are at 80, 60 and at 70, 90.
+        let own = found[0].sides[0].place;
+        let middle = (own + Vec2::new(150.0, 150.0)) / 3.0;
+        assert!(found[0].middle().distance(middle) < 0.01);
+        // Those who aren't there or can't fight don't take part.
+        let mut fewer = day.clone();
+        fewer.troops.pop();
+        assert_eq!(countries_in(&meetings(&fewer, &map)[0]), countries[..2]);
+        // Others can also fight without the player's country, but not on their screen.
+        let mut without = day.clone();
+        without.troops.retain(|it| it.country != countries[0]);
+        assert!(meetings(&without, &map).is_empty());
     }
 
     #[test]
@@ -405,12 +468,12 @@ pub mod tests {
         let there = signs(&mut app);
         assert_eq!(there.len(), 1);
         let (meeting, button) = &there[0];
-        assert_eq!(meeting.countries, countries);
+        assert_eq!(countries_in(meeting), countries);
         // The player is busy with something else when it is clicked on, so nothing happens.
         app.world_mut().resource_mut::<Founding>().step = Some(Doing::DropArmy);
         app.world_mut().trigger(Activate { entity: *button });
         let next = app.world().resource::<Next>().0;
-        assert_eq!(next, Some(Change::Begin(meeting.region, countries[1])));
+        assert_eq!(next, Some(Change::Begin(meeting.region)));
         app.update();
         assert!(app.world().contains_resource::<Game>());
         assert!(app.world().resource::<Next>().0.is_none());

@@ -1,5 +1,5 @@
 //! What there is to see in a battle: the region where it is, a lot larger than on the map of the
-//! world, with everything that is built there, and the units of both sides. The units of an army
+//! world, with everything that is built there, and the units of all sides. The units of an army
 //! are there one by one, each with a figure and a name of its own.
 //!
 //! All of that is only a picture of the saved game. Nothing in here changes anything in it.
@@ -16,6 +16,7 @@ use world_view_bevy::{
     map::{self, WorldMap},
     markers::Markers,
     models::{MakesRoom, Model, Shape},
+    region::RegionId,
     roads::Bridge,
     sight::is_behind_land,
     widgets::WithTheMap,
@@ -24,7 +25,7 @@ use world_view_bevy::{
 use crate::{
     alert,
     battle::ForBattle,
-    battle_lines::{Field, Fighter},
+    battle_lines::{Field, Fighter, Formation, ways_out},
     buildings,
     colors::CountryColor,
     day::{Building, BuildingKind, City, Day},
@@ -38,17 +39,22 @@ use crate::{
 };
 
 /// How far the view is tilted at first, as an angle from straight down. The player's side is in
-/// front then, and the other one behind it.
+/// front then, and the others behind it.
 const TILT: f32 = 64.0 * PI / 180.0;
 
-/// How much of the map is in view then from the upper to the lower edge, compared to how far the
-/// two sides are apart, and to how wide they are. That is at least this much, in map pixels.
-const APART: f32 = 1.05;
-const WIDE: f32 = 0.8;
+/// How much of the map is in view then from the upper to the lower edge, compared to how deep and
+/// how wide the space is that everybody takes up. There is some more in front of and behind that,
+/// and at least this much altogether, in map pixels.
+const DEEP: f32 = 0.75;
+const WIDE: f32 = 0.88;
+const MORE: f32 = 14.0;
 const CLOSEST: f32 = 36.0;
 
-/// How far the middle of the window is on the way from the player's side to the other one.
+/// How far the middle of the window is on the way from those in front to those at the back. It is
+/// at least this far behind those in front, compared to how much of the map is in view. Otherwise,
+/// there would be a lot of empty space below them if everybody is in long rows.
 const MIDDLE: f32 = 0.42;
+const BEHIND: f32 = 0.27;
 
 /// How large people and buildings are, compared to how they are on the map of the world.
 const CLOSE_UP: f32 = 2.0;
@@ -113,23 +119,33 @@ pub fn units_of<'a>(day: &'a Day, side: &[Unit]) -> Vec<Info<'a>> {
     units.collect()
 }
 
-/// What the player sees at first, so that both sides are in it.
-fn view_of(sides: [&Vec<Option<Vec2>>; 2], ahead: Vec2) -> Shot {
-    let middles = sides.map(|side| {
-        let count = side.iter().flatten().count().max(1);
-        side.iter().flatten().sum::<Vec2>() / count as f32
-    });
-    let widths = sides.map(|side| {
-        let ways = side.iter().flatten().map(|it| it.dot(ahead.perp()));
-        let ends = ways.fold((f32::MAX, f32::MIN), |(a, b), it| (a.min(it), b.max(it)));
-        (ends.1 - ends.0).max(0.0)
-    });
-    let apart = middles[0].distance(middles[1]);
-    let width = widths[0].max(widths[1]);
+/// What the player sees at first, so that all of these places are in it.
+fn view_of(places: &[Vec2], ahead: Vec2) -> Shot {
+    let beside = ahead.perp();
+    let ends = |way: Vec2| {
+        let ways = places.iter().map(|it| it.dot(way));
+        ways.fold((f32::MAX, f32::MIN), |(a, b), it| (a.min(it), b.max(it)))
+    };
+    let ((front, back), (left, right)) = (ends(ahead), ends(beside));
+    let height = (DEEP * (back - front) + MORE).max(WIDE * (right - left));
+    let height = height.max(CLOSEST);
+    let middle = front + (MIDDLE * (back - front)).max(BEHIND * height);
     Shot {
-        center: middles[0].lerp(middles[1], MIDDLE),
-        height: (APART * apart).max(WIDE * width).max(CLOSEST),
+        center: middle * ahead + left.midpoint(right) * beside,
+        height,
     }
+}
+
+/// The middles of what nobody can stand on in a region, with how far each reaches from there
+/// during a battle.
+fn obstacles(day: &Day, map: &WorldMap, region: RegionId) -> Vec<(Vec2, f32)> {
+    let region = region.raw();
+    let buildings = day.buildings.iter().filter(|it| it.region == region);
+    let buildings = buildings.map(|it| (it.place(), CLOSE_UP * buildings::reach(it.kind)));
+    let cities = day.cities.iter().filter(|it| it.region == Some(region));
+    let cities = cities.filter_map(|it| city_on(map, it));
+    let cities = cities.map(|it| (it.middle(), it.reach()));
+    buildings.chain(cities).collect()
 }
 
 /// The direction that somebody looks into, as an angle clockwise from north.
@@ -140,29 +156,30 @@ fn heading_to(way: Vec2) -> f32 {
 impl Scene {
     /// There is none if the map has no such region.
     pub fn new(day: &Day, world: &WorldMap, meeting: &Meeting) -> Option<Self> {
-        let enlargement = Enlargement::new(world, meeting.region)?;
+        let region = meeting.region;
+        let places: Vec<Vec2> = meeting.sides.iter().map(|it| it.place).collect();
+        let ways = ways_out(&places);
+        let sides = meeting.sides.iter().map(|it| units_of(day, &it.units));
+        let sides: Vec<_> = sides.collect();
+        let fighters = sides.iter().map(|side| {
+            let fighters = side.iter().map(|it| Fighter::new(day, it));
+            fighters.collect()
+        });
+        let formation = Formation::new(ways.iter().copied().zip(fighters).collect());
+
+        let smallest = Enlargement::new(world, region)?;
+        let in_the_way = obstacles(day, world, region);
+        let (enlargement, middles) = formation.find_room(world, smallest, &in_the_way);
         let map = enlargement.draw(world);
         let field_day = day_on(day, world, &map, &enlargement);
-
-        let buildings = field_day.buildings.iter();
-        let buildings = buildings.map(|it| (it.place(), CLOSE_UP * buildings::reach(it.kind)));
-        let cities = field_day.cities.iter();
-        let cities = cities.filter_map(|it| city_on(&map, it));
-        let cities = cities.map(|it| (it.middle(), it.reach()));
-        let obstacles: Vec<_> = buildings.chain(cities).collect();
-        let field = Field::new(&map, meeting.region, &obstacles);
-        let [own, other] = meeting.places;
-        let ahead = (other - own).try_normalize().unwrap_or(Vec2::X);
-        let sides = [0, 1].map(|side| units_of(day, &meeting.units[side]));
-        let fighters = sides.each_ref().map(|side| {
-            let fighters = side.iter().map(|it| Fighter::new(day, it));
-            fighters.collect::<Vec<_>>()
-        });
-        let places = field.line_up(ahead, fighters.each_ref().map(|it| &it[..]));
-        let view = view_of(places.each_ref(), ahead);
+        let field = Field::new(&map, region, obstacles(&field_day, &map, region));
+        let places = field.line_up(&formation, &middles);
+        let ahead = -*ways.first()?;
+        let all_places: Vec<Vec2> = places.iter().flatten().copied().flatten().collect();
+        let view = view_of(&all_places, ahead);
 
         let mut everyone = Vec::new();
-        for ((units, places), ahead) in sides.iter().zip(places).zip([ahead, -ahead]) {
+        for ((units, places), way) in sides.iter().zip(places).zip(&ways) {
             for (info, place) in units.iter().zip(places) {
                 let Some(place) = place else {
                     continue;
@@ -181,7 +198,7 @@ impl Scene {
                             Means::Land | Means::Horse => CLOSE_UP * info.look.size,
                             Means::Water(_) => info.look.size,
                         },
-                        heading: heading_to(ahead),
+                        heading: heading_to(-*way),
                         ..info.look
                     },
                     place,
@@ -383,10 +400,7 @@ fn show_names(
 
 #[cfg(test)]
 mod tests {
-    use world_view_bevy::{
-        region::RegionId,
-        roads::{RoadKind, RoadPlans},
-    };
+    use world_view_bevy::roads::{RoadKind, RoadPlans};
 
     use super::*;
     use crate::{
@@ -395,7 +409,7 @@ mod tests {
         ids::BuildingId,
         meetings::{
             meetings,
-            tests::{HERE, met},
+            tests::{HERE, met, met_with},
         },
         roads::tests as rivers,
     };
@@ -434,6 +448,29 @@ mod tests {
             .iter()
             .map(|it| it.place.distance(scene.view.center));
         assert!(farthest.fold(0.0, f32::max) < scene.view.height);
+    }
+
+    #[test]
+    fn everybody_looks_at_the_middle_between_all_sides() {
+        let (day, countries) = met_with(3);
+        let map = map();
+        let meeting = &meetings(&day, &map)[0];
+        let scene = Scene::new(&day, &map, meeting).unwrap();
+        // The leader and the two units of their army, and one from each of the others.
+        let mut colors: Vec<_> = scene.everyone.iter().map(|it| it.color).collect();
+        assert_eq!(colors.len(), 6);
+        colors.dedup();
+        assert_eq!(colors.len(), countries.len());
+        let around = [1, 3, 4, 5].map(|it| &scene.everyone[it]);
+        let middle = around.iter().map(|it| it.place).sum::<Vec2>() / 4.0;
+        for someone in around {
+            let way = Vec2::from_angle(someone.look.heading - PI / 2.0);
+            let ahead = (middle - someone.place).normalize();
+            assert!(way.dot(ahead) > 0.8, "{way} {ahead}");
+        }
+        for someone in &scene.everyone {
+            assert!(someone.place.distance(scene.view.center) < scene.view.height);
+        }
     }
 
     #[test]

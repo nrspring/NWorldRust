@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// About how wide a region is afterwards, in map pixels, and how many times as large as before at
-/// least and at most.
+/// least and at most. It can be larger than that if a program needs more room.
 const WIDTH: f32 = 110.0;
 const SCALES: (f32, f32) = (5.0, 12.0);
 
@@ -50,6 +50,8 @@ pub struct Enlargement {
     pub region: RegionId,
     /// How many times as large as before.
     pub scale: f32,
+    /// Where the region is on the other map.
+    area: Rect,
     /// Its north-west corner, as a position on the other map. That can be outside of it.
     corner: Vec2,
     size: UVec2,
@@ -73,13 +75,26 @@ impl Enlargement {
         let area = area.as_rect();
         let (least, most) = SCALES;
         let scale = (WIDTH / (pixels as f32).sqrt()).clamp(least, most);
-        let scale = scale.min((LONGEST - 2.0 * MARGIN) / area.size().max_element());
-        Some(Self {
+        let scale = scale.min(largest_scale(area));
+        Some(Self::at_scale(region, area, scale))
+    }
+
+    fn at_scale(region: RegionId, area: Rect, scale: f32) -> Self {
+        Self {
             region,
             scale,
+            area,
             corner: area.min - MARGIN / scale,
             size: (area.size() * scale + 2.0 * MARGIN).ceil().as_uvec2(),
-        })
+        }
+    }
+
+    /// The same region on a map where everything is even larger. There is none if that would be
+    /// too large.
+    pub fn larger(&self, times: f32) -> Option<Self> {
+        let scale = self.scale * times;
+        let is_possible = scale <= largest_scale(self.area);
+        is_possible.then(|| Self::at_scale(self.region, self.area, scale))
     }
 
     /// Where a position on the other map is on this one.
@@ -87,9 +102,9 @@ impl Enlargement {
         (place - self.corner) * self.scale
     }
 
-    /// Where the middle of a pixel is on the other map.
-    fn origin(&self, pixel: UVec2) -> Vec2 {
-        self.corner + (pixel.as_vec2() + 0.5) / self.scale
+    /// Where a position on this map is on the other one.
+    pub fn origin(&self, place: Vec2) -> Vec2 {
+        self.corner + place / self.scale
     }
 
     /// Makes the new map from the other one, whose distances have to be up to date (see
@@ -111,7 +126,7 @@ impl Enlargement {
         let mut ids = Vec::with_capacity(count);
         let pixels = (0..height).flat_map(|y| (0..width).map(move |x| UVec2::new(x, y)));
         for (index, pixel) in pixels.enumerate() {
-            let place = self.origin(pixel);
+            let place = self.origin(pixel.as_vec2() + 0.5);
             let bend = [east, south].map(|it| it.layered(BENDS * place, 3, 0.5));
             let bent = place + BEND * Vec2::from(bend);
             let near = source.near(bent);
@@ -188,6 +203,11 @@ impl Enlargement {
     }
 }
 
+/// How many times as large a region can get before its map would be too large.
+fn largest_scale(area: Rect) -> f32 {
+    (LONGEST - 2.0 * MARGIN) / area.size().max_element()
+}
+
 /// What there is on a pixel of the other map.
 #[derive(Clone, Copy)]
 struct Pixel {
@@ -222,7 +242,11 @@ impl Source {
 
         let Enlargement { region, corner, .. } = *enlargement;
         let first = corner.floor().as_ivec2() - SPARE;
-        let last = enlargement.origin(enlargement.size).ceil().as_ivec2() + SPARE;
+        let last = enlargement
+            .origin(enlargement.size.as_vec2())
+            .ceil()
+            .as_ivec2()
+            + SPARE;
         let on_map = map.area().max.as_ivec2() - 1;
         // No other region has this number, as long as there aren't as many as there can be.
         let outside = |is_land: bool| match is_land {
@@ -484,6 +508,21 @@ mod tests {
         assert_eq!(enlargement.scale, SCALES.1);
         let new = enlargement.draw(&map);
         assert!(new.regions().ids().contains(&missing));
+    }
+
+    #[test]
+    fn a_map_can_get_larger_up_to_a_limit() {
+        let (map, [_, coast, _]) = world();
+        let first = Enlargement::new(&map, coast).unwrap();
+        let larger = first.larger(2.0).unwrap();
+        assert_eq!(larger.scale, 2.0 * first.scale);
+        let place = Vec2::new(25.0, 31.0);
+        assert!(larger.origin(larger.place(place)).distance(place) < 1e-3);
+        let new = larger.draw(&map);
+        assert_eq!(new.width(), 220 + 2 * MARGIN as u32);
+        let index = index_at(&new, larger.place(place));
+        assert_eq!(new.region_at(index), Some(coast));
+        assert!(first.larger(9.0).is_none());
     }
 
     #[test]
