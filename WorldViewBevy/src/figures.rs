@@ -70,6 +70,9 @@ pub struct Pose {
     pub breadth: f32,
     /// How large it is, compared to how it was made.
     size: f32,
+    /// How many times its usual size it has in the window. Others that belong to it have to be this
+    /// much further away than usual, so that none of them is in front of the other.
+    pub growth: f32,
     /// Whether it is so far away that it has stopped growing, and gets smaller like everything
     /// else.
     pub is_far: bool,
@@ -95,6 +98,7 @@ impl Pose {
         // none of that reaches into it.
         let way = viewpoint.eye() - feet;
         let depth = shape.min.abs().max(shape.max.abs()).xz().max_element();
+        let growth = larger;
         let nearer =
             (larger - ON_GROUND).max(0.0) * height + lean.sin() * larger * model.size * depth;
         let share = (nearer / way.length()).min(0.5);
@@ -110,6 +114,7 @@ impl Pose {
             head: feet + larger * height * up,
             breadth: larger * breadth,
             size: larger * model.size,
+            growth,
             is_far,
         }
     }
@@ -246,6 +251,7 @@ mod tests {
             let up = (pose.head - pose.feet).normalize();
             assert_eq!(up.y < 0.999, leans, "{up}");
             assert!((1.0..=LARGEST).contains(&pose.size));
+            assert!((pose.size..=LARGEST).contains(&pose.growth));
             assert!(!pose.is_far);
         }
         // A small one is soon too far away to grow any more.

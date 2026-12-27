@@ -5,16 +5,16 @@
 use bevy::{input_focus::InputFocus, prelude::*, ui_widgets::Activate};
 use world_view_bevy::{
     map::WorldMap,
-    widgets::{LINE, Look, MUTED, PAPER, WARNING, bold, button, text},
+    widgets::{Look, MUTED, PAPER, WARNING, bold, button, text},
 };
 
 use crate::{
     camps,
     cards::{Notice, column},
-    dialogs::spawn_tiles,
+    dialogs::{spawn_tiles, spawn_unit_row},
     game::Game,
     ids::BuildingId,
-    units::{Info, Unit},
+    units::Unit,
 };
 
 pub struct GarrisonPlugin;
@@ -82,45 +82,20 @@ fn show_garrison(
         let mut is_empty = true;
         for unit in day.garrison(fort.id) {
             is_empty = false;
-            spawn_row(part, &unit, day.check_leads(&unit).is_ok());
+            let can_come_out = day.check_leads(&unit).is_ok();
+            spawn_unit_row(part, unit.name, &unit.what, |row| {
+                if can_come_out {
+                    row.spawn((ComeOut(unit.unit), button(Look::Quiet)))
+                        .with_child(text("March out", 14.0, PAPER))
+                        .observe(come_out);
+                }
+            });
         }
         let words = match is_empty {
             true => "Nobody. Drag troops and people in this region onto the fort to send them in.",
             false => "Whoever comes out can't go any further on that day.",
         };
         part.spawn(text(words, 13.0, MUTED));
-    });
-}
-
-fn spawn_row(part: &mut ChildSpawnerCommands, unit: &Info, can_come_out: bool) {
-    let row = Node {
-        justify_content: JustifyContent::SpaceBetween,
-        align_items: AlignItems::Center,
-        column_gap: px(12),
-        padding: UiRect::new(px(13), px(8), px(7), px(7)),
-        border: UiRect::all(px(1)),
-        border_radius: BorderRadius::all(px(9)),
-        ..default()
-    };
-    let look = (
-        BackgroundColor(MUTED.with_alpha(0.08)),
-        BorderColor::all(LINE),
-    );
-    let words = Node {
-        flex_shrink: 1.0,
-        min_width: px(0),
-        ..column(1.0)
-    };
-    part.spawn((row, look)).with_children(|row| {
-        row.spawn(words).with_children(|words| {
-            words.spawn(bold(unit.name, 14.0, PAPER));
-            words.spawn(text(unit.what.clone(), 13.0, MUTED));
-        });
-        if can_come_out {
-            row.spawn((ComeOut(unit.unit), button(Look::Quiet)))
-                .with_child(text("March out", 14.0, PAPER))
-                .observe(come_out);
-        }
     });
 }
 

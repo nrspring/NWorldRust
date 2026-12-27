@@ -78,7 +78,7 @@ impl Travel {
     /// The ring around the place where a click would send it.
     pub fn ring(&self) -> Option<(Vec2, Ring)> {
         let ring = match self.reach.as_ref()?.0 {
-            Unit::Person(_) | Unit::Troop(_) => placing::RING,
+            Unit::Person(_) | Unit::Troop(_) | Unit::Army(_) => placing::RING,
             Unit::Ship(_) => SHIP_RING,
         };
         Some((self.goal?, ring))

@@ -186,6 +186,7 @@ impl Day {
             moves: kind.moves(),
             under_siege: false,
             fort: None,
+            army: None,
         });
         let event = Event::MilitiaRaised {
             city: name,
@@ -238,6 +239,9 @@ impl Day {
         }
         if self.training_of(id).is_some() {
             return Err(format!("{name} is trained somewhere already."));
+        }
+        if troop.army.is_some() {
+            return Err(format!("{name} has to leave its army first."));
         }
         if !troop.kind.can_be_trained() {
             return Err(format!("{} can't be trained again.", troop.kind.name()));

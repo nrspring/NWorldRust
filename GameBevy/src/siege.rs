@@ -1,6 +1,7 @@
-//! Cities and troops under siege. The player says which ones are, and when that is over. As long as
-//! it lasts, they lose some of their people whenever a day ends, and a city doesn't grow. For the
-//! troops in a fort, that only begins when it has nothing left for them. `forts.rs` is about that.
+//! Cities, troops and armies under siege. The player says which ones are, and when that is over. As
+//! long as it lasts, they lose some of their people whenever a day ends, and a city doesn't grow.
+//! For the troops in a fort, that only begins when it has nothing left for them. `forts.rs` is
+//! about that.
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -10,7 +11,7 @@ use std::{
 use crate::{
     calendar::Date,
     day::{Building, Day},
-    ids::{CityId, SomeId, TroopId},
+    ids::{ArmyId, CityId, SomeId, TroopId},
     news::{Event, News, city_of},
     troops::Troop,
 };
@@ -70,6 +71,12 @@ impl Day {
         let is_trained = self.training_of(id).is_some();
         let troop = self.troops.iter_mut().find(|it| it.id == id);
         let troop = troop.ok_or("There is no such troop.")?;
+        if troop.army.is_some() {
+            let name = &troop.name;
+            return Err(format!(
+                "{name} is in an army, which can only be besieged as a whole."
+            ));
+        }
         let inside = match troop.fort {
             Some(_) => Some("in a fort"),
             None => is_trained.then_some("in training"),
@@ -87,12 +94,28 @@ impl Day {
         Ok(())
     }
 
+    /// The same for an army, with all troops in it.
+    pub fn set_army_siege(&mut self, id: ArmyId, under_siege: bool) -> Result<(), String> {
+        let army = self.army(id).ok_or("There is no such army.")?;
+        let what = format!("with {}", self.info_of_army(army).what);
+        for army in self.armies.iter_mut().filter(|it| it.id == id) {
+            if mem::replace(&mut army.under_siege, under_siege) != under_siege {
+                let event = news_of(army.name.clone(), what.clone(), under_siege);
+                let news = News::new(Some(army.country), event);
+                self.newsreel.push(news.about(id));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a troop loses members because of a siege. As long as it is trained, it doesn't, and
-    /// neither does it in a fort that still has something for it.
+    /// neither does it in a fort that still has something for it. In an army, it is about the
+    /// whole army.
     pub fn is_besieged(&self, troop: &Troop) -> bool {
-        match troop.fort {
-            Some(fort) => self.building(fort).is_some_and(Building::is_starved),
-            None => troop.under_siege && self.training_of(troop.id).is_none(),
+        match (troop.fort, troop.army) {
+            (Some(fort), _) => self.building(fort).is_some_and(Building::is_starved),
+            (_, Some(army)) => self.army(army).is_some_and(|it| it.under_siege),
+            _ => troop.under_siege && self.training_of(troop.id).is_none(),
         }
     }
 

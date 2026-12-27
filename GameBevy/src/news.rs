@@ -112,6 +112,26 @@ pub enum Event {
     FortLost {
         name: String,
     },
+    /// Somebody is the first one in a new army.
+    ArmyFormed {
+        name: String,
+        first: String,
+    },
+    /// Somebody else has gone into it.
+    ArmyJoined {
+        name: String,
+        /// For example "Queen" or "with 500 archers".
+        what: String,
+        army: String,
+    },
+    ArmyLeft {
+        name: String,
+        army: String,
+    },
+    /// Nobody is in it anymore.
+    ArmyEnded {
+        name: String,
+    },
     CountryFounded,
     CountryRecolored {
         from: CountryColor,
@@ -368,6 +388,12 @@ impl News {
             }
             Event::FortLeft { name } => format!("{name} comes out of the fort{place}"),
             Event::FortLost { name } => format!("{name} has to leave the fort{place}"),
+            Event::ArmyFormed { name, first } => {
+                format!("{country} forms {name} with {first}{place}")
+            }
+            Event::ArmyJoined { name, what, army } => format!("{name}, {what}, joins {army}"),
+            Event::ArmyLeft { name, army } => format!("{name} leaves {army}"),
+            Event::ArmyEnded { name } => format!("{name} breaks up"),
             Event::CountryFounded => format!("The nation of {country} is founded"),
             Event::CountryRecolored { .. } => format!("{country} changes its color"),
             Event::PlayerChanged { from } => {

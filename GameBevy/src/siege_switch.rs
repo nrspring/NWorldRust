@@ -39,6 +39,9 @@ pub fn spawn_siege(dialog: &mut ChildSpawnerCommands, subject: Subject) {
         Subject::Unit(Unit::Troop(_)) => {
             "While this is on, they lose 5 to 10 percent of their members each day."
         }
+        Subject::Unit(Unit::Army(_)) => {
+            "While this is on, each troop in it loses 5 to 10 percent of its members each day."
+        }
         _ => {
             "While this is on, those inside live on the supplies. When nothing is left, each troop \
              loses 5 to 10 percent of its members each day."

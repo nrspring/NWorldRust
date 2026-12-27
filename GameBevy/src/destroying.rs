@@ -77,7 +77,7 @@ impl Target {
         match subject {
             Subject::City(id) => Some(Self::City(id)),
             Subject::Building(id) => Some(Self::Building(id)),
-            Subject::Unit(Unit::Person(_)) => None,
+            Subject::Unit(Unit::Person(_) | Unit::Army(_)) => None,
             Subject::Unit(unit) => Some(Self::Unit(unit)),
         }
     }

@@ -245,6 +245,42 @@ pub fn spawn_tiles(dialog: &mut ChildSpawnerCommands, narrowest: f32, facts: Vec
     });
 }
 
+/// Adds a row about a unit to a list, with `what` it is below its name. `fill` adds what comes
+/// after that, such as a button.
+pub fn spawn_unit_row(
+    list: &mut ChildSpawnerCommands,
+    name: &str,
+    what: &str,
+    fill: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    let row = Node {
+        flex_shrink: 0.0,
+        justify_content: JustifyContent::SpaceBetween,
+        align_items: AlignItems::Center,
+        column_gap: px(12),
+        padding: UiRect::new(px(13), px(8), px(7), px(7)),
+        border: UiRect::all(px(1)),
+        border_radius: BorderRadius::all(px(9)),
+        ..default()
+    };
+    let look = (
+        BackgroundColor(MUTED.with_alpha(0.08)),
+        BorderColor::all(LINE),
+    );
+    let words = Node {
+        flex_shrink: 1.0,
+        min_width: px(0),
+        ..column(1.0)
+    };
+    list.spawn((row, look)).with_children(|row| {
+        row.spawn(words).with_children(|words| {
+            words.spawn(bold(name, 14.0, PAPER));
+            words.spawn(text(what, 13.0, MUTED));
+        });
+        fill(row);
+    });
+}
+
 /// A number with commas, such as 1,234,567.
 pub fn grouped(number: u64) -> String {
     let digits = number.to_string();

@@ -58,7 +58,7 @@ mod road_ground;
 mod road_land;
 mod road_map;
 pub mod roads;
-mod room;
+pub mod room;
 pub mod runs;
 pub mod saved_map;
 pub mod shallows;

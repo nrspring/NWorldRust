@@ -136,6 +136,7 @@ impl Game {
         let mut day = self.day.clone();
         let result = change(&mut day)?;
         forts::turn_out(&self.day, &mut day);
+        day.end_armies();
         supply::report(&self.day, &mut day);
         self.name_places(&mut day, self.day.newsreel.len());
         json::write(&day_file(&self.folder, day.date), &day).map_err(not_saved)?;

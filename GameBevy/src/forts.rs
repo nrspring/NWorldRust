@@ -65,17 +65,7 @@ impl Day {
 
     /// How many people that is. Troops have a lot of them.
     pub fn count_garrison(&self, fort: BuildingId) -> u32 {
-        let garrison = self.garrison(fort);
-        garrison.map(|it| self.count_people(it.unit)).sum()
-    }
-
-    fn count_people(&self, unit: Unit) -> u32 {
-        match unit {
-            Unit::Person(_) => 1,
-            Unit::Troop(id) => self.troop(id).map_or(0, |it| it.members),
-            // Nobody counts its crew.
-            Unit::Ship(_) => 0,
-        }
+        self.garrison(fort).map(|it| it.people).sum()
     }
 
     /// How many people are in a fort, and how many can be, for example "450 of 1,000".
@@ -112,8 +102,14 @@ impl Day {
         let info = self.unit(unit).filter(|it| it.place.is_some());
         let info = info.ok_or("There is nobody to send anywhere.")?;
         let name = info.name;
-        if let Unit::Ship(_) = unit {
-            return Err(format!("{name} can't get into a fort."));
+        match unit {
+            Unit::Ship(_) => return Err(format!("{name} can't get into a fort.")),
+            Unit::Army(_) => {
+                return Err(format!(
+                    "Only single units go into a fort. Take them out of {name} first."
+                ));
+            }
+            Unit::Person(_) | Unit::Troop(_) => {}
         }
         self.check_leads(&info)?;
         self.check_free(fort)?;
@@ -124,7 +120,7 @@ impl Day {
         if room == 0 {
             return Err("This fort is full.".into());
         }
-        if self.count_people(unit) > room {
+        if info.people > room {
             let room = grouped(room.into());
             return Err(format!("There is only room for {room} more in this fort."));
         }
@@ -144,7 +140,7 @@ impl Day {
             name: info.name.to_owned(),
             what: match unit {
                 Unit::Troop(_) => format!("with {}", info.what),
-                Unit::Person(_) | Unit::Ship(_) => info.what.clone(),
+                _ => info.what.clone(),
             },
         };
         let news = News::new(Some(info.country), event);

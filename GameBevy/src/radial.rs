@@ -14,7 +14,7 @@ use world_view_bevy::{
     camera::Viewpoint,
     cities::City,
     controls::{Clicks, Keys, Pointer},
-    figures::{Pose, figure_at},
+    figures::Pose,
     map::WorldMap,
     models::{Model, Shape, first_in_sight},
     roads::Footprint,
@@ -35,7 +35,7 @@ use crate::{
     game::Game,
     header,
     moves::{self, MovesPlugin, Travel, Travels},
-    people::{self, Somebody},
+    people::{self, Figures},
     reach::Goal,
     signs::{self, Plate},
     subject::{About, Subject},
@@ -141,7 +141,7 @@ fn spawn_layer(mut commands: Commands) {
 pub struct Subjects<'w, 's> {
     viewpoint: Res<'w, Viewpoint>,
     map: Res<'w, WorldMap>,
-    figures: Query<'w, 's, (&'static Somebody, &'static Model, &'static Shape)>,
+    figures: Figures<'w, 's>,
     cities: Query<'w, 's, (&'static Town, &'static City)>,
     structures: Query<
         'w,
@@ -181,9 +181,8 @@ impl Subjects<'_, '_> {
 
     /// The unit whose figure is under the cursor.
     pub fn figure_at(&self, cursor: Vec2) -> Option<Unit> {
-        let figures = self.figures.iter();
-        let figures = figures.map(|(who, model, shape)| (who.0, model, shape));
-        figure_at(figures, cursor, &self.viewpoint, &self.map).map(|it| it.0)
+        let figure = self.figures.at(cursor, &self.viewpoint, &self.map);
+        figure.map(|it| it.0)
     }
 
     /// The same, or the unit that has its name there.
@@ -291,7 +290,7 @@ impl Subjects<'_, '_> {
                 around(ground.center, ground.reach)
             }
             Subject::Unit(id) => {
-                let (_, model, shape) = self.figures.iter().find(|it| it.0.0 == id)?;
+                let (model, shape) = self.figures.first_of(id)?;
                 let pose = Pose::new(model, shape, viewpoint, map);
                 let head = Some(pose.head).filter(is_seen)?;
                 let [feet, head] = [pose.feet, head].map(|it| viewpoint.cursor_at(it));

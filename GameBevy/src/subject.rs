@@ -6,7 +6,8 @@ use crate::{
     ids::{BuildingId, CityId, CountryId},
     stock::Stock,
     supply,
-    units::Unit,
+    troops::Troop,
+    units::{Means, Unit},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,8 +26,8 @@ pub struct About<'a> {
     pub facts: Vec<Fact>,
     /// Why it doesn't do what it is there for. That matters even more.
     pub trouble: Option<&'static str>,
-    /// Whether it is under siege. People never are, and neither are ships. Of the buildings, only
-    /// forts can be.
+    /// Whether it is under siege. Individuals never are, and neither are ships. Of the buildings,
+    /// only forts can be.
     pub is_besieged: bool,
 }
 
@@ -99,7 +100,7 @@ impl Subject {
     /// Whether the player can put it under siege.
     pub fn can_be_besieged(self, day: &Day) -> bool {
         match self {
-            Self::City(_) | Self::Unit(Unit::Troop(_)) => true,
+            Self::City(_) | Self::Unit(Unit::Troop(_) | Unit::Army(_)) => true,
             Self::Unit(Unit::Person(_) | Unit::Ship(_)) => false,
             Self::Building(id) => day
                 .building(id)
@@ -112,9 +113,10 @@ impl Subject {
         match self {
             Self::City(id) => day.set_city_siege(id, is_besieged),
             Self::Unit(Unit::Troop(id)) => day.set_troop_siege(id, is_besieged),
+            Self::Unit(Unit::Army(id)) => day.set_army_siege(id, is_besieged),
             Self::Building(id) => day.set_fort_siege(id, is_besieged),
             Self::Unit(Unit::Person(_) | Unit::Ship(_)) => {
-                Err("Only cities, forts and troops can be under siege.".into())
+                Err("Only cities, forts, troops and armies can be under siege.".into())
             }
         }
     }
@@ -137,8 +139,19 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
             let members = (troop.kind.name(), grouped(troop.members.into()));
             let city = day.city(troop.city);
             let city = city.map(|it| ("Raised in", it.name.clone()));
-            let pay = pay_fact(troop.kind.pay() * u64::from(troop.members));
+            let pay = pay_fact(troop.pay());
             [members, moves, pay].into_iter().chain(city).collect()
+        }
+        Unit::Army(id) => {
+            let info = day.unit(unit)?;
+            let people = ("People", grouped(info.people.into()));
+            let troops = day.troops.iter().filter(|it| it.army == Some(id));
+            let pay = pay_fact(troops.map(Troop::pay).sum());
+            let woods = match info.means {
+                Means::Horse => "Only on roads",
+                Means::Land | Means::Water(_) => "Yes",
+            };
+            vec![people, moves, pay, ("Through woods", woods.into())]
         }
         Unit::Ship(id) => {
             let ship = day.ships.iter().find(|it| it.id == id)?;

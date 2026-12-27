@@ -1,7 +1,7 @@
-//! Where new units are when they come to the map: next to the city or the building that they are
-//! from. All of them keep some distance from the others, so that the player can see each one.
+//! Where units are when they come to the map: next to the city, the building or the army that they
+//! are from. All of them keep some distance from the others, so that the player can see each one.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::math::Vec2;
 use world_view_bevy::{cities::City, map::WorldMap};
@@ -25,6 +25,9 @@ const CLOSER: f32 = 0.5;
 
 /// The same for a new ship and the middle of its shipyard.
 const BERTHS: [f32; 7] = [4.6, 6.0, 7.5, 9.0, 11.0, 13.0, 16.0];
+
+/// The same for somebody who leaves an army, and the middle of that.
+const BESIDE: [f32; 5] = [1.9, 2.9, 4.0, 5.2, 6.5];
 
 /// How far troops are from each other at least, and ships, in map pixels.
 const APART: f32 = 1.3;
@@ -63,6 +66,16 @@ pub fn outside_building(map: &WorldMap, day: &Day, building: &Building) -> Optio
         around.map(move |ahead| building.place() + (reach + distance - CLOSER) * ahead)
     });
     first_free(map, day, Some(building.region), places)
+}
+
+/// Where somebody stands who leaves an army that is at a `place`: next to it, and in the same
+/// region.
+pub fn beside_army(map: &WorldMap, day: &Day, place: Vec2) -> Option<Vec2> {
+    let places = BESIDE.into_iter().flat_map(|distance| {
+        let around = around(FRAC_PI_2).into_iter();
+        around.map(move |ahead| place + distance * ahead)
+    });
+    first_free(map, day, ground::region_at(map, place), places)
 }
 
 /// Where a new ship is on the water: as close to the front of its shipyard as possible.

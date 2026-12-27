@@ -23,7 +23,7 @@ use crate::{
     game::Game,
     ground,
     menus::{Menu, ShowMenus},
-    people::{Figures, Somebody},
+    people::{ShowPeople, Somebody},
     radial::Selected,
     units::Unit,
     walks::Walk,
@@ -49,7 +49,7 @@ impl Plugin for ClaimsPlugin {
                     (notice, ask)
                         .chain()
                         .after(Step::Navigate)
-                        .after(Figures)
+                        .after(ShowPeople)
                         .before(Step::Draw),
                 )
                     .run_if(resource_exists::<Game>)

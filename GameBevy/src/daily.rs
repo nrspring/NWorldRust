@@ -6,7 +6,8 @@
 //!    as long as there is a way to a city (`supply.rs`).
 //! 4. Cities and troops under siege lose some of their people (`siege.rs`). Those in a fort under
 //!    siege live on its supplies (`forts.rs`).
-//! 5. Troops and ships are paid. If there aren't enough coins, some of them leave.
+//! 5. Troops and ships are paid. If there aren't enough coins, some of them leave. Armies that
+//!    have nobody left are over (`armies.rs`).
 //! 6. The other cities grow.
 //! 7. Everybody has all of their moves again.
 //!
@@ -20,7 +21,7 @@ use crate::{
     ships::ShipKind,
     stock::Stock,
     supply,
-    troops::TroopKind,
+    troops::{Troop, TroopKind},
 };
 
 /// How many coins everybody who lives in a city pays each day.
@@ -75,6 +76,13 @@ impl TroopKind {
     }
 }
 
+impl Troop {
+    /// How many coins all of its members get in a day.
+    pub fn pay(&self) -> u64 {
+        self.kind.pay() * u64::from(self.members)
+    }
+}
+
 impl ShipKind {
     /// How many coins its crew gets in a day.
     pub fn pay(self) -> u64 {
@@ -120,6 +128,7 @@ impl Day {
         next.suffer_sieges(self);
         next.use_supplies();
         next.pay_units();
+        next.end_armies();
         next.grow_cities();
         next.rest();
         supply::report(self, &mut next);
@@ -249,7 +258,6 @@ mod tests {
         },
         ids::{ShipId, TroopId},
         ships::Ship,
-        troops::Troop,
         units::Unit,
     };
 
@@ -274,6 +282,7 @@ mod tests {
             moves: 0.0,
             under_siege: false,
             fort: None,
+            army: None,
         });
         id
     }

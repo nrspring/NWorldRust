@@ -1,13 +1,13 @@
-//! The units of the saved game on the map: individuals, troops and ships. While they are near
-//! enough, their names are over them. When the cursor is on one of the figures, it says who that is
-//! and what they are.
+//! The units of the saved game on the map: individuals, troops, armies and ships. While they are
+//! near enough, their names are over them. When the cursor is on one of the figures, it says who
+//! that is and what they are. `formations.rs` has the other figures of an army.
 
-use bevy::{prelude::*, text::LineBreak};
+use bevy::{ecs::system::SystemParam, prelude::*, text::LineBreak};
 use world_view_bevy::widgets::WithTheMap;
 use world_view_bevy::{
     Step,
     camera::Viewpoint,
-    controls::Pointer,
+    controls::{LeftButton, Pointer},
     figures::{Figure, Pose, figure_at},
     map::WorldMap,
     model_files::ModelFiles,
@@ -22,6 +22,7 @@ use crate::{
     colors::CountryColor,
     day::Day,
     flag::{Cloth, small_flag},
+    formations::{Companion, FormationsPlugin},
     game::Game,
     radial::{Selected, Taken},
     signs::{self, Plate, STEM, SiegeIcon, Stem, Words, free_bottom, show_siege},
@@ -45,19 +46,20 @@ pub struct Signs;
 /// When everybody's figure gets to where the saved game says. Whoever sends somebody off does that
 /// before.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Figures;
+pub struct ShowPeople;
 
 impl Plugin for PeoplePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PeopleSigns>()
             .init_resource::<Pointed>()
+            .add_plugins(FormationsPlugin)
             .add_systems(Startup, (spawn_label, spawn_layer))
             .add_systems(Startup, bring_models.run_if(resource_exists::<ModelFiles>))
             .add_systems(
                 Update,
                 (
                     show_people
-                        .in_set(Figures)
+                        .in_set(ShowPeople)
                         .run_if(resource_exists_and_changed::<Game>)
                         // Whoever was placed just now has a figure already.
                         .after(Aiming::Show)
@@ -73,10 +75,41 @@ impl Plugin for PeoplePlugin {
     }
 }
 
-/// Marks the figure of a unit that is in the saved game.
+/// Marks the figure of a unit that is in the saved game. For an army, it is the one of its largest
+/// unit.
 #[derive(Component)]
 #[require(MakesRoom)]
 pub struct Somebody(pub Unit);
+
+/// All figures of the units on the map.
+#[derive(SystemParam)]
+pub struct Figures<'w, 's> {
+    first: Query<'w, 's, (&'static Somebody, &'static Model, &'static Shape)>,
+    companions: Query<'w, 's, (&'static Companion, &'static Model, &'static Shape)>,
+}
+
+impl Figures<'_, '_> {
+    /// The one that a unit always has.
+    pub fn first_of(&self, unit: Unit) -> Option<(&Model, &Shape)> {
+        let (_, model, shape) = self.first.iter().find(|it| it.0.0 == unit)?;
+        Some((model, shape))
+    }
+
+    /// The others that an army has too, as long as they are there.
+    fn companions(&self) -> impl Iterator<Item = (Unit, &Model, &Shape)> {
+        let shown = self.companions.iter().filter(|it| it.0.has_room);
+        shown.map(|(who, model, shape)| (Unit::Army(who.army), model, shape))
+    }
+
+    /// Whose figure is under the cursor, with how that stands there.
+    pub fn at(&self, cursor: Vec2, viewpoint: &Viewpoint, map: &WorldMap) -> Option<(Unit, Pose)> {
+        let first = self
+            .first
+            .iter()
+            .map(|(who, model, shape)| (who.0, model, shape));
+        figure_at(first.chain(self.companions()), cursor, viewpoint, map)
+    }
+}
 
 /// The figure of a unit, in the color of its country.
 pub fn figure_of(look: Look, place: Vec2, color: CountryColor) -> impl Bundle {
@@ -243,7 +276,8 @@ fn show_label(
     viewpoint: Res<Viewpoint>,
     map: Res<WorldMap>,
     pointer: Pointer,
-    figures: Query<(&Somebody, &Model, &Shape)>,
+    left_button: Res<LeftButton>,
+    figures: Figures,
     label: Single<(&mut UiTransform, &mut Visibility), With<Label>>,
     plate: Single<&ComputedNode, With<LabelPlate>>,
     selected: Res<Selected>,
@@ -253,12 +287,11 @@ fn show_label(
     mut flag: Single<&mut Cloth, With<LabelFlag>>,
 ) {
     let (mut transform, mut visibility) = label.into_inner();
-    let cursor = pointer.position().filter(|_| pointer.is_on_map());
+    // Whoever drags somebody there wants to know something else.
+    let is_free = pointer.is_on_map() && !left_button.is_dragging;
+    let cursor = pointer.position().filter(|_| is_free);
     let found = cursor.and_then(|cursor| {
-        let figures = figures
-            .iter()
-            .map(|(who, model, shape)| (who.0, model, shape));
-        let (id, pose) = figure_at(figures, cursor, &viewpoint, &map)?;
+        let (id, pose) = figures.at(cursor, &viewpoint, &map)?;
         // Those with labels around them don't need it.
         let is_selected = selected.0 == Some(Subject::Unit(id));
         let unit = game.day().unit(id).filter(|_| !is_selected)?;
@@ -312,7 +345,7 @@ fn show_signs(
     map: Res<WorldMap>,
     pointed: Res<Pointed>,
     (selected, labels): (Res<Selected>, Res<Taken>),
-    figures: Query<(&Somebody, &Model, &Shape)>,
+    figures: Figures,
     layer: Single<(Entity, &Layer)>,
     mut anchors: Query<(
         Entity,
@@ -332,43 +365,43 @@ fn show_signs(
 ) {
     let day = game.day();
     let eye = viewpoint.eye();
+    let place = |(who, model, shape): (Unit, &Model, &Shape)| {
+        let pose = Pose::new(model, shape, &viewpoint, &map);
+        let is_seen =
+            !pose.is_far && viewpoint.is_ahead(pose.feet) && !is_behind_land(&map, eye, pose.head);
+        let ends = [pose.feet, pose.head].map(|it| viewpoint.cursor_at(it));
+        let breadth = pose.breadth * viewpoint.scale_at(pose.feet);
+        is_seen.then_some((who, ends, breadth))
+    };
     // Everybody who can be seen and isn't far away, the nearest first.
-    let mut seen: Vec<(Unit, [Vec2; 2], f32)> = figures
-        .iter()
-        .filter_map(|(who, model, shape)| {
-            let pose = Pose::new(model, shape, &viewpoint, &map);
-            let is_seen = !pose.is_far
-                && viewpoint.is_ahead(pose.feet)
-                && !is_behind_land(&map, eye, pose.head);
-            let ends = [pose.feet, pose.head].map(|it| viewpoint.cursor_at(it));
-            let breadth = pose.breadth * viewpoint.scale_at(pose.feet);
-            is_seen.then_some((who.0, ends, breadth))
-        })
-        .collect();
+    let first = figures.first.iter();
+    let first = first.map(|(who, model, shape)| (who.0, model, shape));
+    let mut seen: Vec<(Unit, [Vec2; 2], f32)> = first.filter_map(place).collect();
     seen.sort_by(|(_, [a, _], _), (_, [b, _], _)| b.y.total_cmp(&a.y));
     // No name is in front of anybody.
-    let mut covered: Vec<Rect> = seen
-        .iter()
-        .map(|(_, [feet, head], breadth)| {
-            let half = 0.7 * breadth;
-            Rect::new(head.x - half, head.y, head.x + half, feet.y)
-        })
-        .collect();
+    let others = figures.companions().filter_map(place);
+    let figures_covered = seen.iter().copied().chain(others);
+    let figures_covered = figures_covered.map(|(_, [feet, head], breadth)| {
+        let half = 0.7 * breadth;
+        Rect::new(head.x - half, head.y, head.x + half, feet.y)
+    });
+    let mut covered: Vec<Rect> = figures_covered.collect();
+    let figures_covered = covered.len();
     covered.extend(&labels.0);
     let mut names = Vec::new();
 
     for (anchor, Anchor(id), parts, _, mut visibility) in &mut anchors {
         let unit = day.unit(*id);
-        let Some(unit) = unit.filter(|_| figures.iter().any(|it| it.0.0 == *id)) else {
+        let Some(unit) = unit.filter(|_| figures.first_of(*id).is_some()) else {
             commands.entity(anchor).despawn();
             continue;
         };
         let color = color_of(day, &unit);
         for part in children.iter_descendants(anchor) {
             if let Ok(mut words) = words.get_mut(part)
-                && words.0 != unit.name
+                && words.0 != unit.sign()
             {
-                words.0 = unit.name.into();
+                words.0 = unit.sign().into();
             }
             if let Ok(mut cloth) = cloths.get_mut(part) {
                 cloth.set_if_neq(Cloth(color));
@@ -420,14 +453,13 @@ fn show_signs(
             false => Visibility::Inherited,
         });
     }
-    let figures_covered = seen.len();
     covered.drain(..figures_covered);
     if taken.0 != covered {
         taken.0 = covered;
     }
 
     let (layer, Layer(alert)) = *layer;
-    for (who, ..) in &figures {
+    for (who, ..) in &figures.first {
         if names.iter().any(|it| it.0 == who.0) {
             continue;
         }
@@ -440,7 +472,7 @@ fn show_signs(
             signs::spawn_sign(
                 layer,
                 anchor,
-                unit.name,
+                &unit.sign(),
                 color,
                 unit.is_besieged,
                 alert.clone(),

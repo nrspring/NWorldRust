@@ -1,15 +1,16 @@
-//! What individuals, troops and ships have in common: all of them belong to a country, are
+//! What individuals, troops, armies and ships have in common: all of them belong to a country, are
 //! somewhere on the map, and can go somewhere else. Together, they are called units.
 
-use std::{f32::consts::PI, mem};
+use std::{borrow::Cow, f32::consts::PI, mem};
 
 use bevy::math::Vec2;
 use world_view_bevy::map::WorldMap;
 
 use crate::{
     day::{Day, MOVES, Person},
+    dialogs::grouped,
     ground,
-    ids::{BuildingId, CountryId, PersonId, ShipId, SomeId, TroopId},
+    ids::{ArmyId, BuildingId, CountryId, PersonId, ShipId, SomeId, TroopId},
     news::{Event, News},
     ships::{Ship, ShipKind},
     troops::Troop,
@@ -23,6 +24,7 @@ const HEADING: f32 = PI + 0.4;
 pub enum Unit {
     Person(PersonId),
     Troop(TroopId),
+    Army(ArmyId),
     Ship(ShipId),
 }
 
@@ -31,6 +33,7 @@ impl From<Unit> for SomeId {
         match unit {
             Unit::Person(id) => id.into(),
             Unit::Troop(id) => id.into(),
+            Unit::Army(id) => id.into(),
             Unit::Ship(id) => id.into(),
         }
     }
@@ -83,13 +86,16 @@ impl Look {
 pub struct Info<'a> {
     pub unit: Unit,
     pub name: &'a str,
-    /// What they are, for example "Queen" or "500 archers".
+    /// What they are, for example "Queen", "500 archers" or "1,200 people in 3 units".
     pub what: String,
     pub country: CountryId,
     /// Where they are on the map, unless they aren't there.
     pub place: Option<Vec2>,
-    /// The fort that they are in instead.
+    /// The fort or the army that they are in instead.
     pub fort: Option<BuildingId>,
+    pub army: Option<ArmyId>,
+    /// How many people that is. Nobody counts the crew of a ship.
+    pub people: u32,
     /// How many moves they have left today, and how many they get for each day.
     pub moves: f32,
     pub all_moves: f32,
@@ -104,6 +110,22 @@ impl Info<'_> {
     pub fn moves_left(&self) -> String {
         format!("{} of {}", self.moves.floor(), self.all_moves)
     }
+
+    /// What the sign over them says. That is how many people there are too if it is an army.
+    pub fn sign(&self) -> Cow<'_, str> {
+        match self.unit {
+            Unit::Army(_) => {
+                let people = grouped(self.people.into());
+                format!("{}  \u{b7}  {people}", self.name).into()
+            }
+            _ => self.name.into(),
+        }
+    }
+}
+
+/// With a single digit after the point, as in the saved game.
+pub fn tenths(moves: f32) -> f32 {
+    (moves * 10.0).round() / 10.0
 }
 
 impl<'a> From<&'a Person> for Info<'a> {
@@ -115,9 +137,11 @@ impl<'a> From<&'a Person> for Info<'a> {
             country: person.country,
             place: person
                 .place
-                .filter(|_| person.fort.is_none())
+                .filter(|_| person.fort.is_none() && person.army.is_none())
                 .map(Vec2::from),
             fort: person.fort,
+            army: person.army,
+            people: 1,
             moves: person.moves,
             all_moves: MOVES,
             is_besieged: false,
@@ -137,6 +161,8 @@ impl<'a> From<&'a Ship> for Info<'a> {
             country: ship.country,
             place: Some(ship.place.into()),
             fort: None,
+            army: None,
+            people: 0,
             moves: ship.moves,
             all_moves: MOVES,
             is_besieged: false,
@@ -151,8 +177,9 @@ impl<'a> From<&'a Ship> for Info<'a> {
 }
 
 impl Day {
-    fn info_of<'a>(&self, troop: &'a Troop) -> Info<'a> {
-        let is_inside = troop.fort.is_some() || self.training_of(troop.id).is_some();
+    pub fn info_of<'a>(&self, troop: &'a Troop) -> Info<'a> {
+        let is_inside =
+            troop.fort.is_some() || troop.army.is_some() || self.training_of(troop.id).is_some();
         Info {
             unit: Unit::Troop(troop.id),
             name: &troop.name,
@@ -160,6 +187,8 @@ impl Day {
             country: troop.country,
             place: (!is_inside).then(|| troop.place.into()),
             fort: troop.fort,
+            army: troop.army,
+            people: troop.members,
             moves: troop.moves,
             all_moves: troop.kind.moves(),
             is_besieged: self.is_besieged(troop),
@@ -172,15 +201,16 @@ impl Day {
     pub fn units(&self) -> impl Iterator<Item = Info<'_>> {
         let people = self.people.iter().map(Info::from);
         let troops = self.troops.iter().map(|it| self.info_of(it));
-        people
-            .chain(troops)
-            .chain(self.ships.iter().map(Info::from))
+        let armies = self.armies.iter().map(|it| self.info_of_army(it));
+        let ships = self.ships.iter().map(Info::from);
+        people.chain(troops).chain(armies).chain(ships)
     }
 
     pub fn unit(&self, unit: Unit) -> Option<Info<'_>> {
         match unit {
             Unit::Person(id) => self.person(id).map(Info::from),
             Unit::Troop(id) => self.troop(id).map(|it| self.info_of(it)),
+            Unit::Army(id) => self.army(id).map(|it| self.info_of_army(it)),
             Unit::Ship(id) => self.ships.iter().find(|it| it.id == id).map(Info::from),
         }
     }
@@ -214,15 +244,14 @@ impl Day {
         if cost > info.moves {
             return Err(format!("{} can't get that far today.", info.name));
         }
-        let tenths = |moves: f32| (moves * 10.0).round() / 10.0;
         let (name, moves) = (info.name.to_owned(), tenths(cost));
         let event = match unit {
             Unit::Person(_) => Event::PersonMoved { name, moves },
-            Unit::Troop(_) => Event::TroopMoved { name, moves },
+            Unit::Troop(_) | Unit::Army(_) => Event::TroopMoved { name, moves },
             Unit::Ship(_) => Event::ShipMoved { name, moves },
         };
         let news = News::new(Some(info.country), event);
-        let left = tenths(info.moves - cost);
+        let (before, left) = (info.moves, tenths(info.moves - cost));
         match unit {
             Unit::Person(id) => {
                 for person in self.people.iter_mut().filter(|it| it.id == id) {
@@ -233,6 +262,10 @@ impl Day {
                 for troop in self.troops.iter_mut().filter(|it| it.id == id) {
                     (troop.place, troop.moves) = (place.into(), left);
                 }
+            }
+            Unit::Army(id) => {
+                let share = if before > 0.0 { left / before } else { 0.0 };
+                self.march(id, place, share);
             }
             Unit::Ship(id) => {
                 for ship in self.ships.iter_mut().filter(|it| it.id == id) {
@@ -247,8 +280,10 @@ impl Day {
 
     /// Gives a unit to another country.
     pub fn assign_unit(&mut self, unit: Unit, country: CountryId) -> Result<(), String> {
-        if let Unit::Person(id) = unit {
-            return self.assign_person(id, country);
+        match unit {
+            Unit::Person(id) => return self.assign_person(id, country),
+            Unit::Army(id) => return self.assign_army(id, country),
+            Unit::Troop(_) | Unit::Ship(_) => {}
         }
         self.country_by(country)
             .ok_or("There is no such country.")?;
@@ -281,6 +316,7 @@ impl Day {
         let (name, what) = (info.name.to_owned(), info.what.clone());
         let event = match unit {
             Unit::Person(_) => return Err(format!("{name} can't be sent away.")),
+            Unit::Army(_) => return Err(format!("{name} can only be broken up.")),
             Unit::Troop(_) => Event::TroopDisbanded { name, what },
             Unit::Ship(_) => Event::ShipScrapped { name },
         };

@@ -8,10 +8,11 @@ use serde::{Deserialize, Serialize};
 use world_view_bevy::{map::Mineral, roads::RoadKind};
 
 use crate::{
+    armies::Army,
     calendar::Date,
     colors::CountryColor,
     forts::Siege,
-    ids::{BridgeId, BuildingId, CityId, CountryId, PersonId, TitleTypeId},
+    ids::{ArmyId, BridgeId, BuildingId, CityId, CountryId, PersonId, TitleTypeId},
     names::{self, LONG, SHORT},
     news::{Event, News},
     production::Work,
@@ -58,6 +59,9 @@ pub struct Day {
     pub troops: Vec<Troop>,
     #[serde(default)]
     pub ships: Vec<Ship>,
+    /// Files from before there were armies don't have this.
+    #[serde(default)]
+    pub armies: Vec<Army>,
     /// The regions that countries have without a city there.
     #[serde(default)]
     pub claims: Vec<Claim>,
@@ -113,6 +117,9 @@ pub struct Person {
     /// where they have gone in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fort: Option<BuildingId>,
+    /// The army that they are in, if there is one. Then `place` is where that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub army: Option<ArmyId>,
 }
 
 fn all_moves() -> f32 {
@@ -448,6 +455,7 @@ impl Day {
             cities: Vec::new(),
             troops: Vec::new(),
             ships: Vec::new(),
+            armies: Vec::new(),
             claims: Vec::new(),
             buildings: Vec::new(),
             bridges: Vec::new(),
@@ -676,6 +684,7 @@ impl Day {
             place: None,
             moves: MOVES,
             fort: None,
+            army: None,
         });
         Ok(id)
     }

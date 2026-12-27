@@ -1,7 +1,8 @@
-//! Dragging a troop onto a building that can train it, and troops and people into a fort. On the
-//! way there, a figure of them is at the cursor. Over such a building, a ring says whether that is
-//! possible, and a few words say what it takes, or why it isn't. Before anything is paid, a dialog
-//! asks whether the player really wants that. Going into a fort costs nothing, so it doesn't ask.
+//! Dragging a troop onto a building that can train it, and troops and people into a fort or an
+//! army. On the way there, a figure of them is at the cursor. Over such a building or army, a ring
+//! says whether that is possible, and a few words say what it takes, or why it isn't. Before
+//! anything is paid, a dialog asks whether the player really wants that. Going into a fort or an
+//! army costs nothing, so it doesn't ask.
 
 use bevy::{prelude::*, text::LineBreak, ui_widgets::Activate, window::PrimaryWindow};
 use world_view_bevy::{
@@ -22,13 +23,14 @@ use crate::{
     founding::Founding,
     game::Game,
     ground,
-    ids::{BuildingId, TroopId},
+    ids::{ArmyId, BuildingId, TroopId},
     moves::Travel,
     news::counted,
     orders::Pictures,
     people::{color_of, figure_of},
     production::Training,
     radial::{Selected, Subjects},
+    ranks,
     subject::Subject,
     tiles,
     troops::TroopKind,
@@ -43,6 +45,12 @@ const STEADY: f32 = 5.0;
 /// least, in window pixels.
 const BESIDE: Vec2 = Vec2::new(20.0, 18.0);
 const EDGE: f32 = 8.0;
+
+/// The ring around an army.
+const ARMY_RING: Ring = Ring {
+    reach: 1.3,
+    smallest: 24.0,
+};
 
 /// How wide the dialog is, in window pixels.
 const WIDTH: f32 = 470.0;
@@ -74,7 +82,7 @@ impl Plugin for DraggingPlugin {
 #[derive(Resource, Default)]
 pub struct Dragging {
     held: Option<Held>,
-    /// The building under the cursor.
+    /// The building or the army under the cursor.
     target: Option<Target>,
 }
 
@@ -86,7 +94,8 @@ struct Held {
 }
 
 struct Target {
-    building: BuildingId,
+    /// There is none if it is an army.
+    building: Option<BuildingId>,
     /// Where its middle is, as a map position.
     place: Vec2,
     ring: Ring,
@@ -94,16 +103,17 @@ struct Target {
     plan: Result<Plan, String>,
 }
 
-/// What somebody does in the building that they are dragged onto.
+/// What somebody does in the building or the army that they are dragged onto.
 #[derive(Clone, Copy)]
 enum Plan {
-    Train(TroopId, Training),
-    /// It is a fort.
-    Stay,
+    Train(TroopId, BuildingId, Training),
+    /// This is for a fort.
+    Stay(BuildingId),
+    Join(ArmyId),
 }
 
 impl Dragging {
-    /// The ring around the building under the cursor, and whether they can do something there.
+    /// The ring around what is under the cursor, and whether they can do something there.
     pub fn ring(&self) -> Option<(Vec2, Ring, bool)> {
         let target = self.target.as_ref()?;
         Some((target.place, target.ring, target.plan.is_ok()))
@@ -121,7 +131,7 @@ fn region_of(day: &Day, unit: Unit, map: &WorldMap) -> Option<u16> {
     ground::region_at(map, day.unit(unit)?.place?)
 }
 
-/// Whether there could be a building somewhere for a unit of the player's country.
+/// Whether there could be a building or an army somewhere for a unit of the player's country.
 fn has_use(day: &Day, unit: Unit) -> bool {
     let is_ours = day
         .unit(unit)
@@ -129,16 +139,17 @@ fn has_use(day: &Day, unit: Unit) -> bool {
     let can_learn = match unit {
         Unit::Troop(id) => day.troop(id).is_some_and(|it| it.kind.can_be_trained()),
         Unit::Person(_) => false,
-        Unit::Ship(_) => return false,
+        Unit::Army(_) | Unit::Ship(_) => return false,
     };
     let is_our_fort = |it: &Building| {
         it.kind == BuildingKind::Fort && day.owner_of(it.region).map(|it| it.id) == day.player
     };
-    is_ours && (can_learn || day.buildings.iter().any(is_our_fort))
+    let has_army = day.armies.iter().any(|it| Some(it.country) == day.player);
+    is_ours && (can_learn || has_army || day.buildings.iter().any(is_our_fort))
 }
 
-/// Finds out whether the mouse holds on to somebody who has a use for some building. The map stays
-/// where it is then.
+/// Finds out whether the mouse holds on to somebody who has a use for something like that. The map
+/// stays where it is then.
 fn grab(
     buttons: Res<ButtonInput<MouseButton>>,
     founding: Res<Founding>,
@@ -199,13 +210,28 @@ fn plan(day: &Day, map: &WorldMap, unit: Unit, building: &Building) -> Result<Pl
     match unit {
         Unit::Troop(troop) if building.kind != BuildingKind::Fort => {
             let training = day.check_training(troop, building.id, region)?;
-            Ok(Plan::Train(troop, training))
+            Ok(Plan::Train(troop, building.id, training))
         }
         _ => {
             day.check_entering(unit, building.id, region)?;
-            Ok(Plan::Stay)
+            Ok(Plan::Stay(building.id))
         }
     }
+}
+
+/// The army under the cursor, or the one that has its name there.
+fn army_at(day: &Day, map: &WorldMap, unit: Unit, found: Option<Subject>) -> Option<Target> {
+    let Some(Subject::Unit(Unit::Army(id))) = found else {
+        return None;
+    };
+    let regions = ranks::regions(day, map, unit, id);
+    let plan = day.check_joining(unit, id, regions);
+    Some(Target {
+        building: None,
+        place: day.army(id)?.place.into(),
+        ring: ARMY_RING,
+        plan: plan.map(|()| Plan::Join(id)),
+    })
 }
 
 fn follow(
@@ -237,25 +263,27 @@ fn follow(
     }
     let is_moving = held.is_moving;
     let cursor = cursor.filter(|_| is_moving && pointer.is_on_map());
-    let building = cursor.and_then(|cursor| {
+    let army = cursor.and_then(|cursor| army_at(day, &map, unit, subjects.unit_at(cursor)));
+    dragging.target = army.or_else(|| {
         let place = pointer.place(&viewpoint, &map).map(Vec3::xz);
-        building_at(day, unit, cursor, place, &subjects)
-    });
-    dragging.target = building.map(|it| Target {
-        building: it.id,
-        place: it.place(),
-        ring: buildings::ring(it.kind),
-        plan: plan(day, &map, unit, it),
+        let building = building_at(day, unit, cursor?, place, &subjects)?;
+        Some(Target {
+            building: Some(building.id),
+            place: building.place(),
+            ring: buildings::ring(building.kind),
+            plan: plan(day, &map, unit, building),
+        })
     });
     if buttons.pressed(MouseButton::Left) {
         return;
     }
     if let Some(target) = &dragging.target {
         match target.plan {
-            Ok(Plan::Train(troop, _)) => {
-                commands.run_system_cached_with(ask, (troop, target.building));
+            Ok(Plan::Train(troop, building, _)) => {
+                commands.run_system_cached_with(ask, (troop, building));
             }
-            Ok(Plan::Stay) => commands.run_system_cached_with(enter, (unit, target.building)),
+            Ok(Plan::Stay(fort)) => commands.run_system_cached_with(enter, (unit, fort)),
+            Ok(Plan::Join(army)) => commands.run_system_cached_with(join, (unit, army)),
             Err(_) => {}
         }
     }
@@ -271,6 +299,17 @@ fn enter(
     mut travel: ResMut<Travel>,
 ) {
     let result = game.change(|day| day.enter_fort(unit, fort, region_of(day, unit, &map)));
+    travel.trouble = result.err();
+}
+
+/// The same for an army.
+fn join(
+    In((unit, army)): In<(Unit, ArmyId)>,
+    map: Res<WorldMap>,
+    mut game: ResMut<Game>,
+    mut travel: ResMut<Travel>,
+) {
+    let result = game.change(|day| ranks::join(day, &map, unit, army));
     travel.trouble = result.err();
 }
 
@@ -290,7 +329,7 @@ fn show_figure(
     let unit = dragging.moving().and_then(|it| day.unit(it));
     // At a building, it is already where it would come out. Nobody could see it behind that.
     let target = dragging.target.as_ref();
-    let target = target.and_then(|it| day.building(it.building));
+    let target = target.and_then(|it| day.building(it.building?));
     let outside = target.and_then(|it| camps::outside_building(&map, day, it));
     let place = outside.or_else(|| pointer.place(&viewpoint, &map).map(Vec3::xz));
     let (Some(unit), Some(place)) = (unit, place) else {
@@ -376,16 +415,21 @@ fn show_words(
     };
     let day = game.day();
     let (title, color, more) = match &target.plan {
-        Ok(Plan::Train(troop, training)) => {
+        Ok(Plan::Train(troop, _, training)) => {
             let members = day.troop(*troop).map_or(0, |it| it.members);
             let (members, kind) = (grouped(members.into()), training.kind.noun());
             (format!("Train {members} {kind}"), PAPER, terms(training))
         }
-        Ok(Plan::Stay) => {
-            let fort = day.building(target.building);
+        Ok(Plan::Stay(fort)) => {
+            let fort = day.building(*fort);
             let inside = fort.map_or(String::new(), |it| day.garrison_in_words(it));
             let title = "Go into this fort".into();
             (title, PAPER, format!("{inside} inside"))
+        }
+        Ok(Plan::Join(army)) => {
+            let army = day.unit(Unit::Army(*army));
+            let (name, what) = army.map_or(("", String::new()), |it| (it.name, it.what));
+            (format!("Join {name}"), PAPER, what)
         }
         Err(why) => (why.clone(), WARNING, String::new()),
     };
@@ -504,6 +548,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        armies::tests::add_troop,
         buildings::tests::building_app,
         data_folder::tests::Folder,
         day::BuildingSize,
@@ -687,6 +732,55 @@ mod tests {
         load_figures(&mut app);
         drag(&mut app, CAMP, FORT);
         assert!(!app.world().resource::<LeftButton>().is_dragging);
+    }
+
+    #[test]
+    fn units_can_be_dragged_into_an_army() {
+        const ARMY: Vec2 = Vec2::new(40.0, 100.0);
+
+        let folder = Folder::new("dragging-into-army");
+        let mut app = drag_app(&folder);
+        let mut game = app.world_mut().resource_mut::<Game>();
+        let army = game.change(|day| {
+            let archers = add_troop(day, "Archers", TroopKind::LongArchers, 40);
+            day.troops[1].place = ARMY.into();
+            day.form_army(archers, "Guard", None)
+        });
+        let army = army.unwrap();
+        app.update();
+        load_figures(&mut app);
+        app.update();
+
+        drag(&mut app, CAMP, ARMY);
+        assert_eq!(says(&mut app).unwrap(), "Join Guard|40 people in 1 unit");
+        let mark = app.world().resource::<Mark>().0.unwrap();
+        assert!(mark.center.distance(ARMY) < 0.1);
+        button(&mut app, false);
+        assert!(!is_open(&mut app) && figures(&mut app).is_empty());
+        assert_eq!(day(&app).troops[0].army, Some(army));
+        assert_eq!(day(&app).unit(Unit::Army(army)).unwrap().people, 290);
+        assert_eq!(Game::open(&folder.0).unwrap().day(), day(&app));
+        // Armies themselves stay where they are.
+        load_figures(&mut app);
+        drag(&mut app, ARMY, BARRACKS);
+        assert!(!app.world().resource::<LeftButton>().is_dragging);
+        button(&mut app, false);
+
+        // The leader of the country is somewhere else.
+        let far = Vec2::new(70.0, 100.0);
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.change(|day| {
+            day.people[0].place = Some(far.into());
+            Ok(())
+        })
+        .unwrap();
+        app.update();
+        app.update();
+        drag(&mut app, far, ARMY);
+        let expected = "Mara Voss has to be in the same region as Guard.|";
+        assert_eq!(says(&mut app).unwrap(), expected);
+        button(&mut app, false);
+        assert_eq!(day(&app).people[0].army, None);
     }
 
     #[test]

@@ -1,13 +1,13 @@
 //! What there is to know about a city or a unit. This is where the player gives them to another
-//! country, puts them under siege, and lets a city raise a militia. `building_dialog.rs` is for
-//! buildings such as mines.
+//! country, puts them under siege, lets a city raise a militia, and puts units into armies.
+//! `building_dialog.rs` is for buildings such as mines.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
     prelude::*,
-    ui_widgets::Activate,
+    ui_widgets::{Activate, ScrollArea},
 };
-use world_view_bevy::widgets::{MUTED, PAPER, bold, scroll_area, text};
+use world_view_bevy::widgets::{MUTED, PAPER, bold, text};
 
 use crate::{
     cards::{Notice, column},
@@ -17,27 +17,34 @@ use crate::{
         spawn_heading,
     },
     game::Game,
+    mustering::{self, MusteringPlugin},
     raising::{self, RaisingPlugin},
+    ranks::{self, RanksPlugin},
     siege_switch::{self, SiegeSwitchPlugin},
     subject::Subject,
     units::Unit,
 };
 
-/// How wide the dialog is, and how high the list of countries is at most, in window pixels.
+/// How wide the dialog is, in window pixels. The one for an army has two lists next to each other.
 const WIDTH: f32 = 520.0;
-const LIST_HEIGHT: f32 = 200.0;
+const ARMY_WIDTH: f32 = 860.0;
 
 pub struct SubjectDialogPlugin;
 
 impl Plugin for SubjectDialogPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((RaisingPlugin, SiegeSwitchPlugin))
-            .add_systems(
-                Update,
-                show_subject
-                    .run_if(any_with_component::<SubjectDialog>)
-                    .run_if(resource_exists::<Game>),
-            );
+        app.add_plugins((
+            RaisingPlugin,
+            SiegeSwitchPlugin,
+            MusteringPlugin,
+            RanksPlugin,
+        ))
+        .add_systems(
+            Update,
+            show_subject
+                .run_if(any_with_component::<SubjectDialog>)
+                .run_if(resource_exists::<Game>),
+        );
     }
 }
 
@@ -50,16 +57,12 @@ pub struct SubjectDialog(Subject);
 struct Details;
 
 pub fn open(commands: &mut Commands, day: &Day, subject: Subject) {
+    let is_army = matches!(subject, Subject::Unit(Unit::Army(_)));
     let size = Node {
-        width: px(WIDTH),
+        width: px(if is_army { ARMY_WIDTH } else { WIDTH }),
         max_height: percent(90),
         padding: UiRect::all(px(24)),
         ..column(0.0)
-    };
-    let below = |space: f32| Node {
-        flex_shrink: 0.0,
-        margin: UiRect::top(px(space)),
-        ..default()
     };
     spawn_dialog(commands, SubjectDialog(subject), size, |card| {
         let details = Node {
@@ -67,30 +70,50 @@ pub fn open(commands: &mut Commands, day: &Day, subject: Subject) {
             ..column(18.0)
         };
         card.spawn((Details, details));
-        if subject.can_be_besieged(day) {
-            let around = Node {
-                flex_direction: FlexDirection::Column,
-                ..below(18.0)
-            };
-            card.spawn(around)
-                .with_children(|part| siege_switch::spawn_siege(part, subject));
-        }
-        if let Subject::City(city) = subject {
-            raising::spawn_raising(card, city);
-        }
-        card.spawn((bold("Country", 15.0, PAPER), below(22.0)));
-        let hint = text(hint(subject, day.countries.len()), 13.0, MUTED);
-        let mut around = below(3.0);
-        around.margin.bottom = px(9);
-        card.spawn((hint, around));
-        // It gets lower when the window is too low for all of it.
-        card.spawn(scroll_area(LIST_HEIGHT)).with_children(|list| {
-            for country in &day.countries {
-                spawn_country_row(list, country).observe(choose);
-            }
-        });
+        // All of this scrolls when the window is too low for it.
+        let rest = Node {
+            min_height: px(0),
+            overflow: Overflow::scroll_y(),
+            ..column(0.0)
+        };
+        card.spawn((ScrollArea, rest))
+            .with_children(|rest| spawn_rest(rest, day, subject));
         spawn_close(card);
     });
+}
+
+/// Everything that the player can change.
+fn spawn_rest(card: &mut ChildSpawnerCommands, day: &Day, subject: Subject) {
+    let below = |space: f32| Node {
+        flex_shrink: 0.0,
+        margin: UiRect::top(px(space)),
+        ..default()
+    };
+    if let Subject::Unit(Unit::Army(army)) = subject {
+        ranks::spawn_ranks(card, army);
+    }
+    if subject.can_be_besieged(day) {
+        let around = Node {
+            flex_direction: FlexDirection::Column,
+            ..below(18.0)
+        };
+        card.spawn(around)
+            .with_children(|part| siege_switch::spawn_siege(part, subject));
+    }
+    if let Subject::City(city) = subject {
+        raising::spawn_raising(card, city);
+    }
+    if let Subject::Unit(unit @ (Unit::Person(_) | Unit::Troop(_))) = subject {
+        mustering::spawn_mustering(card, unit);
+    }
+    card.spawn((bold("Country", 15.0, PAPER), below(22.0)));
+    let hint = text(hint(subject, day.countries.len()), 13.0, MUTED);
+    let mut around = below(3.0);
+    around.margin.bottom = px(9);
+    card.spawn((hint, around));
+    for country in &day.countries {
+        spawn_country_row(card, country).observe(choose);
+    }
 }
 
 fn hint(subject: Subject, countries: usize) -> &'static str {
@@ -100,6 +123,7 @@ fn hint(subject: Subject, countries: usize) -> &'static str {
         }
         Subject::City(_) => "Choose who it belongs to. The region around it goes with it.",
         Subject::Unit(Unit::Ship(_)) => "Choose who it belongs to.",
+        Subject::Unit(Unit::Army(_)) => "Choose who it belongs to, with everybody in it.",
         Subject::Unit(_) => "Choose who they belong to.",
         Subject::Building(_) => "It belongs to whoever owns the region around it.",
     }

@@ -6,7 +6,7 @@ use std::f32::consts::{PI, TAU};
 use bevy::{prelude::*, time::Real};
 use world_view_bevy::{Step, map::WorldMap, models::Model, roads::Crossing, sight::height_at};
 
-use crate::people::Figures;
+use crate::people::ShowPeople;
 
 /// How fast they walk, in map pixels for each second, and how many seconds they need at least and
 /// at most.
@@ -27,11 +27,16 @@ impl Plugin for WalksPlugin {
         app.add_systems(
             Update,
             walk.run_if(resource_exists::<WorldMap>)
-                .after(Figures)
+                .in_set(Walks)
+                .after(ShowPeople)
                 .before(Step::Draw),
         );
     }
 }
+
+/// When those who are on their way get further.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Walks;
 
 /// The way of a figure. It is there until they have arrived.
 #[derive(Component, Debug)]

@@ -46,6 +46,7 @@ ids!(
     BridgeId,
     BuildingId,
     TroopId,
+    ArmyId,
     ShipId,
 );
 

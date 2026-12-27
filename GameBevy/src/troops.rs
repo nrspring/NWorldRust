@@ -8,7 +8,7 @@ use crate::{
     calendar::Date,
     day::{BuildingKind, BuildingSize, MOVES, Place},
     dialogs::grouped,
-    ids::{BuildingId, CityId, CountryId, TroopId},
+    ids::{ArmyId, BuildingId, CityId, CountryId, TroopId},
     stock::Stock,
     units::Means,
 };
@@ -58,6 +58,9 @@ pub struct Troop {
     /// The fort that they are in, if there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fort: Option<BuildingId>,
+    /// The army that they are in, if there is one. Then `place` is where that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub army: Option<ArmyId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
