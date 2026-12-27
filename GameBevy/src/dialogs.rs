@@ -24,6 +24,8 @@ pub struct DialogsPlugin;
 
 impl Plugin for DialogsPlugin {
     fn build(&self, app: &mut App) {
+        let order = (DialogKeys, ShowDialogs, ShowParts).chain();
+        app.configure_sets(Update, order);
         app.add_observer(close).add_systems(
             Update,
             (
@@ -40,6 +42,15 @@ impl Plugin for DialogsPlugin {
 /// long as there is one.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DialogKeys;
+
+/// When dialogs show what there is to know about something, or close if that is gone.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ShowDialogs;
+
+/// The same for the parts of a dialog that are in modules of their own. By then, it is clear that
+/// the dialog stays open, so nobody fills in something that isn't there anymore.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ShowParts;
 
 /// Marks what covers the window as long as there is a dialog.
 #[derive(Component)]

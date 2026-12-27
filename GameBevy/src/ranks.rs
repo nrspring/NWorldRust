@@ -12,7 +12,7 @@ use crate::{
     camps,
     cards::{Notice, column},
     day::Day,
-    dialogs::spawn_unit_row,
+    dialogs::{ShowParts, spawn_unit_row},
     game::Game,
     ground,
     ids::ArmyId,
@@ -26,6 +26,7 @@ impl Plugin for RanksPlugin {
         app.add_systems(
             Update,
             show_ranks
+                .in_set(ShowParts)
                 .run_if(any_with_component::<List>)
                 .run_if(resource_exists::<Game>)
                 .run_if(resource_exists::<WorldMap>),

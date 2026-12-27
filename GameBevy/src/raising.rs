@@ -14,7 +14,7 @@ use world_view_bevy::{
 use crate::{
     camps,
     cards::{Notice, column},
-    dialogs::{Close, grouped},
+    dialogs::{Close, ShowParts, grouped},
     game::Game,
     ids::CityId,
     news::people,
@@ -39,6 +39,7 @@ impl Plugin for RaisingPlugin {
                 show_members.run_if(any_match_filter::<Changed<Raising>>),
             )
                 .chain()
+                .in_set(ShowParts)
                 .run_if(any_with_component::<Raising>)
                 .run_if(resource_exists::<Game>),
         );

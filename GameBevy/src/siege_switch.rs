@@ -6,6 +6,7 @@ use world_view_bevy::widgets::{MUTED, PAPER, bold, switch_for, text};
 
 use crate::{
     cards::{Notice, column},
+    dialogs::ShowParts,
     game::Game,
     subject::Subject,
     units::Unit,
@@ -18,6 +19,7 @@ impl Plugin for SiegeSwitchPlugin {
         app.add_systems(
             Update,
             show_switch
+                .in_set(ShowParts)
                 .run_if(any_with_component::<SiegeSwitch>)
                 .run_if(resource_exists::<Game>),
         );

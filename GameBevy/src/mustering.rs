@@ -15,7 +15,7 @@ use world_view_bevy::{
 
 use crate::{
     cards::{Notice, column},
-    dialogs::Close,
+    dialogs::{Close, ShowParts},
     game::Game,
     ground,
     names::{self, SHORT},
@@ -32,6 +32,7 @@ impl Plugin for MusteringPlugin {
         app.add_observer(muster).add_systems(
             Update,
             show_mustering
+                .in_set(ShowParts)
                 .run_if(any_with_component::<Mustering>)
                 .run_if(resource_exists::<Game>),
         );

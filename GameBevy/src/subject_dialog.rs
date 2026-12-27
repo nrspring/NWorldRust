@@ -13,8 +13,8 @@ use crate::{
     cards::{Notice, column},
     day::Day,
     dialogs::{
-        Close, CountryRow, light_row, spawn_close, spawn_country_row, spawn_dialog, spawn_facts,
-        spawn_heading,
+        Close, CountryRow, ShowDialogs, light_row, spawn_close, spawn_country_row, spawn_dialog,
+        spawn_facts, spawn_heading,
     },
     game::Game,
     mustering::{self, MusteringPlugin},
@@ -42,6 +42,7 @@ impl Plugin for SubjectDialogPlugin {
         .add_systems(
             Update,
             show_subject
+                .in_set(ShowDialogs)
                 .run_if(any_with_component::<SubjectDialog>)
                 .run_if(resource_exists::<Game>),
         );

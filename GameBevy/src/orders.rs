@@ -12,7 +12,7 @@ use crate::{
     camps,
     cards::{Notice, column},
     day::{Building, BuildingKind, Day},
-    dialogs::{Close, grouped},
+    dialogs::{Close, ShowParts, grouped},
     game::Game,
     ids::BuildingId,
     production::{Order, Work},
@@ -44,6 +44,7 @@ impl Plugin for OrdersPlugin {
                 show_choice.run_if(any_match_filter::<Changed<Orders>>),
             )
                 .chain()
+                .in_set(ShowParts)
                 .run_if(any_with_component::<Orders>)
                 .run_if(resource_exists::<Game>),
         );

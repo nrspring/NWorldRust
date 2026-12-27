@@ -17,7 +17,9 @@ use crate::{
     cards::{Notice, column, spawn_end},
     daily::output,
     day::{BuildingKind, BuildingSize, Country},
-    dialogs::{Close, grouped, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
+    dialogs::{
+        Close, ShowDialogs, grouped, scrolling, spawn_close_button, spawn_dialog, spawn_heading,
+    },
     forts,
     game::Game,
     garrison::{self, GarrisonPlugin},
@@ -57,6 +59,7 @@ impl Plugin for BuildingDialogPlugin {
             .add_systems(
                 Update,
                 (show_state, show_condition)
+                    .in_set(ShowDialogs)
                     .run_if(any_with_component::<BuildingDialog>)
                     .run_if(resource_exists::<Game>),
             );

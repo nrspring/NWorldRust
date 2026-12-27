@@ -11,7 +11,7 @@ use world_view_bevy::{
 use crate::{
     camps,
     cards::{Notice, column},
-    dialogs::{spawn_tiles, spawn_unit_row},
+    dialogs::{ShowParts, spawn_tiles, spawn_unit_row},
     game::Game,
     ids::BuildingId,
     units::Unit,
@@ -24,6 +24,7 @@ impl Plugin for GarrisonPlugin {
         app.add_systems(
             Update,
             show_garrison
+                .in_set(ShowParts)
                 .run_if(any_with_component::<Garrison>)
                 .run_if(resource_exists::<Game>),
         );

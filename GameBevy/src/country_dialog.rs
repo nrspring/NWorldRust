@@ -17,7 +17,7 @@ use crate::{
     cards::{Notice, column},
     day::{Country, Day},
     dialogs::{
-        Close, CountryRow, Fact, Opener, grouped, light_row, scrolling, spawn_close,
+        Close, CountryRow, Fact, Opener, ShowDialogs, grouped, light_row, scrolling, spawn_close,
         spawn_country_row, spawn_dialog, spawn_facts, spawn_heading, spawn_tiles,
     },
     flag::Cloth,
@@ -43,6 +43,7 @@ impl Plugin for CountryDialogPlugin {
                     .run_if(resource_exists::<Game>),
                 (recolor, show_active)
                     .chain()
+                    .in_set(ShowDialogs)
                     .run_if(any_with_component::<CountryDialog>)
                     .run_if(resource_exists::<Game>),
             ),
