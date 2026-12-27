@@ -98,10 +98,10 @@ struct Built<'w, 's> {
 impl Built<'_, '_> {
     fn works(&self) -> Works {
         let roads = self.roads.iter();
-        // A road with a roadblock is no better than the land around it.
-        let is_blocked = |it: Option<&SavedRoad>| it.is_some_and(|it| it.0.roadblock.is_some());
+        // A road is no better than the land around it if there is a roadblock or if it is worn out.
+        let is_closed = |it: Option<&SavedRoad>| it.is_some_and(|it| it.0.is_closed());
         let roads =
-            roads.filter(|(road, saved)| road.look == RoadLook::Built && !is_blocked(*saved));
+            roads.filter(|(road, saved)| road.look == RoadLook::Built && !is_closed(*saved));
         let bridges = self.bridges.iter();
         let bridges = bridges.filter(|it| it.look == RoadLook::Built);
         let structures = self.structures.iter();

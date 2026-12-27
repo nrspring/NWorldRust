@@ -14,7 +14,7 @@ use world_view_bevy::{
 use crate::{
     camps,
     cards::{Notice, column},
-    dialogs::Close,
+    dialogs::{Close, grouped},
     game::Game,
     ids::CityId,
     news::people,
@@ -156,7 +156,8 @@ fn show_members(
         }
     }
     let cost = TroopKind::Militia.cost().times(members).in_words();
-    readout.0 = format!("{} for {cost}", people(members));
+    let pay = grouped(TroopKind::Militia.pay() * u64::from(members));
+    readout.0 = format!("{} for {cost}, then {pay} a day", people(members));
 }
 
 fn raise(
@@ -245,12 +246,15 @@ mod tests {
         let folder = Folder::new("raising");
         let mut app = city_app(&folder);
         // At the beginning, it is as many as possible.
-        assert_eq!(words(&mut app)[1], "1,000 people for 10,000 coins");
+        assert_eq!(
+            words(&mut app)[1],
+            "1,000 people for 10,000 coins, then 1,000 a day"
+        );
         for (value, expected) in [
-            (403.7, "400 people for 4,000 coins"),
-            (1.0, "1 person for 10 coins"),
-            (999.0, "1,000 people for 10,000 coins"),
-            (250.0, "250 people for 2,500 coins"),
+            (403.7, "400 people for 4,000 coins, then 400 a day"),
+            (1.0, "1 person for 10 coins, then 1 a day"),
+            (999.0, "1,000 people for 10,000 coins, then 1,000 a day"),
+            (250.0, "250 people for 2,500 coins, then 250 a day"),
         ] {
             move_slider(&mut app, value);
             assert_eq!(words(&mut app)[1], expected);

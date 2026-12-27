@@ -93,16 +93,33 @@ pub enum Finish {
     Crossed,
 }
 
+/// What there is to know about a road to draw it.
+#[derive(Clone, Copy, Debug)]
+pub struct Surface {
+    pub is_paved: bool,
+    pub finish: Finish,
+    /// From 0 to `roads::MOST_WORN`.
+    pub wear: u8,
+}
+
 /// The mesh for a road along some places. Its origin is `origin`, a map position, at sea level:
 /// the graphics card knows how high the land is.
-pub fn road_mesh(places: &[Waypoint], is_paved: bool, finish: Finish, origin: Vec2) -> Mesh {
+pub fn road_mesh(places: &[Waypoint], surface: Surface, origin: Vec2) -> Mesh {
+    let Surface {
+        is_paved,
+        finish,
+        wear,
+    } = surface;
     let width = if is_paved { ROAD } else { PATH } + SOFT;
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut asides: Vec<[f32; 2]> = Vec::new();
     let mut normals: Vec<[f32; 2]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     for (polygon, is_bridge) in ribbon(&with_ends_under_bridges(places), width) {
-        let code = finish as u32 + 4 * u32::from(is_paved) + 8 * u32::from(is_bridge);
+        let code = finish as u32
+            + 4 * u32::from(is_paved)
+            + 8 * u32::from(is_bridge)
+            + 16 * u32::from(wear);
         for piece in drape(&polygon) {
             let first = positions.len() as u32;
             for corner in &piece {
@@ -211,6 +228,7 @@ mod tests {
     use bevy::mesh::VertexAttributeValues;
 
     use super::*;
+    use crate::roads::MOST_WORN;
 
     /// A road to the east with a bridge that is four map pixels long.
     fn with_bridge() -> Vec<Waypoint> {
@@ -226,6 +244,14 @@ mod tests {
             on_ground(16.0),
             on_ground(17.0),
         ]
+    }
+
+    fn new(is_paved: bool, finish: Finish) -> Surface {
+        Surface {
+            is_paved,
+            finish,
+            wear: 0,
+        }
     }
 
     /// The triangles of a mesh, and what the shader gets to know about them.
@@ -253,7 +279,7 @@ mod tests {
         let origin = Vec2::new(12.0, 4.0);
         for is_paved in [false, true] {
             let width = if is_paved { ROAD } else { PATH } + SOFT;
-            let mesh = road_mesh(&with_bridge(), is_paved, Finish::Paved, origin);
+            let mesh = road_mesh(&with_bridge(), new(is_paved, Finish::Paved), origin);
             let all = triangles(&mesh);
             // The graphics card only draws them if they go around the right way.
             assert!(all.iter().all(|(it, _)| {
@@ -275,7 +301,14 @@ mod tests {
                 );
             }
         }
-        let mesh = road_mesh(&with_bridge()[..1], false, Finish::Dirt, origin);
+        let worn = Surface {
+            wear: MOST_WORN,
+            ..new(false, Finish::Dirt)
+        };
+        let mesh = road_mesh(&with_bridge(), worn, origin);
+        let codes = triangles(&mesh).into_iter().map(|it| it.1 - 160);
+        assert!(codes.into_iter().all(|it| it == 0 || it == 8));
+        let mesh = road_mesh(&with_bridge()[..1], new(false, Finish::Dirt), origin);
         assert!(triangles(&mesh).is_empty());
     }
 
@@ -309,7 +342,7 @@ mod tests {
         assert_eq!(from_there[0], with_bridge()[2]);
         assert_eq!(from_there[1].place.x, 16.0 - UNDER);
         assert!(!from_there[1].is_bridge);
-        let mesh = road_mesh(&places, false, Finish::Dirt, Vec2::ZERO);
+        let mesh = road_mesh(&places, new(false, Finish::Dirt), Vec2::ZERO);
         let Some(VertexAttributeValues::Float32x2(about)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
         else {
             panic!("the shader needs that");

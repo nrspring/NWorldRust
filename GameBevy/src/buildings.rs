@@ -453,7 +453,7 @@ pub fn owner_note(map: &WorldMap, day: &Day, kind: BuildingKind, place: Vec2) ->
     let region = ground::region_at(map, place)?;
     match day.owner_of(region) {
         Some(owner) if Some(owner.id) == day.player => {
-            let why = supply::check_building(day, kind, region).err()?;
+            let why = supply::check_new(day, kind, region).err()?;
             Some(format!("It will be offline. {why}"))
         }
         Some(owner) => Some(format!("It will belong to {}.", owner.name)),

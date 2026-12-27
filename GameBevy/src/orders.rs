@@ -208,7 +208,8 @@ fn about(day: &Day, map: &WorldMap, yard: &Building, kind: ShipKind) -> Result<S
     // Each amount stays in one piece.
     let cost = kind.cost().in_words().replace(' ', "\u{a0}");
     let cost = cost.replace(",\u{a0}", ", ");
-    let words = format!("{days} days  \u{b7}  {}\n{cost}", kind.waters());
+    let pay = format!("Then {} coins a day", kind.pay());
+    let words = format!("{days} days  \u{b7}  {}\n{cost}\n{pay}", kind.waters());
     match day.check_ship(yard.id, kind) {
         Ok(_) => Ok(words),
         Err(_) => Err(format!("Too expensive: {cost}")),

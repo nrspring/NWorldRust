@@ -1,11 +1,13 @@
 //! Whether what is taken from the land gets to a city. Whatever does that, such as a mine, is
 //! offline unless there is a way from its region to a city of the country that owns it. Roads,
-//! paths and bridges make up such a way, no matter who has built them, and it ends at a roadblock.
-//! A way that gets into a region has reached everything there, so it doesn't have to go on to the
-//! city itself, and in the region of a city there is no need for a road.
+//! paths and bridges make up such a way, no matter who has built them. It ends at a roadblock, and
+//! where a road is worn out. A way that gets into a region has reached everything there, so it
+//! doesn't have to go on to the city itself, and in the region of a city there is no need for a
+//! road.
 //!
-//! Buildings for military units don't take anything from the land, so they are never offline.
-//! `building_signs.rs` shows on the map what is.
+//! Buildings for military units don't take anything from the land, so they don't need that. But
+//! every building is offline while it is worn out. `building_signs.rs` shows on the map what is
+//! offline.
 
 use std::collections::{HashMap, HashSet};
 
@@ -35,11 +37,28 @@ impl Joint {
     }
 }
 
-/// The regions that a country can get something to its cities from. `is_blocked` tells which roads
-/// don't count.
-fn supplied(day: &Day, country: CountryId, is_blocked: fn(&Road) -> bool) -> HashSet<u16> {
+/// What can close a road, as far as it counts.
+#[derive(Clone, Copy)]
+struct Obstacles {
+    roadblocks: bool,
+    wear: bool,
+}
+
+impl Obstacles {
+    const ALL: Self = Self::new(true, true);
+
+    const fn new(roadblocks: bool, wear: bool) -> Self {
+        Self { roadblocks, wear }
+    }
+}
+
+/// The regions that a country can get something to its cities from.
+fn supplied(day: &Day, country: CountryId, obstacles: Obstacles) -> HashSet<u16> {
+    let is_blocked = |road: &Road| obstacles.roadblocks && road.roadblock.is_some();
     let mut meeting_at: HashMap<Joint, Vec<&Road>> = HashMap::new();
-    for road in &day.roads {
+    // One that is worn out is no better than none, but it isn't in the way either.
+    let is_there = |road: &&Road| !obstacles.wear || !road.wear().is_out();
+    for road in day.roads.iter().filter(is_there) {
         for joint in Joint::ends_of(road) {
             meeting_at.entry(joint).or_default().push(road);
         }
@@ -84,8 +103,16 @@ fn supplied(day: &Day, country: CountryId, is_blocked: fn(&Road) -> bool) -> Has
     found
 }
 
-/// Says why a building of a kind is offline in a region, or would be, if that is so.
-pub fn check_building(day: &Day, kind: BuildingKind, region: u16) -> Result<(), String> {
+/// Says why a building is offline, if that is so.
+pub fn check_building(day: &Day, building: &Building) -> Result<(), String> {
+    if building.wear().is_out() {
+        return Err("It is worn out, and has to be repaired.".into());
+    }
+    check_new(day, building.kind, building.region)
+}
+
+/// Says why a new building of a kind would be offline in a region, if that is so.
+pub fn check_new(day: &Day, kind: BuildingKind, region: u16) -> Result<(), String> {
     match kind.is_military() {
         true => Ok(()),
         false => check(day, region),
@@ -97,20 +124,37 @@ fn check(day: &Day, region: u16) -> Result<(), String> {
     let Some(owner) = day.owner_of(region) else {
         return Err("Nobody owns this region.".into());
     };
-    if supplied(day, owner.id, |it| it.roadblock.is_some()).contains(&region) {
+    let is_supplied = |obstacles| supplied(day, owner.id, obstacles).contains(&region);
+    if is_supplied(Obstacles::ALL) {
         return Ok(());
     }
     let name = &owner.name;
-    Err(match supplied(day, owner.id, |_| false).contains(&region) {
-        true => format!("A roadblock is on the way to the cities of {name}."),
-        false => format!("No road or path leads from this region to a city of {name}."),
+    Err(if is_supplied(Obstacles::new(false, true)) {
+        format!("A roadblock is on the way to the cities of {name}.")
+    } else if is_supplied(Obstacles::new(true, false)) {
+        format!("The way to the cities of {name} is worn out.")
+    } else if is_supplied(Obstacles::new(false, false)) {
+        format!("The way to the cities of {name} is worn out, and there is a roadblock.")
+    } else {
+        format!("No road or path leads from this region to a city of {name}.")
     })
 }
 
 /// All buildings that are offline.
 pub fn cut_off(day: &Day) -> Vec<BuildingId> {
-    let buildings = day.buildings.iter();
-    let cut_off = buildings.filter(|it| check_building(day, it.kind, it.region).is_err());
+    // Finding the ways takes a moment, so it only happens once for each country.
+    let countries = day.countries.iter().map(|it| it.id);
+    let supplied: HashMap<CountryId, HashSet<u16>> = countries
+        .map(|it| (it, supplied(day, it, Obstacles::ALL)))
+        .collect();
+    let is_supplied = |region: u16| {
+        let owner = day.owner_of(region);
+        owner.is_some_and(|it| supplied[&it.id].contains(&region))
+    };
+    let cut_off = day.buildings.iter().filter(|it| {
+        let needs_way = !it.kind.is_military();
+        it.wear().is_out() || needs_way && !is_supplied(it.region)
+    });
     cut_off.map(|it| it.id).collect()
 }
 
@@ -123,14 +167,14 @@ pub fn report(before: &Day, day: &mut Day) {
             id, kind, region, ..
         } = building;
         let is_offline = are_offline.contains(&id);
-        // It isn't news that a new one is offline. The dialog has said so.
-        let is_new = before.building(id).is_none();
-        if is_new || is_offline == were_offline.contains(&id) {
-            continue;
-        }
-        let event = match is_offline {
-            true => Event::BuildingOffline { kind },
-            false => Event::BuildingOnline { kind },
+        let is_worn = |it: &Building| it.wear().is_out();
+        let event = match before.building(id) {
+            Some(it) if is_worn(&building) && !is_worn(it) => Event::BuildingWorn { kind },
+            Some(_) if is_offline == were_offline.contains(&id) => continue,
+            Some(_) if is_offline => Event::BuildingOffline { kind },
+            Some(_) => Event::BuildingOnline { kind },
+            // It isn't news that a new one is offline. The dialog has said so.
+            None => continue,
         };
         let owner = day.owner_of(region).map(|it| it.id);
         let news = News::new(owner, event).about(id);
@@ -221,6 +265,34 @@ mod tests {
         day.block_road(roads[0], Some(SPOT)).unwrap();
         build(&mut day, 5, [RoadEnd::Border(home), RoadEnd::Border(6)]);
         assert_eq!(check(&day, 5), Ok(()));
+    }
+
+    #[test]
+    fn what_is_worn_out_leads_nowhere() {
+        let (mut day, home) = claimed();
+        let ends = |beyond| [RoadEnd::Middle, RoadEnd::Border(beyond)];
+        build(&mut day, 5, ends(home));
+        build(&mut day, home, ends(5));
+        let mine = day.build(BuildingKind::IronMine, SPOT, 0.0, 5).unwrap();
+        let barracks = day.build(BuildingKind::Barracks, SPOT, 0.0, home).unwrap();
+        // The other one still gets to the border.
+        day.roads[0].worn = 100;
+        assert_eq!(check(&day, 5), Ok(()));
+        day.roads[1].worn = 100;
+        let error = "The way to the cities of Aldoria is worn out.";
+        assert_eq!(check(&day, 5).unwrap_err(), error);
+        assert_eq!(cut_off(&day), [mine]);
+        let mut blocked = day.clone();
+        blocked.block_road(day.roads[0], Some(SPOT)).unwrap();
+        blocked.roads[1].roadblock = Some(SPOT.into());
+        assert!(check(&blocked, 5).unwrap_err().contains("roadblock"));
+        // A barracks doesn't need a road, but it wears out too.
+        day.buildings[1].worn = 200;
+        assert_eq!(cut_off(&day), [mine, barracks]);
+        let error = check_building(&day, &day.buildings[1]).unwrap_err();
+        assert!(error.contains("repaired"), "{error}");
+        day.repair_everything().unwrap();
+        assert!(cut_off(&day).is_empty());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The current day, in the middle of the header. A click on it opens a calendar of the year, and
-//! that is where the player goes on to the next day. No key does that, because there is no way
-//! back.
+//! that is where the player goes on to the next day. `forecast.rs` says there what that one brings.
+//! No key ends a day, because there is no way back.
 
 use bevy::{input_focus::tab_navigation::TabIndex, prelude::*, ui_widgets::Activate};
 use world_view_bevy::widgets::{
@@ -9,6 +9,7 @@ use world_view_bevy::widgets::{
 
 use crate::{
     calendar::{DAYS_PER_MONTH, Date, MONTHS_PER_YEAR},
+    forecast::spawn_forecast,
     game::Game,
     menus::{Menu, ShowMenus, spawn_menu},
 };
@@ -16,6 +17,10 @@ use crate::{
 /// How wide the calendar is, and a day in it, in window pixels.
 const WIDTH: f32 = 316.0;
 const CELL: f32 = 25.0;
+
+/// How much of the height of the window it takes at most, so that the button is always in it. If
+/// there is more to say about tomorrow, that part scrolls.
+const HIGHEST: f32 = 86.0;
 
 /// How many days there are in a row.
 const ROW: u32 = 10;
@@ -35,7 +40,7 @@ impl Plugin for DayMenuPlugin {
 }
 
 #[derive(Component)]
-struct DayMenu;
+pub struct DayMenu;
 
 /// What the texts in the menu are about.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +66,7 @@ pub fn spawn_day_menu(header: &mut ChildSpawnerCommands) {
     spawn_menu(
         header,
         DayMenu,
-        popup_below(WIDTH),
+        popup_below(WIDTH, vh(HIGHEST)),
         |pill| {
             pill.spawn((Label::Day, text("", 13.0, PAPER)));
             pill.spawn(chevron());
@@ -115,6 +120,7 @@ fn fill_calendar(popup: &mut ChildSpawnerCommands) {
             }
         });
     }
+    spawn_forecast(popup);
     let mut next = popup.spawn(button(Look::Primary));
     // Without this, no key can get to it.
     next.remove::<TabIndex>()

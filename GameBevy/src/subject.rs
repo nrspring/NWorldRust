@@ -4,6 +4,7 @@ use crate::{
     day::{Building, Country, Day},
     dialogs::{Fact, grouped},
     ids::{BuildingId, CityId, CountryId},
+    stock::Stock,
     supply,
     units::Unit,
 };
@@ -51,8 +52,11 @@ impl Subject {
             }
             Self::Building(id) => {
                 let building = day.building(id)?;
-                let is_offline =
-                    supply::check_building(day, building.kind, building.region).is_err();
+                let trouble = match supply::check_building(day, building) {
+                    Ok(()) => None,
+                    Err(_) if building.wear().is_out() => Some("Worn out"),
+                    Err(_) => Some("Offline"),
+                };
                 About {
                     name: building.kind.name(),
                     country: day.owner_of(building.region),
@@ -60,7 +64,7 @@ impl Subject {
                         .into_iter()
                         .chain([("Size", building.size.name().into())])
                         .collect(),
-                    trouble: is_offline.then_some("Offline"),
+                    trouble,
                 }
             }
         })
@@ -102,14 +106,23 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
             let members = (troop.kind.name(), grouped(troop.members.into()));
             let city = day.city(troop.city);
             let city = city.map(|it| ("Raised in", it.name.clone()));
-            [members, moves].into_iter().chain(city).collect()
+            let pay = pay_fact(troop.kind.pay() * u64::from(troop.members));
+            [members, moves, pay].into_iter().chain(city).collect()
         }
         Unit::Ship(id) => {
             let ship = day.ships.iter().find(|it| it.id == id)?;
             let kind = ("Type of ship", ship.kind.name().into());
-            vec![moves, kind]
+            vec![moves, kind, pay_fact(ship.kind.pay())]
         }
     })
+}
+
+fn pay_fact(coins: u64) -> Fact {
+    let coins = Stock {
+        coin: coins,
+        ..Stock::NOTHING
+    };
+    ("Pay each day", coins.in_words())
 }
 
 /// What a building is making at the moment, and how long that takes.

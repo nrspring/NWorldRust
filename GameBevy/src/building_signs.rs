@@ -78,9 +78,12 @@ struct Signs(Vec<(BuildingId, Message)>);
 
 fn find_signs(game: Res<Game>, mut signs: ResMut<Signs>) {
     let day = game.day();
-    let offline = supply::cut_off(day).into_iter();
-    signs.0 = offline.map(|it| (it, Message::Offline)).collect();
-    signs.0.extend(busy(day));
+    signs.0 = busy(day).collect();
+    // What is worn out still ends what it is busy with.
+    let mut offline = supply::cut_off(day);
+    offline.retain(|id| signs.0.iter().all(|it| it.0 != *id));
+    let offline = offline.into_iter().map(|it| (it, Message::Offline));
+    signs.0.extend(offline);
 }
 
 fn busy(day: &Day) -> impl Iterator<Item = (BuildingId, Message)> {
@@ -359,7 +362,15 @@ mod tests {
         };
         next(&mut app);
         assert_eq!(signs(&mut app), words("1 day"));
+        // It is still going to be done, even if the building is worn out by then.
+        change(&mut app, &|day| {
+            day.buildings[0].worn = 200;
+            Ok(())
+        });
+        assert_eq!(signs(&mut app), words("1 day"));
         next(&mut app);
+        assert_eq!(signs(&mut app), [(id, vec![])]);
+        change(&mut app, &Day::repair_everything);
         assert!(signs(&mut app).is_empty());
     }
 }

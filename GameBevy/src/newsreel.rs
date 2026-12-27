@@ -306,7 +306,12 @@ mod tests {
         // Every day has its own.
         app.world_mut().resource_mut::<Game>().end_day().unwrap();
         app.update();
-        assert_eq!(lines(&mut app), ["Day 2 begins"]);
+        let expected = [
+            "The population of Aldoria grows by 160",
+            "Aldoria takes in 10,000 coins",
+            "Day 2 begins",
+        ];
+        assert_eq!(lines(&mut app), expected);
         change(&mut app, |day| day.newsreel.clear());
         assert_eq!(lines(&mut app), ["Nothing has happened today yet."]);
         change(&mut app, |day| day.claim_region(5).unwrap());
@@ -318,6 +323,11 @@ mod tests {
         let folder = Folder::new("newsreel-colors");
         let mut game = founded_game(&folder);
         game.end_day().unwrap();
+        game.change(|day| {
+            day.newsreel.truncate(1);
+            Ok(())
+        })
+        .unwrap();
         let color = CountryColor::ALL[1];
         game.change(|day| day.found_country("Borduria", color))
             .unwrap();

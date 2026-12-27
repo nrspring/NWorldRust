@@ -49,6 +49,11 @@ impl Stock {
         self.with(&Self::filled(count.into()), |each, count| each * count)
     }
 
+    /// Both of them together.
+    pub fn plus(self, other: &Self) -> Self {
+        self.with(other, u64::saturating_add)
+    }
+
     /// Takes away what something costs. If there isn't enough of a resource, everything stays, and
     /// the error says what is missing. `owner` is the country that pays.
     pub fn pay(&mut self, cost: &Self, owner: &str) -> Result<(), String> {

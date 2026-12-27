@@ -179,6 +179,9 @@ pub struct Building {
     /// What it is making at the moment. Only those for military units do that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<Work>,
+    /// How many days ago it was new. `wear.rs` says how long it lasts.
+    #[serde(default)]
+    pub worn: u32,
 }
 
 impl Building {
@@ -351,6 +354,9 @@ pub struct Road {
     /// Where a roadblock is on it. As long as there is one, it is as if this piece wasn't there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roadblock: Option<Place>,
+    /// How many days ago it was new. `wear.rs` says how long it lasts.
+    #[serde(default)]
+    pub worn: u32,
 }
 
 impl Road {
@@ -360,21 +366,14 @@ impl Road {
             region,
             ends,
             roadblock: None,
+            worn: 0,
         }
     }
 
-    /// Whether this is the same piece, no matter if there is a roadblock.
+    /// Whether this is the same piece, no matter how worn it is or if there is a roadblock.
     pub fn is_same(&self, other: &Self) -> bool {
-        let Self {
-            kind, region, ends, ..
-        } = *other;
-        *self
-            == Self {
-                kind,
-                region,
-                ends,
-                ..*self
-            }
+        let what = |road: &Self| (road.kind, road.region, road.ends);
+        what(self) == what(other)
     }
 }
 
@@ -436,26 +435,6 @@ impl Day {
             division: None,
             newsreel: Vec::new(),
         }
-    }
-
-    /// How the day after this one begins. Everybody has all of their moves again, and some
-    /// buildings are done with what they were busy with. Everything else goes on as it is, except
-    /// for the newsreel, which begins anew.
-    pub fn next(&self) -> Self {
-        let mut next = self.clone();
-        next.date = self.date.next();
-        for person in &mut next.people {
-            person.moves = MOVES;
-        }
-        for troop in &mut next.troops {
-            troop.moves = troop.kind.moves();
-        }
-        for ship in &mut next.ships {
-            ship.moves = MOVES;
-        }
-        next.newsreel = vec![News::new(None, Event::DayBegan)];
-        next.finish_work();
-        next
     }
 
     /// The country that the player leads.
@@ -772,11 +751,13 @@ impl Day {
             heading,
             region,
             work: None,
+            worn: 0,
         });
         Ok(id)
     }
 
-    /// Makes a building as large as the next size, unless it belongs to another country.
+    /// Makes a building as large as the next size, unless it belongs to another country. It is new
+    /// then.
     pub fn upgrade(&mut self, id: BuildingId) -> Result<(), String> {
         let Building {
             kind, size, region, ..
@@ -787,6 +768,7 @@ impl Day {
         self.newsreel.push(news.about(id).in_region(Some(region)));
         for building in self.buildings.iter_mut().filter(|it| it.id == id) {
             building.size = next;
+            building.worn = 0;
         }
         Ok(())
     }
@@ -807,7 +789,8 @@ impl Day {
     /// one that was there before, such as a path that becomes a road.
     pub fn build_road(&mut self, road: Road, before: Option<Road>) -> Result<(), String> {
         self.check_region(Some(road.region))?;
-        self.roads.retain(|it| Some(*it) != before);
+        self.roads
+            .retain(|it| !before.is_some_and(|before| before.is_same(it)));
         self.roads.push(road);
         let event = match before {
             Some(before) if before.kind != road.kind => Event::PathPaved,
@@ -870,8 +853,8 @@ impl Day {
         self.bridges.retain(|it| it.id != id);
         let count = self.roads.len();
         let ends_there = |it: &Road| it.ends.contains(&RoadEnd::Bridge(id));
-        self.roads
-            .retain(|it| !ends_there(it) && !others.contains(it));
+        let is_other = |it: &Road| others.iter().any(|other| other.is_same(it));
+        self.roads.retain(|it| !ends_there(it) && !is_other(it));
         let roads = count - self.roads.len();
         let news = News::new(self.player, Event::BridgeDestroyed { roads });
         let region = Some(regions[0]);
@@ -882,7 +865,7 @@ impl Day {
     /// Destroys a piece of a road, unless it is in another country's region.
     pub fn destroy_road(&mut self, road: Road) -> Result<(), String> {
         self.check_region(Some(road.region))?;
-        self.roads.retain(|it| *it != road);
+        self.roads.retain(|it| !it.is_same(&road));
         self.report_road(road, Event::RoadDestroyed { kind: road.kind });
         Ok(())
     }
@@ -891,7 +874,7 @@ impl Day {
     /// Nobody can do that in another country's region.
     pub fn block_road(&mut self, road: Road, place: Option<Vec2>) -> Result<(), String> {
         self.check_region(Some(road.region))?;
-        let piece = self.roads.iter_mut().find(|it| **it == road);
+        let piece = self.roads.iter_mut().find(|it| it.is_same(&road));
         piece.ok_or("There is no such road.")?.roadblock = place.map(Into::into);
         let kind = road.kind;
         let event = match place {
@@ -1170,7 +1153,7 @@ pub mod tests {
         assert_eq!(error, "This region belongs to Aldoria.");
         day.choose_country(aldoria).unwrap();
         day.block_road(blocked, None).unwrap();
-        assert_eq!(day.roads, [road]);
+        assert_eq!(day.roads, [Road { worn: 1, ..road }]);
     }
 
     #[test]
@@ -1217,7 +1200,11 @@ pub mod tests {
             day.build(kind, SPOT, 3.0, region).unwrap();
             assert!(day.check_building(kind, region).is_err());
         }
-        assert_eq!(day.next().buildings, day.buildings);
+        let mut next = day.next();
+        for building in &mut next.buildings {
+            assert_eq!(mem::take(&mut building.worn), 1);
+        }
+        assert_eq!(next.buildings, day.buildings);
     }
 
     #[test]
@@ -1468,7 +1455,9 @@ pub mod tests {
 
     #[test]
     fn everything_goes_on_the_next_day() {
-        let today = founded();
+        // Without a city, nothing else happens.
+        let mut today = founded();
+        today.cities.clear();
         let tomorrow = today.next();
         assert_eq!(tomorrow.date, today.date.next());
         // The news of a day stays with it.
@@ -1623,7 +1612,14 @@ pub mod tests {
         assert_eq!(json["newsreel"][5], expected);
         let expected = serde_json::json!({ "type": "day_began" });
         let next = serde_json::to_value(day.next()).unwrap();
-        assert_eq!(next["newsreel"], serde_json::json!([expected]));
+        assert_eq!(next["newsreel"][0], expected);
+        let expected = serde_json::json!({
+            "subject": day.player,
+            "country": day.player,
+            "type": "population_grew",
+            "people": 160,
+        });
+        assert_eq!(next["newsreel"][2], expected);
 
         // Older files have none.
         json.as_object_mut().unwrap().remove("newsreel").unwrap();

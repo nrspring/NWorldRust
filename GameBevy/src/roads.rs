@@ -149,14 +149,18 @@ fn on_map(road: &day::Road, day: &Day) -> Option<Road> {
             Some(Joint::bridge(&bridge.crossing(), one?, other?))
         }
     });
-    Some(Road::new(Segment::new(region, [from?, to?]), road.kind))
+    let segment = Segment::new(region, [from?, to?]);
+    Some(Road {
+        wear: road.wear().look(),
+        ..Road::new(segment, road.kind)
+    })
 }
 
 /// Puts everything on the map that isn't there yet, and takes away what is gone.
 fn show_saved(
     game: Res<Game>,
     bridges: Query<(Entity, &SavedBridge)>,
-    roads: Query<(Entity, &SavedRoad)>,
+    mut roads: Query<(Entity, &SavedRoad, &mut Road)>,
     mut commands: Commands,
 ) {
     let day = game.day();
@@ -165,10 +169,16 @@ fn show_saved(
             commands.entity(entity).despawn();
         }
     }
-    for (entity, SavedRoad(road)) in &roads {
+    for (entity, SavedRoad(road), mut on_map) in &mut roads {
         match day.roads.iter().find(|it| it.is_same(road)) {
-            // There can be a roadblock by now.
-            Some(now) if now != road => _ = commands.entity(entity).insert(SavedRoad(*now)),
+            // There can be a roadblock by now, and it can be more worn.
+            Some(now) if now != road => {
+                commands.entity(entity).insert(SavedRoad(*now));
+                let wear = now.wear().look();
+                if on_map.wear != wear {
+                    on_map.wear = wear;
+                }
+            }
             Some(_) => {}
             None => commands.entity(entity).despawn(),
         }
@@ -263,6 +273,9 @@ fn save_roads(
             continue;
         };
         new.roadblock = before.and_then(|it| it.roadblock);
+        // Only another kind of road is new.
+        let same = before.filter(|it| it.is_same(&new));
+        new.worn = same.map_or(0, |it| it.worn);
         if before == Some(new) {
             continue;
         }
@@ -486,7 +499,28 @@ pub mod tests {
         game.end_day().unwrap();
         app.update();
         assert_eq!(built(&mut app), before);
-        assert_eq!(day(&app).roads, saved.roads);
+        let mut roads = day(&app).roads.iter().zip(&saved.roads);
+        assert!(roads.all(|(now, before)| now.is_same(before) && now.worn == 1));
+
+        // The map shows how worn it is.
+        let mut game = app.world_mut().resource_mut::<Game>();
+        let wear = |day: &mut Day| {
+            day.roads[0].worn = 200;
+            Ok(())
+        };
+        game.change(wear).unwrap();
+        app.update();
+        let look = |app: &mut App| {
+            let roads = built(app).0;
+            roads.iter().map(|it| it.wear).max().unwrap()
+        };
+        assert_eq!(look(&mut app), 5);
+        app.update();
+        assert_eq!(day(&app).roads[0].worn, 200);
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.change(Day::repair_everything).unwrap();
+        app.update();
+        assert_eq!(built(&mut app), before);
     }
 
     #[test]

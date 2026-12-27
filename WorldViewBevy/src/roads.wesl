@@ -6,7 +6,7 @@ import bevy_pbr::render::view_transformations::position_world_to_clip;
 import package::air::through_air;
 import package::drape::{drawn_height, toward};
 import package::land::{look, slope_at, cover_near, weather_in, light_on};
-import package::noise::{detail, visible};
+import package::noise::{detail, noise, visible};
 import package::range::{reached_at, with_range};
 import package::sunlight::sunlight_at;
 
@@ -26,6 +26,9 @@ const OUTLINE: f32 = 0.9;
 const PLANNED: u32 = 2u;
 const CROSSED: u32 = 3u;
 
+/// How worn a road can be at most, as in `roads.rs`.
+const MOST_WORN: f32 = 10.0;
+
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -38,6 +41,8 @@ struct VertexOutput {
     @location(5) @interpolate(flat) is_bridge: f32,
     /// How large a pixel of the window is there, in map pixels.
     @location(6) pixel: f32,
+    /// From 0 for a new road to 1 for one that is of no use anymore.
+    @location(7) @interpolate(flat) wear: f32,
 }
 
 @vertex
@@ -69,7 +74,8 @@ fn vertex(
     out.half = drawn;
     out.finish = code & 3u;
     out.is_paved = f32(is_paved);
-    out.is_bridge = f32(code >= 8u);
+    out.is_bridge = f32((code & 8u) != 0u);
+    out.wear = f32(code >> 4u) / MOST_WORN;
     out.pixel = pixel;
     out.position = position_world_to_clip(toward(view.world_position, out.world));
     return out;
@@ -83,6 +89,7 @@ const DRY_STONES: vec3<f32> = vec3(0.43, 0.34, 0.23);
 const FAR_PATH: vec3<f32> = vec3(0.6, 0.41, 0.2);
 const FAR_ROAD: vec3<f32> = vec3(0.86, 0.8, 0.68);
 const FAR_EDGE: vec3<f32> = vec3(0.07, 0.045, 0.025);
+const FAR_WORN: vec3<f32> = vec3(0.3, 0.27, 0.2);
 const NEW: vec3<f32> = vec3(1.0, 0.66, 0.12);
 const WRONG: vec3<f32> = vec3(0.8, 0.07, 0.04);
 
@@ -127,6 +134,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let border = smoothstep(0.045, 0.03, abs(beyond + 0.035)) * near;
     road *= 1.0 + 0.3 * border;
 
+    // When it gets old, grass grows on it, and at last the land comes through.
+    path = mix(path, grass, 0.6 * in.wear);
+    road = mix(road, grass, 0.45 * in.wear);
+    let patches = 0.5 + detail(position + 71.7, 1.6, footprint).x + 0.25 * fine.x;
+    let lost = smoothstep(-0.12, 0.12, 0.62 * in.wear * in.wear - patches);
+
     var color = mix(path, road, in.is_paved);
     let snow = weather.snow * mix(0.5, 0.3, in.is_paved);
     color = mix(color, look.snow * (1.0 + 0.1 * fine.x), snow);
@@ -139,9 +152,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let far = smoothstep(0.07, 0.22, in.pixel);
     let inside = 1.0 - smoothstep(-0.5, 0.5, beyond / in.pixel);
     let outline = 1.0 - smoothstep(-0.5, 0.5, beyond / in.pixel - OUTLINE);
-    let line = mix(FAR_EDGE, mix(FAR_PATH, FAR_ROAD, in.is_paved), inside);
+    // Its color fades, and there are gaps in it once nobody can use it anymore.
+    let fresh = mix(FAR_PATH, FAR_ROAD, in.is_paved);
+    let line = mix(FAR_EDGE, mix(fresh, FAR_WORN, 0.8 * in.wear), inside);
+    let gaps = smoothstep(-0.1, 0.1, noise(position * 0.9 + 5.3).x) * step(1.0, in.wear);
     color = with_range(mix(color, line, far), there);
     color = through_air(color, way, look.sun, look.air);
-    let amount = mix(shape * mix(0.88, 0.96, in.is_paved), max(inside, 0.6 * outline), far);
-    return vec4(color, amount * seen);
+    let near_amount = shape * mix(0.88, 0.96, in.is_paved) * (1.0 - 0.9 * lost);
+    let far_amount = max(inside, 0.6 * outline) * (1.0 - 0.35 * in.wear) * (1.0 - 0.9 * gaps);
+    return vec4(color, mix(near_amount, far_amount, far) * seen);
 }

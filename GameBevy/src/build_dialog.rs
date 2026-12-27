@@ -5,7 +5,7 @@
 //! While they are busy on the map, the button says with what, and another click or the B key ends
 //! that. If something can't be there, it says why next to the button.
 //!
-//! The dialog also has buttons for destroying what is there, and for roadblocks.
+//! The dialog also has buttons for repairing and destroying what is there, and for roadblocks.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -24,7 +24,7 @@ use world_view_bevy::{
 use crate::{
     aim::Aim,
     building_dialog,
-    cards::{column, spawn_buttons},
+    cards::{Notice, column, spawn_end},
     day::{BuildingKind, Day},
     destroying::Destroying,
     dialogs::{Close, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
@@ -34,6 +34,7 @@ use crate::{
     roadblocks::Blocking,
     roads::Problem,
     tiles,
+    wear::Wear,
 };
 
 /// How wide the dialog is, how wide a tile in it at least, and what is between them, in window
@@ -193,6 +194,9 @@ struct Trouble;
 
 #[derive(Component)]
 struct BuildDialog;
+
+#[derive(Component)]
+struct RepairButton;
 
 /// Marks a button for something else that the player can do with what is there.
 #[derive(Component, Clone, Copy, PartialEq)]
@@ -372,8 +376,15 @@ fn open(
                     spawn_group(list, name, items, &pictures);
                 }
             });
-        spawn_buttons(card, 0.0, |row| {
+        spawn_end(card, |row| {
             spawn_step_button(row, Step::Roadblock, "Block a road");
+            let mut repairs = row.spawn((RepairButton, button(Look::Quiet)));
+            repairs
+                .with_child(text("Repair everything", 14.0, PAPER))
+                .observe(repair_everything);
+            if game.day().count_worn(Wear::is_worn).count() == 0 {
+                repairs.insert(InteractionDisabled);
+            }
             spawn_step_button(row, Step::Destroy, "Destroy something");
             // The others are on the other side.
             row.spawn(Node {
@@ -383,6 +394,19 @@ fn open(
             spawn_close_button(row);
         });
     });
+}
+
+/// The newsreel says what that was.
+fn repair_everything(
+    _: On<Activate>,
+    mut game: ResMut<Game>,
+    mut notice: Single<&mut Text, With<Notice>>,
+    mut commands: Commands,
+) {
+    match game.change(Day::repair_everything) {
+        Ok(()) => commands.trigger(Close),
+        Err(why) => notice.0 = why,
+    }
 }
 
 fn spawn_step_button(row: &mut ChildSpawnerCommands, step: Step, caption: &str) {
@@ -460,7 +484,7 @@ mod tests {
         dialogs::tests::{click, find, is_open, words_in},
         founding::{
             ForStep,
-            tests::{app, move_to, press_on_map, step},
+            tests::{app, day, move_to, press_on_map, step},
         },
         game::tests::founded_game,
     };
@@ -505,6 +529,36 @@ mod tests {
         press_on_map(&mut app, KeyCode::Escape);
         assert!(!is_open(&mut app));
         assert_eq!(step(&app), None);
+    }
+
+    #[test]
+    fn everything_worn_is_repaired_at_once() {
+        let folder = Folder::new("repair-everything");
+        drop(founded_game(&folder));
+        let mut app = build_app(&folder);
+        let open = |app: &mut App, worn: u32| {
+            let mut game = app.world_mut().resource_mut::<Game>();
+            let region = game.day().cities[0].region.unwrap();
+            let build = |day: &mut Day| {
+                day.buildings.clear();
+                day.build(BuildingKind::Quarry, Vec2::splat(30.0), 0.0, region)?;
+                day.buildings[0].worn = worn;
+                Ok(())
+            };
+            game.change(build).unwrap();
+            press_on_map(app, KeyCode::KeyB);
+            app.update();
+            let button = find::<RepairButton>(app);
+            let is_locked = app.world().get::<InteractionDisabled>(button).is_some();
+            (button, is_locked)
+        };
+        assert!(open(&mut app, 5).1);
+        press_on_map(&mut app, KeyCode::Escape);
+        let (button, is_locked) = open(&mut app, 200);
+        assert!(!is_locked);
+        click(&mut app, button);
+        assert!(!is_open(&mut app));
+        assert_eq!(day(&app).buildings[0].worn, 0);
     }
 
     #[test]

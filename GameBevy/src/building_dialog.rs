@@ -14,11 +14,14 @@ use world_view_bevy::widgets::{
 
 use crate::{
     cards::{Notice, column, spawn_end},
+    daily::output,
     day::{BuildingKind, BuildingSize, Country},
     dialogs::{Close, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
     game::Game,
     ids::BuildingId,
+    news::counted,
     orders::{self, OrdersPlugin},
+    stock::Stock,
     supply, tiles,
 };
 
@@ -44,7 +47,7 @@ impl Plugin for BuildingDialogPlugin {
             .add_plugins(OrdersPlugin)
             .add_systems(
                 Update,
-                show_state
+                (show_state, show_condition)
                     .run_if(any_with_component::<BuildingDialog>)
                     .run_if(resource_exists::<Game>),
             );
@@ -101,6 +104,19 @@ struct Picture(BuildingSize);
 #[derive(Component)]
 struct State(BuildingSize);
 
+/// A line that says how it is doing.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Line {
+    /// Whether it is online.
+    Online,
+    /// How long it lasts.
+    Condition,
+}
+
+/// The button that makes it as good as new. It is only there if that makes a difference.
+#[derive(Component)]
+struct RepairButton;
+
 /// The button for the next size, and what it says.
 #[derive(Component)]
 struct UpgradeButton;
@@ -149,12 +165,8 @@ pub fn open(
     spawn_dialog(&mut commands, BuildingDialog(id), size, |card| {
         spawn_heading(card, owner.map(|it| it.color), building.kind.name());
         card.spawn((text(whose(owner), 13.0, MUTED), below.clone()));
-        if !building.kind.is_military() {
-            let (state, color) = match supply::check_building(day, building.kind, building.region) {
-                Ok(()) => ("Online".into(), GREEN),
-                Err(why) => (format!("Offline. {why}"), WARNING),
-            };
-            card.spawn((text(state, 13.0, color), below));
+        for line in [Line::Online, Line::Condition] {
+            card.spawn((line, text("", 13.0, MUTED), below.clone()));
         }
         card.spawn(scrolling(0.0))
             .insert(list)
@@ -177,6 +189,9 @@ pub fn open(
             });
         spawn_end(card, |row| {
             spawn_close_button(row);
+            row.spawn((RepairButton, button(Look::Quiet)))
+                .with_child(text("Repair", 14.0, PAPER))
+                .observe(repair);
             // In a shipyard, building a ship is what matters most.
             let (look, color) = match is_yard {
                 true => (Look::Quiet, PAPER),
@@ -224,6 +239,60 @@ fn upgrade(
     notice.0 = result.err().unwrap_or_default();
 }
 
+fn repair(
+    _: On<Activate>,
+    dialog: Single<&BuildingDialog>,
+    mut game: ResMut<Game>,
+    mut notice: Single<&mut Text, With<Notice>>,
+    mut focus: ResMut<InputFocus>,
+) {
+    let id = dialog.0;
+    let result = game.change(|day| day.repair_building(id));
+    notice.0 = result.err().unwrap_or_default();
+    // The button goes away.
+    focus.clear();
+}
+
+/// Says whether it is online and how long it lasts.
+fn show_condition(
+    game: Res<Game>,
+    dialog: Single<Ref<BuildingDialog>>,
+    lines: Query<(&Line, &mut Text, &mut TextColor, &mut Node), Without<RepairButton>>,
+    mut button: Single<&mut Node, With<RepairButton>>,
+) {
+    if !dialog.is_added() && !game.is_changed() {
+        return;
+    }
+    let day = game.day();
+    let Some(building) = day.building(dialog.0) else {
+        return;
+    };
+    let wear = building.wear();
+    for (line, mut words, mut color, mut node) in lines {
+        let shown = match (line, supply::check_building(day, building)) {
+            (Line::Online, Err(why)) => Some((format!("Offline. {why}"), WARNING)),
+            (Line::Online, Ok(())) if building.kind.is_military() => None,
+            (Line::Online, Ok(())) => Some(("Online".into(), GREEN)),
+            (Line::Condition, _) if wear.is_out() => None,
+            (Line::Condition, _) => {
+                let days = counted(wear.left() as usize, "day");
+                let words = format!("Condition: {}%. It lasts for {days}.", wear.condition());
+                Some((words, if wear.is_urgent() { WARNING } else { MUTED }))
+            }
+        };
+        node.display = match &shown {
+            Some(_) => Display::Flex,
+            None => Display::None,
+        };
+        (words.0, color.0) = shown.unwrap_or((String::new(), MUTED));
+    }
+    let can_repair = wear.is_worn() && day.check_region(Some(building.region)).is_ok();
+    button.display = match can_repair {
+        true => Display::Flex,
+        false => Display::None,
+    };
+}
+
 /// Shows which size it has now, and what it can become.
 fn show_state(
     game: Res<Game>,
@@ -265,7 +334,10 @@ fn show_state(
         } else {
             ("The upgrade after that", MUTED)
         };
-        words.0 = state.into();
+        words.0 = match output(building.kind, *size) {
+            Stock::NOTHING => state.into(),
+            stock => format!("{state}\n{} a day", stock.in_words()),
+        };
         color.0 = wanted;
     }
 
@@ -316,6 +388,45 @@ mod tests {
         app
     }
 
+    /// What it says about a new building.
+    const CONDITION: &str = "Condition: 100%. It lasts for 200 days.";
+
+    /// Changes something about the building while its dialog is open.
+    fn wear_down(app: &mut App, worn: u32) {
+        let mut game = app.world_mut().resource_mut::<Game>();
+        let wear = |day: &mut Day| {
+            day.buildings[0].worn = worn;
+            Ok(())
+        };
+        game.change(wear).unwrap();
+        app.update();
+    }
+
+    #[test]
+    fn repairs_make_it_as_good_as_new() {
+        let folder = Folder::new("repair-dialog");
+        let mut app = dialog_app(&folder, BuildingKind::Barracks, |day| {
+            let aldoria = day.countries[0].id;
+            day.choose_country(aldoria).unwrap();
+        });
+        let button = find::<RepairButton>(&mut app);
+        let is_shown = |app: &App| {
+            let node = app.world().get::<Node>(button).unwrap();
+            node.display != Display::None
+        };
+        assert!(!is_shown(&app));
+        wear_down(&mut app, 199);
+        assert_eq!(words(&mut app)[3], "Condition: 1%. It lasts for 1 day.");
+        assert!(is_shown(&app));
+        wear_down(&mut app, 200);
+        let expected = "Offline. It is worn out, and has to be repaired.";
+        assert_eq!(words(&mut app)[2..4], [expected, ""]);
+        click(&mut app, button);
+        assert_eq!(words(&mut app)[2..4], ["", CONDITION]);
+        assert!(!is_shown(&app) && is_open(&mut app));
+        assert_eq!(day(&app).buildings[0].worn, 0);
+    }
+
     fn words(app: &mut App) -> Vec<String> {
         let dialog = find::<BuildingDialog>(app);
         words_in(app, dialog)
@@ -330,17 +441,19 @@ mod tests {
         });
         let button = find::<UpgradeButton>(&mut app);
         let expected = [
-            ("Small", Some("Upgrade to medium")),
-            ("Medium", Some("Upgrade to large")),
-            ("Large", None),
+            ("Small", 50, Some("Upgrade to medium")),
+            ("Medium", 100, Some("Upgrade to large")),
+            ("Large", 200, None),
         ];
-        for (size, caption) in expected {
+        for (size, iron, caption) in expected {
             let words = words(&mut app);
-            let now = words.iter().position(|it| it == "What it is now").unwrap();
+            let is_now = |it: &String| it.starts_with("What it is now\n");
+            let now = words.iter().position(is_now).unwrap();
             assert_eq!(words[now - 1], size);
+            assert_eq!(words[now], format!("What it is now\n{iron} iron a day"));
             assert_eq!(words[0], "Iron mine");
             assert!(words[1].contains("Aldoria"));
-            assert_eq!(words[2], "Online");
+            assert_eq!(words[2..4], ["Online", CONDITION]);
             let node = app.world().get::<Node>(button).unwrap();
             assert_eq!(node.display != Display::None, caption.is_some());
             if let Some(caption) = caption {
@@ -363,8 +476,9 @@ mod tests {
             day.choose_country(aldoria).unwrap();
         });
         let button = find::<UpgradeButton>(&mut app);
-        let sizes = 3..8;
-        assert!(words(&mut app)[2].starts_with("Drag a militia in this region onto the barracks"));
+        let sizes = 5..10;
+        assert_eq!(words(&mut app)[2..4], ["", CONDITION]);
+        assert!(words(&mut app)[4].starts_with("Drag a militia in this region onto the barracks"));
         assert_eq!(
             words(&mut app)[sizes.clone()],
             [

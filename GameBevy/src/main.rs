@@ -19,6 +19,7 @@ mod claims;
 mod colors;
 mod country_areas;
 mod country_dialog;
+mod daily;
 mod data_folder;
 mod day;
 mod day_menu;
@@ -27,6 +28,7 @@ mod dialogs;
 mod dragging;
 mod flag;
 mod footer;
+mod forecast;
 mod founding;
 mod game;
 mod ground;
@@ -65,6 +67,7 @@ mod towns;
 mod troops;
 mod units;
 mod walks;
+mod wear;
 
 use alert::AlertPlugin;
 use bevy::prelude::*;
@@ -76,6 +79,7 @@ use dialogs::DialogsPlugin;
 use dragging::DraggingPlugin;
 use flag::FlagPlugin;
 use footer::FooterPlugin;
+use forecast::ForecastPlugin;
 use founding::FoundingPlugin;
 use header::HeaderPlugin;
 use menus::MenusPlugin;
@@ -101,7 +105,7 @@ fn main() {
         }))
         .add_plugins((
             WorldViewPlugin,
-            (MenusPlugin, HeaderPlugin, FooterPlugin),
+            (MenusPlugin, HeaderPlugin, ForecastPlugin, FooterPlugin),
             (FlagPlugin, TownsPlugin, CountryAreasPlugin),
             (PeoplePlugin, ClaimsPlugin, BuildingSignsPlugin),
             (

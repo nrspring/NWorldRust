@@ -234,10 +234,16 @@ impl Game {
         })
     }
 
-    /// Goes on to the next day. The file of this one stays as it is from now on.
-    pub fn end_day(&mut self) -> Result<(), String> {
+    /// How the next day would begin if this one ended now.
+    pub fn tomorrow(&self) -> Day {
         let mut next = self.day.next();
         self.name_places(&mut next, 0);
+        next
+    }
+
+    /// Goes on to the next day. The file of this one stays as it is from now on.
+    pub fn end_day(&mut self) -> Result<(), String> {
+        let next = self.tomorrow();
         // In this order, the game can always go on, wherever this ends.
         json::write(&day_file(&self.folder, self.day.date), &self.day)
             .and_then(|()| json::write(&day_file(&self.folder, next.date), &next))
@@ -497,7 +503,7 @@ pub mod tests {
             game.end_day().unwrap();
         }
         assert_eq!(game.day.date.to_string(), "year 1, month 2, day 6");
-        assert_eq!(game.day.cities, first.cities);
+        assert_eq!(game.day.cities[0].id, first.cities[0].id);
         assert_eq!(Game::open(&folder.0).unwrap().day, game.day);
         let file = file_of(&folder, Date::FIRST);
         assert_eq!(json::read(&file), Ok(Some(first)));

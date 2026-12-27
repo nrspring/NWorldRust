@@ -423,7 +423,10 @@ fn ask(
             spawn_tiles(facts, 160.0, facts_shown);
         });
         let cost = training.cost.in_words();
-        let words = format!("This costs {cost}. All of it is paid now.");
+        let pay = grouped(training.kind.pay() * u64::from(militia.members));
+        let words = format!(
+            "This costs {cost}. All of it is paid now. After that, they get {pay} coins a day."
+        );
         card.spawn((text(words, 14.0, MUTED), below(14.0)));
         spawn_end(card, |row| {
             row.spawn(button(Look::Quiet))

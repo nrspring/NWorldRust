@@ -32,7 +32,8 @@ use crate::{
     region::RegionId,
     road_course::{Course, Waypoint, links, without_corners},
     road_ground::{
-        Finish, PATH, Paths, PavedRoads, PlannedRoads, ROAD, RoadGroundPlugin, RoadLooks, road_mesh,
+        Finish, PATH, Paths, PavedRoads, PlannedRoads, ROAD, RoadGroundPlugin, RoadLooks, Surface,
+        road_mesh,
     },
     road_land::RoadLand,
     road_map::RoadMap,
@@ -115,6 +116,9 @@ pub enum RoadLook {
     Marked,
 }
 
+/// How worn a road can look at most.
+pub const MOST_WORN: u8 = 10;
+
 /// A part of a road or path on the map.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 #[require(Transform, Visibility, Room, Drawn)]
@@ -122,6 +126,8 @@ pub struct Road {
     pub segment: Segment,
     pub kind: RoadKind,
     pub look: RoadLook,
+    /// How worn it is, from 0 for a new one to `MOST_WORN` for one that is of no use anymore.
+    pub wear: u8,
 }
 
 impl Road {
@@ -130,6 +136,7 @@ impl Road {
             segment,
             kind,
             look: RoadLook::Built,
+            wear: 0,
         }
     }
 }
@@ -544,7 +551,12 @@ fn draw_roads(
             let way_in_places = way_in.iter().copied().map(Waypoint::on_ground);
             let places: Vec<Waypoint> = way_in_places.chain(course.places.clone()).collect();
             let is_paved = road.kind == RoadKind::Paved;
-            let (mesh, place, bounds) = ground(&places, is_paved, road.look, map.size(), highest);
+            let surface = Surface {
+                is_paved,
+                finish: finish(road.look, is_paved),
+                wear: road.wear,
+            };
+            let (mesh, place, bounds) = ground(&places, surface, map.size(), highest);
             entity.insert((Mesh3d(meshes.add(mesh)), place, bounds, NoAutoAabb));
             match (road.look, is_paved) {
                 (RoadLook::Built, false) => entity.insert(MeshMaterial3d(paths.0.clone())),
@@ -569,8 +581,7 @@ fn draw_roads(
 /// The ground of a road along some places, where that is in the world, and how large.
 fn ground(
     places: &[Waypoint],
-    is_paved: bool,
-    look: RoadLook,
+    surface: Surface,
     map: Vec2,
     highest: f32,
 ) -> (Mesh, Transform, Aabb) {
@@ -579,21 +590,24 @@ fn ground(
     let max = all().fold(Vec2::NEG_INFINITY, Vec2::max);
     let origin = min.midpoint(max);
     let reach = (max - min) / 2.0 + MARGIN;
-    let finish = match (look, is_paved) {
-        (RoadLook::Built, true) => Finish::Paved,
-        (RoadLook::Built, false) => Finish::Dirt,
-        (RoadLook::Planned, _) => Finish::Planned,
-        (RoadLook::Marked, _) => Finish::Crossed,
-    };
     let place = to_world(Vec3::new(origin.x, 0.0, origin.y), map);
     (
-        road_mesh(places, is_paved, finish, origin),
+        road_mesh(places, surface, origin),
         Transform::from_translation(place),
         Aabb::from_min_max(
             Vec3::new(-reach.x, 0.0, -reach.y),
             Vec3::new(reach.x, highest + 1.0, reach.y),
         ),
     )
+}
+
+fn finish(look: RoadLook, is_paved: bool) -> Finish {
+    match (look, is_paved) {
+        (RoadLook::Built, true) => Finish::Paved,
+        (RoadLook::Built, false) => Finish::Dirt,
+        (RoadLook::Planned, _) => Finish::Planned,
+        (RoadLook::Marked, _) => Finish::Crossed,
+    }
 }
 
 /// Draws the ground at both ends of the bridges. From afar, it is a line that shows where the
@@ -620,7 +634,12 @@ fn draw_bridges(
             Waypoint::on_ground(to),
             Waypoint::on_ground(to + apron),
         ];
-        let (mesh, place, bounds) = ground(&places, true, *look, map.size(), highest);
+        let surface = Surface {
+            is_paved: true,
+            finish: finish(*look, true),
+            wear: 0,
+        };
+        let (mesh, place, bounds) = ground(&places, surface, map.size(), highest);
         let mut entity = commands.entity(entity);
         entity.insert((Mesh3d(meshes.add(mesh)), place, bounds, NoAutoAabb));
         if *look == RoadLook::Built {

@@ -193,8 +193,8 @@ pub fn popup() -> impl Bundle {
 #[derive(Component)]
 pub struct WithTheMap;
 
-/// The same for a button in the header. It is centered below that.
-pub fn popup_below(width: f32) -> impl Bundle {
+/// The same for a button in the header. It is centered below that, and never higher than this.
+pub fn popup_below(width: f32, highest: Val) -> impl Bundle {
     popup_at(Node {
         left: percent(50),
         top: percent(100),
@@ -205,6 +205,7 @@ pub fn popup_below(width: f32) -> impl Bundle {
         },
         min_width: px(width),
         max_width: px(width),
+        max_height: highest,
         padding: UiRect::all(px(14)),
         ..default()
     })

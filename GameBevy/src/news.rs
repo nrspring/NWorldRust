@@ -17,7 +17,9 @@ use crate::{
     dialogs::grouped,
     ids::{CountryId, SomeId},
     ships::ShipKind,
+    stock::Stock,
     troops::TroopKind,
+    wear::Worn,
 };
 
 /// Something that has happened.
@@ -43,6 +45,28 @@ pub struct News {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     DayBegan,
+    /// The taxes of a country, and what its buildings have delivered.
+    IncomeCame {
+        stock: Stock,
+    },
+    /// What its troops and ships have got.
+    UnitsPaid {
+        coins: u64,
+    },
+    /// Members of a troop have left, because there weren't enough coins.
+    TroopUnpaid {
+        name: String,
+        gone: u32,
+        /// How many still are in it.
+        members: u32,
+    },
+    /// The same for a whole ship.
+    ShipUnpaid {
+        name: String,
+    },
+    PopulationGrew {
+        people: u32,
+    },
     CountryFounded,
     CountryRecolored {
         from: CountryColor,
@@ -158,6 +182,21 @@ pub enum Event {
     BuildingOnline {
         kind: BuildingKind,
     },
+    /// It does nothing until somebody repairs it.
+    BuildingWorn {
+        kind: BuildingKind,
+    },
+    BuildingRepaired {
+        kind: BuildingKind,
+    },
+    /// Nobody gets anything over it until somebody repairs it.
+    RoadWorn {
+        kind: RoadKind,
+    },
+    /// Everything that a country had to repair.
+    EverythingRepaired {
+        what: Worn,
+    },
     RoadBuilt {
         kind: RoadKind,
     },
@@ -223,6 +262,25 @@ impl News {
         let place = place.map_or(String::new(), |it| format!(" {it}"));
         match &self.event {
             Event::DayBegan => format!("{} begins", new_day(day.date)),
+            Event::IncomeCame { stock } => format!("{country} takes in {}", stock.in_words()),
+            Event::UnitsPaid { coins } => {
+                let coins = grouped(*coins);
+                format!("{country} pays {coins} coins for its troops and ships")
+            }
+            Event::TroopUnpaid {
+                name, members: 0, ..
+            } => format!("{name} leaves {country}, because there is no pay"),
+            Event::TroopUnpaid { name, gone, .. } => {
+                let gone = grouped((*gone).into());
+                format!("{name} loses {gone} of its members, because there is no pay")
+            }
+            Event::ShipUnpaid { name } => {
+                format!("{country} loses {name}, because there is no pay for its crew")
+            }
+            Event::PopulationGrew { people } => {
+                let people = grouped((*people).into());
+                format!("The population of {country} grows by {people}")
+            }
             Event::CountryFounded => format!("The nation of {country} is founded"),
             Event::CountryRecolored { .. } => format!("{country} changes its color"),
             Event::PlayerChanged { from } => {
@@ -299,6 +357,14 @@ impl News {
             }
             Event::BuildingOffline { kind } => format!("The {}{place} goes offline", kind.noun()),
             Event::BuildingOnline { kind } => format!("The {}{place} is online", kind.noun()),
+            Event::BuildingWorn { kind } => format!("The {}{place} is worn out", kind.noun()),
+            Event::BuildingRepaired { kind } => {
+                format!("{country} repairs the {}{place}", kind.noun())
+            }
+            Event::RoadWorn { kind } => format!("A {}{place} is worn out", noun(*kind)),
+            Event::EverythingRepaired { what } => {
+                format!("{country} repairs {}", what.in_words())
+            }
             Event::RoadBuilt { kind } => format!("{country} builds a {}{place}", noun(*kind)),
             Event::PathPaved => format!("{country} paves a path{place}"),
             Event::RoadBlocked { kind } => format!("{country} blocks a {}{place}", noun(*kind)),

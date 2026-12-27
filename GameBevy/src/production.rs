@@ -201,6 +201,9 @@ impl Day {
         if self.owner_of(building.region).is_none() {
             return Err(format!("This {noun} belongs to nobody."));
         }
+        if building.wear().is_out() {
+            return Err(format!("This {noun} is worn out, and has to be repaired."));
+        }
         match building.work {
             Some(work) => {
                 let left = work.time_left(self.date);
@@ -455,7 +458,8 @@ pub mod tests {
         let error = day.raise_militia(city, 1, CAMP).unwrap_err();
         assert!(error.contains("another one tomorrow"), "{error}");
         let mut next = day.next();
-        assert_eq!(next.check_raising(city), Ok(960));
+        assert_eq!(next.cities[0].population, 9_755);
+        assert_eq!(next.check_raising(city), Ok(975));
         next.cities[0].population = 50_000;
         assert_eq!(next.check_raising(city), Ok(1_000));
         next.countries[0].stock.coin = 125;
@@ -522,8 +526,12 @@ pub mod tests {
             assert_eq!(done.unit(Unit::Troop(id)).unwrap().place, Some(SPOT));
             // There is no pause.
             assert_eq!(done.buildings[0].work, None);
-            // Nothing else is taken later.
-            assert_eq!(done.countries[0].stock, day.countries[0].stock);
+            // Nothing else is taken later, except for their pay.
+            let after = Stock {
+                coin: expected.coin,
+                ..done.countries[0].stock
+            };
+            assert_eq!(after, expected);
         }
         assert_eq!(TroopKind::Cavalry.moves(), 2.0 * MOVES);
     }
@@ -604,9 +612,9 @@ pub mod tests {
         assert_eq!((Vec2::from(ship.place), ship.heading), (berth, 1.5));
         assert!(ship.name.starts_with("Large warship "));
         assert_eq!(done.buildings[0].work, None);
-        let expected = ["Day 11 begins", "Aldoria launches a large warship"];
-        assert_eq!(headlines(&done, 2), expected);
-        assert_eq!(done.newsreel[1].subject, Some(ship.id.into()));
+        let expected = ["Aldoria launches a large warship"];
+        assert_eq!(headlines(&done, 1), expected);
+        assert_eq!(done.newsreel.last().unwrap().subject, Some(ship.id.into()));
     }
 
     #[test]
@@ -632,7 +640,8 @@ pub mod tests {
         let later = skip(&day, 6);
         assert_eq!(later.troop(id).unwrap().kind, TroopKind::Militia);
         assert!(later.ships.is_empty());
-        assert_eq!(later.country().unwrap().stock, stock);
+        let after = later.country().unwrap().stock;
+        assert_eq!((after.wood, after.iron), (stock.wood, stock.iron));
     }
 
     #[test]
