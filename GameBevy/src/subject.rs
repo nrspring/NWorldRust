@@ -139,14 +139,14 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
             let members = (troop.kind.name(), grouped(troop.members.into()));
             let city = day.city(troop.city);
             let city = city.map(|it| ("Raised in", it.name.clone()));
-            let pay = pay_fact(troop.pay());
+            let pay = pay_fact(day, troop.pay());
             [members, moves, pay].into_iter().chain(city).collect()
         }
         Unit::Army(id) => {
             let info = day.unit(unit)?;
             let people = ("People", grouped(info.people.into()));
             let troops = day.troops.iter().filter(|it| it.army == Some(id));
-            let pay = pay_fact(troops.map(Troop::pay).sum());
+            let pay = pay_fact(day, troops.map(Troop::pay).sum());
             let woods = match info.means {
                 Means::Horse => "Only on roads",
                 Means::Land | Means::Water(_) => "Yes",
@@ -156,17 +156,21 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
         Unit::Ship(id) => {
             let ship = day.ships.iter().find(|it| it.id == id)?;
             let kind = ("Type of ship", ship.kind.name().into());
-            vec![moves, kind, pay_fact(ship.kind.pay())]
+            vec![moves, kind, pay_fact(day, ship.kind.pay())]
         }
     })
 }
 
-fn pay_fact(coins: u64) -> Fact {
+fn pay_fact(day: &Day, coins: u64) -> Fact {
     let coins = Stock {
-        coin: coins,
+        coin: day.rules.pay(coins),
         ..Stock::NOTHING
     };
-    ("Pay each day", coins.in_words())
+    let words = match coins == Stock::NOTHING {
+        true => "Nothing".into(),
+        false => coins.in_words(),
+    };
+    ("Pay each day", words)
 }
 
 /// What a building is making at the moment, and how long that takes.

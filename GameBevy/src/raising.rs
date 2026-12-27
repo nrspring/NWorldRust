@@ -136,6 +136,7 @@ fn slide(
 /// Moves the slider to where it belongs, and says what the militia costs.
 fn show_members(
     raising: Single<&Raising>,
+    game: Res<Game>,
     sliders: Query<Entity, (With<Members>, With<SliderValue>)>,
     mut parts: Query<(&mut Node, Has<Fill>), (With<Members>, Or<(With<Fill>, With<SliderThumb>)>)>,
     mut readout: Single<&mut Text, With<Readout>>,
@@ -154,6 +155,10 @@ fn show_members(
             true => node.width = percent(100.0 * share),
             false => node.left = percent(100.0 * share),
         }
+    }
+    if game.day().rules.is_testing() {
+        readout.0 = people(members);
+        return;
     }
     let cost = TroopKind::Militia.cost().times(members).in_words();
     let pay = grouped(TroopKind::Militia.pay() * u64::from(members));

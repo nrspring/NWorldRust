@@ -165,14 +165,18 @@ impl Day {
     /// Every country pays its troops, those that it has had the longest first, and then its ships.
     /// Whoever doesn't get anything leaves. They don't go back to their city.
     fn pay_units(&mut self) {
+        let rules = self.rules;
         for country in &mut self.countries {
             let id = country.id;
             let before = country.stock.coin;
             let coins = &mut country.stock.coin;
             let mut unpaid = Vec::new();
             for troop in self.troops.iter_mut().filter(|it| it.country == id) {
-                let each = troop.kind.pay();
-                let members = u64::from(troop.members).min(*coins / each);
+                let each = rules.pay(troop.kind.pay());
+                let members = u64::from(troop.members);
+                let members = coins
+                    .checked_div(each)
+                    .map_or(members, |it| it.min(members));
                 *coins -= members * each;
                 let members = members as u32;
                 if members < troop.members {
@@ -186,7 +190,7 @@ impl Day {
                 }
             }
             self.ships.retain(|ship| {
-                let pay = ship.kind.pay();
+                let pay = rules.pay(ship.kind.pay());
                 if ship.country != id {
                     return true;
                 }

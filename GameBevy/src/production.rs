@@ -8,6 +8,8 @@
 //! All of these buildings do one thing at a time, and that takes some days. Everything that it
 //! costs is taken at the beginning. When it is done, the unit is on the map, and the building is
 //! free for the next one.
+//!
+//! While the game is tried out, all of that is free and done at once (`rules.rs`).
 
 use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,7 @@ use crate::{
     dialogs::grouped,
     ids::{BuildingId, CityId, CountryId, ShipId, SomeId, TroopId},
     news::{Event, News, counted},
+    rules::Rules,
     ships::{Ship, ShipKind},
     stock::Stock,
     troops::{Troop, TroopKind},
@@ -72,15 +75,17 @@ pub struct Training {
     /// What they are going to be.
     pub kind: TroopKind,
     pub cost: Stock,
+    /// Without any, they are trained at once.
     pub days: u32,
 }
 
 impl Training {
-    fn new(kind: TroopKind, members: u32) -> Self {
+    fn new(rules: Rules, kind: TroopKind, members: u32) -> Self {
+        let days = members.div_ceil(kind.trained_per_day()).max(1);
         Self {
             kind,
-            cost: kind.cost().times(members),
-            days: members.div_ceil(kind.trained_per_day()).max(1),
+            cost: rules.cost(kind.cost().times(members)),
+            days: rules.days(days),
         }
     }
 }
@@ -140,8 +145,9 @@ impl Day {
         if most == 0 {
             return Err(format!("Too few people live in {name}."));
         }
-        let each = TroopKind::Militia.cost();
-        let paid = country.stock.coin / each.coin;
+        let each = self.rules.cost(TroopKind::Militia.cost());
+        let paid = country.stock.coin.checked_div(each.coin);
+        let paid = paid.unwrap_or(u64::MAX);
         if paid == 0 {
             let (name, each) = (&country.name, each.in_words());
             return Err(format!(
@@ -169,7 +175,8 @@ impl Day {
         let city = self.city(id).ok_or("There is no such city.")?;
         let (name, country, region) = (city.name.clone(), city.country, city.region);
         let kind = TroopKind::Militia;
-        self.pay(country, &kind.cost().times(members))?;
+        let cost = self.rules.cost(kind.cost().times(members));
+        self.pay(country, &cost)?;
         for city in self.cities.iter_mut().filter(|it| it.id == id) {
             city.population -= members;
         }
@@ -258,7 +265,7 @@ impl Day {
         if region != Some(building.region) {
             return Err(format!("{name} has to be in the region of this {noun}."));
         }
-        let training = Training::new(kind, troop.members);
+        let training = Training::new(self.rules, kind, troop.members);
         let country = self.country_by(troop.country);
         let country = country.ok_or("They belong to nobody.")?;
         let mut stock = country.stock;
@@ -266,7 +273,8 @@ impl Day {
         Ok(training)
     }
 
-    /// Begins to train a troop. It goes into the building, and comes out of it at `place`.
+    /// Begins to train a troop. It goes into the building, and comes out of it at `place`. If that
+    /// doesn't take any time, it is there already.
     pub fn train(
         &mut self,
         id: TroopId,
@@ -287,6 +295,9 @@ impl Day {
         }
         for troop in self.troops.iter_mut().filter(|it| it.id == id) {
             troop.place = place.into();
+            if days == 0 {
+                continue;
+            }
             let event = Event::TrainingBegan {
                 name: troop.name.clone(),
                 members: troop.members,
@@ -295,6 +306,9 @@ impl Day {
             };
             let news = News::new(Some(country), event);
             self.newsreel.push(news.about(id).in_region(region));
+        }
+        if days == 0 {
+            self.finish_work();
         }
         Ok(())
     }
@@ -310,11 +324,12 @@ impl Day {
         let days = days.ok_or("Only a large shipyard can build this.")?;
         let country = self.country().ok_or("There is no such country.")?;
         let mut stock = country.stock;
-        stock.pay(&kind.cost(), &country.name)?;
-        Ok(days)
+        stock.pay(&self.rules.cost(kind.cost()), &country.name)?;
+        Ok(self.rules.days(days))
     }
 
-    /// Begins to build a ship for the player's country. It is going to be at `place`.
+    /// Begins to build a ship for the player's country. It is going to be at `place`, or is there
+    /// already if that doesn't take any time.
     pub fn order_ship(
         &mut self,
         yard: BuildingId,
@@ -324,7 +339,7 @@ impl Day {
     ) -> Result<(), String> {
         let days = self.check_ship(yard, kind)?;
         let country = self.player.ok_or("There is no such country.")?;
-        self.pay(country, &kind.cost())?;
+        self.pay(country, &self.rules.cost(kind.cost()))?;
         let work = Work {
             order: Order::Ship {
                 kind,
@@ -337,19 +352,27 @@ impl Day {
         };
         for building in self.buildings.iter_mut().filter(|it| it.id == yard) {
             building.work = Some(work);
+            if days == 0 {
+                continue;
+            }
             let news = News::new(Some(country), Event::ShipBegan { kind, days });
             let news = news.about(yard).in_region(Some(building.region));
             self.newsreel.push(news);
         }
+        if days == 0 {
+            self.finish_work();
+        }
         Ok(())
     }
 
-    /// Puts everything on the map that is done by today.
+    /// Puts everything on the map that is done by today. While the game is tried out, that is all
+    /// of it, also what has begun before that.
     pub fn finish_work(&mut self) {
-        let today = self.date;
+        let (today, is_testing) = (self.date, self.rules.is_testing());
         let mut done = Vec::new();
         for building in &mut self.buildings {
-            let work = building.work.take_if(|it| it.ready <= today);
+            let work = &mut building.work;
+            let work = work.take_if(|it| is_testing || it.ready <= today);
             done.extend(work.map(|it| (it.order, building.kind, building.region)));
         }
         for (order, building, region) in done {
@@ -500,8 +523,9 @@ pub mod tests {
     #[test]
     fn training_takes_a_day_for_each_hundred() {
         for (members, days, more) in [(1, 1, 1), (100, 1, 2), (101, 2, 3), (250, 3, 5)] {
-            assert_eq!(Training::new(TroopKind::Archers, members).days, days);
-            assert_eq!(Training::new(TroopKind::LongArchers, members).days, more);
+            let days_of = |kind| Training::new(Rules::Real, kind, members).days;
+            assert_eq!(days_of(TroopKind::Archers), days);
+            assert_eq!(days_of(TroopKind::LongArchers), more);
         }
         let kinds = [
             (
@@ -712,6 +736,61 @@ pub mod tests {
         let expected = ["Aldoria launches a large warship"];
         assert_eq!(headlines(&done, 1), expected);
         assert_eq!(done.newsreel.last().unwrap().subject, Some(ship.id.into()));
+    }
+
+    #[test]
+    fn everything_is_free_and_done_at_once_while_testing() {
+        let mut day = founded();
+        let barracks = build(&mut day, BuildingKind::Barracks);
+        let yard = build(&mut day, BuildingKind::Shipyard);
+        let city = day.cities[0].id;
+        let region = GROUND.region;
+        // These two have begun with the real rules.
+        let early = day.raise_militia(city, 500, CAMP).unwrap();
+        day.train(early, barracks, region, SPOT).unwrap();
+        day.order_ship(yard, ShipKind::Frigate, SPOT, 0.0).unwrap();
+        day.rules = Rules::Testing;
+        let mut day = day.next();
+        assert_eq!(day.troop(early).unwrap().kind, TroopKind::LightTroops);
+        assert_eq!(day.ships.len(), 1);
+        day.countries[0].stock = Stock::NOTHING;
+        day.cities[0].population = 20_000;
+
+        assert_eq!(day.check_raising(city), Ok(1_000));
+        let id = day.raise_militia(city, 1_000, CAMP).unwrap();
+        assert_eq!(day.check_ship(yard, ShipKind::Frigate), Ok(0));
+        day.upgrade(barracks).unwrap();
+        for kind in [TroopKind::LightTroops, TroopKind::HeavyTroops] {
+            let training = day.check_training(id, barracks, region).unwrap();
+            assert_eq!((training.cost, training.days), (Stock::NOTHING, 0));
+            day.train(id, barracks, region, SPOT).unwrap();
+            let troop = day.troop(id).unwrap();
+            assert_eq!((troop.kind, troop.moves), (kind, kind.moves()));
+            assert_eq!(day.unit(Unit::Troop(id)).unwrap().place, Some(SPOT));
+        }
+        for count in 2..=3 {
+            day.order_ship(yard, ShipKind::SmallTransport, CAMP, 0.0)
+                .unwrap();
+            assert_eq!(day.ships.len(), count);
+        }
+        assert!(day.buildings.iter().all(|it| it.work.is_none()));
+        assert_eq!(day.countries[0].stock, Stock::NOTHING);
+        // Nobody says that something begins which is over already.
+        let name = &day.troop(id).unwrap().name;
+        let expected = [
+            format!("The training of {name} is over: 1,000 heavy troops are ready"),
+            "Aldoria launches a small transport".to_owned(),
+            "Aldoria launches a small transport".to_owned(),
+        ];
+        assert_eq!(headlines(&day, 3), expected);
+
+        // Nobody wants to be paid either, and that is so on all days.
+        let next = day.next();
+        let income = u64::from(day.cities[0].population);
+        assert_eq!(next.countries[0].stock.coin, income);
+        assert_eq!(next.troop(id).unwrap().members, 1_000);
+        assert_eq!(next.ships.len(), 3);
+        assert_eq!(next.rules, Rules::Testing);
     }
 
     #[test]

@@ -31,6 +31,7 @@ use crate::{
     production::Training,
     radial::{Selected, Subjects},
     ranks,
+    rules::FREE,
     subject::Subject,
     tiles,
     troops::TroopKind,
@@ -395,7 +396,10 @@ fn spawn_words(mut commands: Commands) {
 }
 
 /// What it takes to train somebody, in words.
-fn terms(training: &Training) -> String {
+fn terms(day: &Day, training: &Training) -> String {
+    if day.rules.is_testing() {
+        return FREE.into();
+    }
     let days = counted(training.days as usize, "day");
     format!("{}  \u{b7}  {days}", training.cost.in_words())
 }
@@ -418,7 +422,11 @@ fn show_words(
         Ok(Plan::Train(troop, _, training)) => {
             let members = day.troop(*troop).map_or(0, |it| it.members);
             let (members, kind) = (grouped(members.into()), training.kind.noun());
-            (format!("Train {members} {kind}"), PAPER, terms(training))
+            (
+                format!("Train {members} {kind}"),
+                PAPER,
+                terms(day, training),
+            )
         }
         Ok(Plan::Stay(fort)) => {
             let fort = day.building(*fort);
@@ -497,15 +505,21 @@ fn ask(
         }
         card.spawn(below(16.0)).with_children(|facts| {
             let members = grouped(trained.members.into());
-            let days = counted(training.days as usize, "day");
-            let facts_shown = vec![("Members", members), ("Ready in", days)];
+            let mut facts_shown = vec![("Members", members)];
+            if training.days > 0 {
+                let days = counted(training.days as usize, "day");
+                facts_shown.push(("Ready in", days));
+            }
             spawn_tiles(facts, 160.0, facts_shown);
         });
         let cost = training.cost.in_words();
         let pay = grouped(training.kind.pay() * u64::from(trained.members));
-        let words = format!(
-            "This costs {cost}. All of it is paid now. After that, they get {pay} coins a day."
-        );
+        let words = match day.rules.is_testing() {
+            true => format!("{FREE}."),
+            false => format!(
+                "This costs {cost}. All of it is paid now. After that, they get {pay} coins a day."
+            ),
+        };
         card.spawn((text(words, 14.0, MUTED), below(14.0)));
         spawn_end(card, |row| {
             row.spawn(button(Look::Quiet))

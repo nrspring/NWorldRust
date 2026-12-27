@@ -59,6 +59,7 @@ mod ranks;
 mod reach;
 mod roadblocks;
 mod roads;
+mod rules;
 mod settings;
 mod ships;
 mod shores;

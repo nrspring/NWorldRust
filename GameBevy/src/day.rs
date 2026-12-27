@@ -16,6 +16,7 @@ use crate::{
     names::{self, LONG, SHORT},
     news::{Event, News},
     production::Work,
+    rules::Rules,
     ships::Ship,
     stock::Stock,
     troops::Troop,
@@ -82,6 +83,9 @@ pub struct Day {
     /// don't have this.
     #[serde(default)]
     pub newsreel: Vec<News>,
+    /// This belongs to the program, and isn't in the file.
+    #[serde(skip)]
+    pub rules: Rules,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -462,6 +466,7 @@ impl Day {
             roads: Vec::new(),
             division: None,
             newsreel: Vec::new(),
+            rules: Rules::default(),
         }
     }
 

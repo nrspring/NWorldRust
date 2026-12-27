@@ -12,14 +12,18 @@ use crate::{
     camps,
     cards::{Notice, column},
     day::{Building, BuildingKind, Day},
-    dialogs::grouped,
+    dialogs::{Close, grouped},
     game::Game,
     ids::BuildingId,
     production::{Order, Work},
     progress,
+    radial::Selected,
+    rules::{FREE, Rules},
     ships::ShipKind,
+    subject::Subject,
     tiles,
     troops::TroopKind,
+    units::Unit,
 };
 
 /// How wide the tiles are at least, and what is between them, in window pixels.
@@ -174,13 +178,18 @@ fn show_orders(
         None if building.kind == BuildingKind::Shipyard => {
             spawn_ships(part, day, &map, building, &pictures);
         }
-        None => spawn_troops(part, building, &pictures),
+        None => spawn_troops(part, day.rules, building, &pictures),
     });
 }
 
 /// Shows who can be trained in a building. The player doesn't choose one of them here, because the
 /// troop that is dragged onto the building decides that.
-fn spawn_troops(part: &mut ChildSpawnerCommands, building: &Building, pictures: &Pictures) {
+fn spawn_troops(
+    part: &mut ChildSpawnerCommands,
+    rules: Rules,
+    building: &Building,
+    pictures: &Pictures,
+) {
     let noun = building.kind.noun();
     let words = format!("Drag troops in this region onto the {noun} to train them.");
     part.spawn(text(words, 14.0, MUTED));
@@ -192,7 +201,7 @@ fn spawn_troops(part: &mut ChildSpawnerCommands, building: &Building, pictures: 
                     BorderColor::all(LINE),
                 );
                 let picture = pictures.of_troops(kind).unwrap_or_default();
-                let (picture, words) = shown(picture, about_troops(building, kind));
+                let (picture, words) = shown(picture, about_troops(rules, building, kind));
                 grid.spawn((tiles::tile(), look))
                     .with_children(|tile| tiles::fill(tile, picture, kind.name(), words));
             }
@@ -200,12 +209,15 @@ fn spawn_troops(part: &mut ChildSpawnerCommands, building: &Building, pictures: 
 }
 
 /// What it takes to train somebody in a building, or why that isn't possible.
-fn about_troops(building: &Building, kind: TroopKind) -> Result<String, String> {
+fn about_troops(rules: Rules, building: &Building, kind: TroopKind) -> Result<String, String> {
     let school = kind.school().ok_or("Nobody is trained for that.")?;
     if building.size < school.size {
         return Err(format!("Needs a large {}", building.kind.noun()));
     }
     let (before, count) = (school.before.noun(), kind.trained_per_day());
+    if rules.is_testing() {
+        return Ok(format!("From {before}\n{FREE}"));
+    }
     let (cost, pay) = (kind.cost().in_words(), kind.pay());
     Ok(format!(
         "From {before}, {count} a day\n{cost} each\nThen {pay} coins a day each"
@@ -277,6 +289,9 @@ fn about(day: &Day, map: &WorldMap, yard: &Building, kind: ShipKind) -> Result<S
     };
     if camps::berth(map, day, yard, kind).is_none() {
         return Err(no_water(kind));
+    }
+    if day.rules.is_testing() {
+        return Ok(format!("{}\n{FREE}", kind.waters()));
     }
     // Each amount stays in one piece.
     let cost = kind.cost().in_words().replace(' ', "\u{a0}");
@@ -352,7 +367,9 @@ fn order(
     orders: Single<&Orders>,
     map: Res<WorldMap>,
     mut game: ResMut<Game>,
+    mut selected: ResMut<Selected>,
     mut notice: Single<&mut Text, With<Notice>>,
+    mut commands: Commands,
 ) {
     let Some(kind) = orders.chosen else {
         return;
@@ -362,9 +379,20 @@ fn order(
             .building(orders.building)
             .ok_or("There is no such shipyard.")?;
         let berth = camps::berth(&map, day, &yard, kind).ok_or_else(|| no_water(kind))?;
-        day.order_ship(yard.id, kind, berth, yard.heading)
+        day.order_ship(yard.id, kind, berth, yard.heading)?;
+        let is_done = day.building(yard.id).is_some_and(|it| it.work.is_none());
+        Ok(day.ships.last().filter(|_| is_done).map(|it| it.id))
     });
-    notice.0 = result.err().unwrap_or_default();
+    match result {
+        // It is on the water already, and the player can send it somewhere.
+        Ok(Some(ship)) => {
+            selected.0 = Some(Subject::Unit(Unit::Ship(ship)));
+            commands.trigger(Close);
+        }
+        // The dialog says how long it takes.
+        Ok(None) => notice.0 = String::new(),
+        Err(why) => notice.0 = why,
+    }
 }
 
 #[cfg(test)]
@@ -374,7 +402,7 @@ mod tests {
         building_dialog,
         data_folder::tests::Folder,
         day::BuildingSize,
-        dialogs::tests::{click, find, words_in},
+        dialogs::tests::{click, find, is_open, words_in},
         founding::tests::{app_on, day},
         game::tests::founded_game,
         shores::{self, tests::shallow_coast},
@@ -464,6 +492,23 @@ mod tests {
         app.update();
         assert_eq!(day(&app).ships.len(), 1);
         assert_eq!(possible(&mut app), ShipKind::ALL);
+
+        // While testing, it is there at once, and the player can send it somewhere.
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.change(|day| {
+            day.rules = Rules::Testing;
+            Ok(())
+        })
+        .unwrap();
+        app.update();
+        let tile = tile(&mut app, ShipKind::Frigate);
+        assert!(words_in(&mut app, tile).contains(&format!("Rivers and coasts\n{FREE}")));
+        click(&mut app, tile);
+        click(&mut app, button);
+        assert!(!is_open(&mut app));
+        let ship = day(&app).ships[1].id;
+        let selected = app.world().resource::<Selected>().0;
+        assert!(selected == Some(Subject::Unit(Unit::Ship(ship))));
     }
 
     #[test]
