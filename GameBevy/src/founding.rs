@@ -4,7 +4,7 @@
 //!
 //! This has the cards that ask for names. `site.rs` is for choosing the place of the city, and
 //! `placing.rs` for that of the leader. Everything that the player builds later goes the same way:
-//! `build_dialog.rs` begins with it, and `roads.rs` and `extractors.rs` are for what isn't there at
+//! `build_dialog.rs` begins with it, and `roads.rs` and `buildings.rs` are for what isn't there at
 //! the beginning. `destroying.rs` is for the opposite, and `roadblocks.rs` for closing roads.
 //! Another country that the player founds later only needs a name and a color.
 
@@ -27,15 +27,15 @@ use world_view_bevy::{
 
 use crate::{
     aim::{AimPlugin, Aiming},
+    buildings::BuildingsPlugin,
     cards::{
         CardsPlugin, Form, Notice, column, spawn_card, spawn_end, spawn_field, spawn_low_card,
         spawn_low_title, spawn_title,
     },
     colors::CountryColor,
-    day::{Country, Day, ExtractorKind, Missing},
+    day::{BuildingKind, Country, Day, Missing},
     destroying::DestroyingPlugin,
     dialogs::DialogKeys,
-    extractors::ExtractorsPlugin,
     flag::{Cloth, spawn_large_flag},
     game::Game,
     ids::{self, PersonId},
@@ -53,7 +53,7 @@ pub struct FoundingPlugin;
 impl Plugin for FoundingPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((CardsPlugin, AimPlugin))
-            .add_plugins((SitePlugin, PlacingPlugin, RoadsPlugin, ExtractorsPlugin))
+            .add_plugins((SitePlugin, PlacingPlugin, RoadsPlugin, BuildingsPlugin))
             .add_plugins((RoadblocksPlugin, DestroyingPlugin))
             .init_resource::<Founding>()
             .add_systems(
@@ -96,7 +96,7 @@ pub enum Step {
     Road(RoadKind),
     Bridge,
     /// Clicking on the map where a building should be that takes something from the land.
-    Extractor(ExtractorKind),
+    Building(BuildingKind),
     /// Clicking on roads that should have a roadblock, or none anymore. This goes on until the
     /// player has had enough.
     Roadblock,
@@ -113,7 +113,7 @@ impl Step {
             | Self::Place(_)
             | Self::Road(_)
             | Self::Bridge
-            | Self::Extractor(_)
+            | Self::Building(_)
             | Self::Roadblock
             | Self::Destroy => true,
         }

@@ -23,11 +23,11 @@ use world_view_bevy::{
 
 use crate::{
     aim::Aim,
+    building_dialog,
     cards::{column, spawn_buttons},
-    day::{Day, ExtractorKind},
+    day::{BuildingKind, Day},
     destroying::Destroying,
     dialogs::{Close, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
-    extractor_dialog,
     founding::{Founding, GoBack, Step},
     game::Game,
     moves::Travel,
@@ -38,8 +38,8 @@ use crate::{
 
 /// How wide the dialog is, how wide a tile in it at least, and what is between them, in window
 /// pixels.
-const WIDTH: f32 = 1000.0;
-const NARROWEST: f32 = 180.0;
+const WIDTH: f32 = 1160.0;
+const NARROWEST: f32 = 146.0;
 const GAP: f32 = 12.0;
 
 pub struct BuildDialogPlugin;
@@ -73,38 +73,39 @@ enum Item {
     Bridge,
     City,
     Individual,
-    Extractor(ExtractorKind),
+    Building(BuildingKind),
 }
 
-/// All of them, together with those that are like them.
-const GROUPS: [(&str, &[Item]); 3] = [
+/// All of them, together with those that are like them. Two groups are next to each other if there
+/// is enough room for that, and then every row has the same number of items.
+const GROUPS: [(&str, &[Item]); 4] = [
     ("Transport", &[Item::Road, Item::Path, Item::Bridge]),
+    (
+        "Military",
+        &[
+            Item::Building(BuildingKind::Barracks),
+            Item::Building(BuildingKind::ArcheryRange),
+            Item::Building(BuildingKind::Stable),
+            Item::Building(BuildingKind::Shipyard),
+        ],
+    ),
     ("Population", &[Item::City, Item::Individual]),
     (
         "Industry",
         &[
-            Item::Extractor(ExtractorKind::Sawmill),
-            Item::Extractor(ExtractorKind::Quarry),
-            Item::Extractor(ExtractorKind::IronMine),
-            Item::Extractor(ExtractorKind::SulphurMine),
-            Item::Extractor(ExtractorKind::OilWell),
+            Item::Building(BuildingKind::Sawmill),
+            Item::Building(BuildingKind::Quarry),
+            Item::Building(BuildingKind::IronMine),
+            Item::Building(BuildingKind::SulphurMine),
+            Item::Building(BuildingKind::OilWell),
         ],
     ),
 ];
 
 impl Item {
-    const ALL: [Self; 10] = [
-        Self::Road,
-        Self::Path,
-        Self::Bridge,
-        Self::City,
-        Self::Individual,
-        Self::Extractor(ExtractorKind::Sawmill),
-        Self::Extractor(ExtractorKind::Quarry),
-        Self::Extractor(ExtractorKind::IronMine),
-        Self::Extractor(ExtractorKind::SulphurMine),
-        Self::Extractor(ExtractorKind::OilWell),
-    ];
+    fn all() -> impl Iterator<Item = Self> {
+        GROUPS.iter().flat_map(|it| it.1).copied()
+    }
 
     fn name(self) -> &'static str {
         match self {
@@ -113,7 +114,7 @@ impl Item {
             Self::Bridge => "Bridge",
             Self::City => "City",
             Self::Individual => "Individual",
-            Self::Extractor(kind) => kind.name(),
+            Self::Building(kind) => kind.name(),
         }
     }
 
@@ -122,14 +123,18 @@ impl Item {
             Self::Road => "Paved with stones, from region to region",
             Self::Path => "A dirt track that can become a road later",
             Self::Bridge => "Takes roads and paths over rivers and lakes",
-            Self::City => "Claims the region around it for your country",
+            Self::City => "Claims the region around it for you",
             Self::Individual => "Somebody with a name and a title",
-            Self::Extractor(kind) => match kind {
-                ExtractorKind::Sawmill => "Goes in any region with woods",
-                ExtractorKind::Quarry => "Goes where there is stone in the ground",
-                ExtractorKind::IronMine => "Goes where there is iron in the ground",
-                ExtractorKind::SulphurMine => "Goes where there is sulphur in the ground",
-                ExtractorKind::OilWell => "Goes where there is oil, but not at sea",
+            Self::Building(kind) => match kind {
+                BuildingKind::Sawmill => "Goes in any region with woods",
+                BuildingKind::Quarry => "Goes where there is stone in the ground",
+                BuildingKind::IronMine => "Goes where there is iron in the ground",
+                BuildingKind::SulphurMine => "Goes where there is sulphur in the ground",
+                BuildingKind::OilWell => "Goes where there is oil, but not at sea",
+                BuildingKind::Barracks => "For soldiers, in one of your own regions",
+                BuildingKind::ArcheryRange => "For archers, in one of your own regions",
+                BuildingKind::Stable => "For cavalry, in one of your own regions",
+                BuildingKind::Shipyard => "For ships, on the coast of your own regions",
             },
         }
     }
@@ -142,8 +147,8 @@ impl Item {
             Self::Bridge => include_bytes!("../assets/build/bridge.png"),
             Self::City => include_bytes!("../assets/build/city.png"),
             Self::Individual => include_bytes!("../assets/build/individual.png"),
-            // They are all small at first.
-            Self::Extractor(kind) => extractor_dialog::pictures(kind)[0],
+            // This is what they look like at first.
+            Self::Building(kind) => building_dialog::pictures(kind)[0],
         }
     }
 
@@ -155,18 +160,19 @@ impl Item {
             Self::Bridge => Step::Bridge,
             Self::City => Step::Site,
             Self::Individual => Step::Person,
-            Self::Extractor(kind) => Step::Extractor(kind),
+            Self::Building(kind) => Step::Building(kind),
         }
     }
 }
 
-/// The pictures of all items, in the same order.
+/// The pictures of all items.
 #[derive(Resource)]
-struct Pictures([Handle<Image>; Item::ALL.len()]);
+struct Pictures(Vec<(Item, Handle<Image>)>);
 
 impl FromWorld for Pictures {
     fn from_world(world: &mut World) -> Self {
-        Self(tiles::load(world, Item::ALL.map(Item::picture)))
+        let load = |item: Item| (item, tiles::load(world, item.picture()));
+        Self(Item::all().map(load).collect())
     }
 }
 
@@ -230,7 +236,7 @@ fn busy_with(step: Option<Step>, day: &Day) -> Option<String> {
         Step::Bridge => "Building bridges".into(),
         Step::Site => "Founding a city".into(),
         Step::Place(id) => format!("Placing {}", day.person(id)?.name),
-        Step::Extractor(kind) => format!("Building {}", kind.one()),
+        Step::Building(kind) => format!("Building {}", kind.one()),
         Step::Roadblock => "Blocking roads".into(),
         Step::Destroy => "Destroying".into(),
         Step::Country | Step::Person | Step::CityName => return None,
@@ -281,9 +287,7 @@ fn show_problem(
     trouble: Single<(&mut Text, &mut TextColor), With<Trouble>>,
 ) {
     let why = match founding.step {
-        Some(Step::Site | Step::Place(_) | Step::Extractor(_))
-            if game.day().missing().is_none() =>
-        {
+        Some(Step::Site | Step::Place(_) | Step::Building(_)) if game.day().missing().is_none() => {
             aim.place.as_ref().and_then(|it| it.as_ref().err())
         }
         Some(Step::Destroy) => destroying.trouble(),
@@ -355,7 +359,6 @@ fn open(
             flex_shrink: 1.0,
             min_height: px(0),
             overflow: Overflow::scroll_y(),
-            // Groups are next to each other if there is enough room for that.
             flex_wrap: FlexWrap::Wrap,
             align_content: AlignContent::FlexStart,
             column_gap: px(GAP),
@@ -412,10 +415,8 @@ fn spawn_group(
         group
             .spawn(tiles::grid(NARROWEST, GAP))
             .with_children(|tiles| {
-                for (item, picture) in Item::ALL.into_iter().zip(pictures) {
-                    if items.contains(&item) {
-                        spawn_tile(tiles, item, picture.clone());
-                    }
+                for (item, picture) in pictures.iter().filter(|it| items.contains(&it.0)) {
+                    spawn_tile(tiles, *item, picture.clone());
                 }
             });
     });
@@ -487,14 +488,16 @@ mod tests {
         let words = words_in(&mut app, dialog);
         assert_eq!(words[0], "Build for Aldoria");
         let has = |word: &str| words.iter().any(|it| it == word);
-        for item in Item::ALL {
+        for item in Item::all() {
             assert!(has(item.name()), "{words:?}");
             let picture = tiles::read(item.picture());
             let shape = picture.width() as f32 / picture.height() as f32;
             assert!((shape - tiles::SHAPE).abs() < 0.01, "{item:?}");
         }
-        let grouped: Vec<_> = GROUPS.iter().flat_map(|it| it.1).copied().collect();
-        assert_eq!(grouped, Item::ALL);
+        for kind in BuildingKind::ALL {
+            let count = Item::all().filter(|it| *it == Item::Building(kind)).count();
+            assert_eq!(count, 1, "{kind:?}");
+        }
 
         press_on_map(&mut app, KeyCode::Escape);
         assert!(!is_open(&mut app));
@@ -506,7 +509,7 @@ mod tests {
         let folder = Folder::new("build-tiles");
         drop(founded_game(&folder));
         let mut app = build_app(&folder);
-        for item in Item::ALL {
+        for item in Item::all() {
             // The B key does the same as the button.
             press_on_map(&mut app, KeyCode::KeyB);
             let world = app.world_mut();

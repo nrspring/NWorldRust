@@ -13,14 +13,11 @@ use crate::cards::column;
 /// How wide the pictures are, compared to how high.
 pub const SHAPE: f32 = 16.0 / 9.0;
 
-/// Loads pictures that are part of the program. In tests, there may be none.
-pub fn load<const COUNT: usize>(
-    world: &mut World,
-    files: [&[u8]; COUNT],
-) -> [Handle<Image>; COUNT] {
+/// Loads a picture that is part of the program. In tests, there may be none.
+pub fn load(world: &mut World, file: &[u8]) -> Handle<Image> {
     match world.get_resource_mut::<Assets<Image>>() {
-        Some(mut images) => files.map(|file| images.add(read(file))),
-        None => files.map(|_| Handle::default()),
+        Some(mut images) => images.add(read(file)),
+        None => Handle::default(),
     }
 }
 

@@ -1,13 +1,16 @@
-//! The buildings that take resources from the land, and building more of them. There can be one of
-//! each kind in a region. Everybody can build it, but it belongs to whoever owns the region, so it
-//! has the color of their country.
+//! The buildings outside of the cities, and building more of them. There can be one of each kind in
+//! a region. It belongs to whoever owns the region, so it has the color of their country.
 //!
-//! A sawmill can be anywhere in a region with woods. The others stand on a deposit of what they
-//! take from the ground, and it is enough to point at the deposit or its marker to find a place
-//! there.
+//! Some take resources from the land, and everybody can build them. A sawmill can be anywhere in a
+//! region with woods. The others of these stand on a deposit of what they take from the ground, and
+//! it is enough to point at the deposit or its marker to find a place there.
 //!
-//! A new one is small, but it needs as much ground as a large one, because it can become one.
-//! `extractor_dialog.rs` is for that.
+//! The others are for military units. Countries only have them in their own regions. Most of them
+//! can be anywhere there, but a shipyard stands at the sea, and it finds the shore on its own if
+//! the player points somewhere near it. `shores.rs` is for that.
+//!
+//! A new one isn't as large as it can get, but it needs as much ground as if it were.
+//! `building_dialog.rs` is for making it larger.
 
 use std::{
     collections::HashSet,
@@ -30,12 +33,12 @@ use world_view_bevy::{
 
 use crate::{
     aim::{Aim, Aiming, Ring},
-    day::{Day, Extractor, ExtractorKind, ExtractorSize},
+    day::{Building, BuildingKind, BuildingSize, Day},
     founding::{ForStep, Founding, Step},
     game::Game,
     ground::{self, Obstacle},
-    ids::{self, ExtractorId},
-    supply,
+    ids::{self, BuildingId},
+    shores, supply,
     towns::NameSign,
 };
 
@@ -61,26 +64,28 @@ const TURN: f32 = 0.6;
 const NOBODY: Color = Color::srgb(0.78, 0.75, 0.68);
 
 /// How far the largest one of a kind reaches from its middle, in map pixels.
-pub fn reach(kind: ExtractorKind) -> f32 {
+pub fn reach(kind: BuildingKind) -> f32 {
     match kind {
-        ExtractorKind::Sawmill => 1.9,
-        ExtractorKind::Quarry => 2.0,
-        ExtractorKind::IronMine | ExtractorKind::SulphurMine => 2.3,
-        ExtractorKind::OilWell => 1.8,
+        BuildingKind::Sawmill => 1.9,
+        BuildingKind::Quarry => 2.0,
+        BuildingKind::IronMine | BuildingKind::SulphurMine => 2.3,
+        BuildingKind::OilWell => 1.8,
+        BuildingKind::Barracks => 2.7,
+        BuildingKind::ArcheryRange | BuildingKind::Stable | BuildingKind::Shipyard => 2.3,
     }
 }
 
 /// The ring around the place for a new one.
-pub fn ring(kind: ExtractorKind) -> Ring {
+pub fn ring(kind: BuildingKind) -> Ring {
     Ring {
         reach: reach(kind),
         smallest: 9.0,
     }
 }
 
-pub struct ExtractorsPlugin;
+pub struct BuildingsPlugin;
 
-impl Plugin for ExtractorsPlugin {
+impl Plugin for BuildingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Woods>()
             .init_resource::<Markers>()
@@ -93,7 +98,7 @@ impl Plugin for ExtractorsPlugin {
                         .in_set(Aiming::Ask),
                     use_click.in_set(Aiming::Click),
                     show_preview.in_set(Aiming::Show),
-                    (show_works, find_deposits_in_use)
+                    (show_structures, find_deposits_in_use)
                         .run_if(resource_exists_and_changed::<Game>)
                         .run_if(resource_exists::<WorldMap>)
                         // The one that was built just now is there already.
@@ -106,7 +111,7 @@ impl Plugin for ExtractorsPlugin {
 
 /// Marks one on the map that is in the saved game.
 #[derive(Component)]
-pub struct Industry(pub ExtractorId);
+pub struct Structure(pub BuildingId);
 
 /// The one at the cursor.
 #[derive(Component)]
@@ -121,27 +126,31 @@ fn find_woods(_: On<MapOpened>, map: Res<WorldMap>, mut woods: ResMut<Woods>) {
 }
 
 /// The model for one of this kind and size.
-fn model_name(kind: ExtractorKind, size: ExtractorSize) -> String {
+fn model_name(kind: BuildingKind, size: BuildingSize) -> String {
     let kind = match kind {
-        ExtractorKind::Sawmill => "sawmill",
-        ExtractorKind::Quarry => "quarry",
-        ExtractorKind::IronMine => "iron_mine",
-        ExtractorKind::SulphurMine => "sulphur_mine",
-        ExtractorKind::OilWell => "oil_well",
+        BuildingKind::Sawmill => "sawmill",
+        BuildingKind::Quarry => "quarry",
+        BuildingKind::IronMine => "iron_mine",
+        BuildingKind::SulphurMine => "sulphur_mine",
+        BuildingKind::OilWell => "oil_well",
+        BuildingKind::Barracks => "barracks",
+        BuildingKind::ArcheryRange => "archery_range",
+        BuildingKind::Stable => "stables",
+        BuildingKind::Shipyard => "shipyard",
     };
     let size = match size {
-        ExtractorSize::Small => "small",
-        ExtractorSize::Medium => "medium",
-        ExtractorSize::Large => "large",
+        BuildingSize::Small => "small",
+        BuildingSize::Medium => "medium",
+        BuildingSize::Large => "large",
     };
     format!("{size}_{kind}")
 }
 
-fn model_of(extractor: &Extractor) -> Model {
+fn model_of(building: &Building) -> Model {
     Model {
-        name: model_name(extractor.kind, extractor.size),
-        place: extractor.place(),
-        heading: extractor.heading,
+        name: model_name(building.kind, building.size),
+        place: building.place(),
+        heading: building.heading,
         size: 1.0,
         lift: 0.0,
     }
@@ -154,7 +163,7 @@ fn color_in(day: &Day, region: Option<u16>) -> TeamColor {
 }
 
 /// The ground that one at a place needs, even while it isn't that large yet.
-fn footprint(kind: ExtractorKind, center: Vec2) -> Footprint {
+fn footprint(kind: BuildingKind, center: Vec2) -> Footprint {
     Footprint {
         center,
         reach: reach(kind),
@@ -163,29 +172,29 @@ fn footprint(kind: ExtractorKind, center: Vec2) -> Footprint {
 
 /// Puts everything on the map that isn't there yet, and takes away what is different by now. A
 /// model keeps its size and its color, so another one takes its place.
-fn show_works(
+fn show_structures(
     game: Res<Game>,
-    works: Query<(Entity, &Industry, &Model, &TeamColor)>,
+    structures: Query<(Entity, &Structure, &Model, &TeamColor)>,
     mut commands: Commands,
 ) {
     let day = game.day();
     let mut there = Vec::new();
-    for (entity, Industry(id), model, color) in &works {
+    for (entity, Structure(id), model, color) in &structures {
         let is_same = day
-            .extractor(*id)
+            .building(*id)
             .is_some_and(|it| *model == model_of(it) && *color == color_in(day, Some(it.region)));
         match is_same {
             true => there.push(*id),
             false => commands.entity(entity).despawn(),
         }
     }
-    let missing = day.extractors.iter().filter(|it| !there.contains(&it.id));
-    for extractor in missing {
+    let missing = day.buildings.iter().filter(|it| !there.contains(&it.id));
+    for building in missing {
         commands.spawn((
-            Industry(extractor.id),
-            model_of(extractor),
-            color_in(day, Some(extractor.region)),
-            footprint(extractor.kind, extractor.place()),
+            Structure(building.id),
+            model_of(building),
+            color_in(day, Some(building.region)),
+            footprint(building.kind, building.place()),
             MakesRoom,
         ));
     }
@@ -194,8 +203,8 @@ fn show_works(
 /// From close by, a building says well enough what is in the ground there, so there is no need for
 /// a marker.
 fn find_deposits_in_use(game: Res<Game>, map: Res<WorldMap>, mut markers: ResMut<Markers>) {
-    let extractors = &game.day().extractors;
-    let is_used = |it: &&Deposit| extractors.iter().any(|extractor| stands_on(extractor, it));
+    let buildings = &game.day().buildings;
+    let is_used = |it: &&Deposit| buildings.iter().any(|building| stands_on(building, it));
     let in_use: Vec<_> = map.deposits().filter(is_used).copied().collect();
     if markers.in_use != in_use {
         markers.in_use = in_use;
@@ -219,7 +228,7 @@ impl Surroundings<'_, '_> {
     /// the cursor is on.
     pub fn deposit_at(
         &self,
-        kind: ExtractorKind,
+        kind: BuildingKind,
         cursor: Vec2,
         place: Vec3,
         viewpoint: &Viewpoint,
@@ -275,7 +284,7 @@ pub fn spot_at(
     map: &WorldMap,
     day: &Day,
     surroundings: &Surroundings,
-    kind: ExtractorKind,
+    kind: BuildingKind,
     place: Vec2,
     deposit: Option<Deposit>,
 ) -> Result<Vec2, String> {
@@ -283,6 +292,9 @@ pub fn spot_at(
         let place = ground::rounded(place);
         check_spot(map, day, surroundings, kind, place).map(|()| place)
     };
+    if kind == BuildingKind::Shipyard {
+        return shore_near(map, place, check);
+    }
     let Some(mineral) = kind.mineral() else {
         return check(place);
     };
@@ -309,12 +321,34 @@ pub fn spot_at(
     })
 }
 
+/// The closest place at the sea that is good enough.
+fn shore_near(
+    map: &WorldMap,
+    place: Vec2,
+    check: impl Fn(Vec2) -> Result<Vec2, String>,
+) -> Result<Vec2, String> {
+    let mut why = None;
+    for place in shores::places_near(map, place) {
+        match check(place) {
+            Ok(place) => return Ok(place),
+            Err(it) => _ = why.get_or_insert(it),
+        }
+    }
+    let away = || {
+        format!(
+            "{} can only be built on the coast.",
+            BuildingKind::Shipyard.many()
+        )
+    };
+    Err(why.unwrap_or_else(away))
+}
+
 /// Says why there can't be a new one right there. It doesn't find out whether it is on a deposit.
 fn check_spot(
     map: &WorldMap,
     day: &Day,
     surroundings: &Surroundings,
-    kind: ExtractorKind,
+    kind: BuildingKind,
     place: Vec2,
 ) -> Result<(), String> {
     ground::check(map, place).map_err(|why| match why {
@@ -326,13 +360,13 @@ fn check_spot(
     })?;
     let region = ground::region_at(map, place);
     let region = region.ok_or_else(|| format!("{} need a map with regions.", kind.many()))?;
-    day.check_extractor(kind, region)?;
-    if kind == ExtractorKind::Sawmill && !surroundings.woods.0.contains(&region) {
+    day.check_building(kind, region)?;
+    if kind == BuildingKind::Sawmill && !surroundings.woods.0.contains(&region) {
         return Err("There are no woods in this region.".into());
     }
     check_ground(map, kind, place)?;
-    let mut others = day.extractors.iter();
-    let is_close = |it: &&Extractor| it.place().distance(place) < reach(it.kind) + reach(kind);
+    let mut others = day.buildings.iter();
+    let is_close = |it: &&Building| it.place().distance(place) < reach(it.kind) + reach(kind);
     if let Some(other) = others.find(is_close) {
         let other = match other.kind == kind {
             true => format!("another {}", kind.noun()),
@@ -353,14 +387,23 @@ fn name_of(mineral: Mineral) -> &'static str {
 }
 
 /// Whether the ground is good enough everywhere below one.
-fn check_ground(map: &WorldMap, kind: ExtractorKind, place: Vec2) -> Result<(), String> {
+fn check_ground(map: &WorldMap, kind: BuildingKind, place: Vec2) -> Result<(), String> {
     const PLACES: usize = 8;
-    let around = (0..PLACES).map(|number| {
-        let direction = Vec2::from_angle(TAU * number as f32 / PLACES as f32);
-        place + reach(kind) * direction
-    });
+    let no_room = || format!("There isn't enough room for {}.", kind.one());
+    // A shipyard only needs land beside and behind it.
+    let is_shipyard = kind == BuildingKind::Shipyard;
+    let sea = shores::to_sea(map, place).filter(|_| is_shipyard);
+    if is_shipyard && !shores::is_at_sea(map, place) {
+        return Err(no_room());
+    }
+    let first = sea.map_or(0.0, Vec2::to_angle);
+    let directions = (0..PLACES).map(|it| first + TAU * it as f32 / PLACES as f32);
+    let around = directions
+        .map(Vec2::from_angle)
+        .filter(|it| sea.is_none_or(|sea| it.dot(sea) < 0.1))
+        .map(|it| place + reach(kind) * it);
     if around.clone().any(|it| ground::check(map, it).is_err()) {
-        return Err(format!("There isn't enough room for {}.", kind.one()));
+        return Err(no_room());
     }
     let heights = around.map(|it| height_at(map, it));
     let lowest = heights.clone().fold(f32::INFINITY, f32::min);
@@ -385,29 +428,32 @@ fn check_ground(map: &WorldMap, kind: ExtractorKind, place: Vec2) -> Result<(), 
     }
 }
 
-/// Whether there is still something for one of them where it stands.
-pub fn has_supply(map: &WorldMap, extractor: &Extractor) -> bool {
-    let needs_deposit = extractor.kind.mineral().is_some();
-    !needs_deposit || map.deposits().any(|it| stands_on(extractor, it))
+/// Whether there is still what one of them needs where it stands.
+pub fn can_stay(map: &WorldMap, building: &Building) -> bool {
+    match (building.kind, building.kind.mineral()) {
+        (BuildingKind::Shipyard, _) => shores::is_at_sea(map, building.place()),
+        (_, Some(_)) => map.deposits().any(|it| stands_on(building, it)),
+        _ => true,
+    }
 }
 
 /// Whether one takes something from a deposit.
-fn stands_on(extractor: &Extractor, deposit: &Deposit) -> bool {
+fn stands_on(building: &Building, deposit: &Deposit) -> bool {
     // Places are rounded.
     const TOLERANCE: f32 = 0.1;
 
-    let distance = deposit.center().distance(extractor.place());
-    extractor.kind.mineral() == Some(deposit.mineral)
+    let distance = deposit.center().distance(building.place());
+    building.kind.mineral() == Some(deposit.mineral)
         && distance < deposit.amount.reach() + TOLERANCE
 }
 
 /// Says whose a new one at a place would be, unless it would be the player's, and otherwise whether
 /// it would be offline.
-pub fn owner_note(map: &WorldMap, day: &Day, place: Vec2) -> Option<String> {
+pub fn owner_note(map: &WorldMap, day: &Day, kind: BuildingKind, place: Vec2) -> Option<String> {
     let region = ground::region_at(map, place)?;
     match day.owner_of(region) {
         Some(owner) if Some(owner.id) == day.player => {
-            let why = supply::check(day, region).err()?;
+            let why = supply::check_building(day, kind, region).err()?;
             Some(format!("It will be offline. {why}"))
         }
         Some(owner) => Some(format!("It will belong to {}.", owner.name)),
@@ -416,13 +462,13 @@ pub fn owner_note(map: &WorldMap, day: &Day, place: Vec2) -> Option<String> {
 }
 
 fn spawn_preview(founding: Res<Founding>, mut commands: Commands) {
-    let Some(Step::Extractor(kind)) = founding.step else {
+    let Some(Step::Building(kind)) = founding.step else {
         return;
     };
     // Not all of them face the same way.
     let turn = TURN * (2.0 * ids::random() as f32 / u32::MAX as f32 - 1.0);
     let model = Model {
-        name: model_name(kind, ExtractorSize::Small),
+        name: model_name(kind, kind.sizes()[0]),
         place: Vec2::ZERO,
         heading: ((PI + turn) * 100.0).round() / 100.0,
         size: 1.0,
@@ -446,7 +492,7 @@ fn use_click(
     mut commands: Commands,
 ) {
     let kind = match founding.step {
-        Some(Step::Extractor(kind)) => Some(kind),
+        Some(Step::Building(kind)) => Some(kind),
         _ => None,
     };
     let is_click = clicks.next(kind.is_some()).is_some();
@@ -459,13 +505,13 @@ fn use_click(
     let Some(region) = ground::region_at(&map, place) else {
         return;
     };
-    match game.change(|day| day.build_extractor(kind, place, model.heading, region)) {
+    match game.change(|day| day.build(kind, place, model.heading, region)) {
         Ok(id) => {
             // From now on, this model is that building.
             commands
                 .entity(preview)
                 .remove::<(ForStep, Preview)>()
-                .insert((Industry(id), footprint(kind, place), Visibility::Inherited));
+                .insert((Structure(id), footprint(kind, place), Visibility::Inherited));
             founding.step = Step::after(game.day());
             *aim = Aim::default();
         }
@@ -474,6 +520,7 @@ fn use_click(
 }
 
 fn show_preview(
+    founding: Res<Founding>,
     aim: Res<Aim>,
     game: Res<Game>,
     map: Res<WorldMap>,
@@ -487,6 +534,9 @@ fn show_preview(
         };
         if model.place != place {
             model.place = place;
+            if founding.step == Some(Step::Building(BuildingKind::Shipyard)) {
+                model.heading = shores::heading_at(&map, place).unwrap_or(model.heading);
+            }
         }
         let wanted = color_in(game.day(), ground::region_at(&map, place));
         if *color == wanted {
@@ -560,7 +610,7 @@ pub mod tests {
 
     /// The first region belongs to Aldoria, which has a city there. The player leads another
     /// country that has nothing yet.
-    pub fn industry_app(folder: &Folder) -> App {
+    pub fn building_app(folder: &Folder) -> App {
         let mut game = founded_game(folder);
         game.change(|day| {
             let city = &mut day.cities[0];
@@ -571,8 +621,8 @@ pub mod tests {
         app_on(folder, wooded_map)
     }
 
-    fn begin(app: &mut App, kind: ExtractorKind) {
-        app.world_mut().resource_mut::<Founding>().step = Some(Step::Extractor(kind));
+    fn begin(app: &mut App, kind: BuildingKind) {
+        app.world_mut().resource_mut::<Founding>().step = Some(Step::Building(kind));
         app.update();
     }
 
@@ -585,7 +635,7 @@ pub mod tests {
     /// The models on the map, and whether they are only for choosing a place.
     fn models(app: &mut App) -> Vec<(Model, Color, bool)> {
         let world = app.world_mut();
-        type Any = Or<(With<Industry>, With<Preview>)>;
+        type Any = Or<(With<Structure>, With<Preview>)>;
         let mut models = world.query_filtered::<(&Model, &TeamColor, Has<Preview>), Any>();
         let models = models.iter(world);
         models.map(|it| (it.0.clone(), it.1.0, it.2)).collect()
@@ -594,14 +644,14 @@ pub mod tests {
     #[test]
     fn says_why_a_sawmill_cannot_be_somewhere() {
         let folder = Folder::new("mill-spots");
-        let mut app = industry_app(&folder);
+        let mut app = building_app(&folder);
         let segment = Segment::to_edge(region(2), region(3));
         let road = Road::new(segment, RoadKind::Paved);
         app.world_mut().spawn(road);
         let mut plans = app.world_mut().resource_mut::<RoadPlans>();
         plans.measure(segment).unwrap();
         let crossroads = plans.place(segment.ends()[1]).unwrap();
-        begin(&mut app, ExtractorKind::Sawmill);
+        begin(&mut app, BuildingKind::Sawmill);
         let mut why = |place: Vec2| match spot(&mut app, place) {
             Ok(spot) => format!("fine {}", spot.distance(place) < 0.1),
             Err(why) => why,
@@ -626,7 +676,7 @@ pub mod tests {
         assert!(on_road.contains("a road in the way"), "{on_road}");
 
         let map = wooded_map();
-        let check = |place: Vec2| check_ground(&map, ExtractorKind::Sawmill, place);
+        let check = |place: Vec2| check_ground(&map, BuildingKind::Sawmill, place);
         assert_eq!(check(Vec2::new(120.0, 100.0)), Ok(()));
         assert!(
             check(Vec2::new(175.0, 100.0))
@@ -638,17 +688,17 @@ pub mod tests {
     #[test]
     fn a_click_builds_one_that_belongs_to_the_region() {
         let folder = Folder::new("mill-click");
-        let mut app = industry_app(&folder);
+        let mut app = building_app(&folder);
         let [blue, red] = [5, 0].map(|it| Color::from(CountryColor::numbered(it)));
-        begin(&mut app, ExtractorKind::Sawmill);
+        begin(&mut app, BuildingKind::Sawmill);
         press_on_map(&mut app, KeyCode::Escape);
         assert_eq!((step(&app), models(&mut app)), (None, vec![]));
 
         // Nothing happens where it can't be.
-        begin(&mut app, ExtractorKind::Sawmill);
+        begin(&mut app, BuildingKind::Sawmill);
         click_at(&mut app, Vec2::new(120.0, 100.0));
-        assert_eq!(step(&app), Some(Step::Extractor(ExtractorKind::Sawmill)));
-        assert!(day(&app).extractors.is_empty());
+        assert_eq!(step(&app), Some(Step::Building(BuildingKind::Sawmill)));
+        assert!(day(&app).buildings.is_empty());
 
         // The player leads Borduria, but this is Aldoria's region.
         let place = Vec2::new(30.0, 100.0);
@@ -661,23 +711,19 @@ pub mod tests {
         assert_eq!(note.unwrap(), "It will belong to Aldoria.");
         click_at(&mut app, place);
         assert_eq!(step(&app), None);
-        let mill = day(&app).extractors[0];
+        let mill = day(&app).buildings[0];
         assert!(mill.place().distance(place) < 0.1);
         assert_eq!(
             (mill.kind, mill.size, mill.region),
-            (
-                ExtractorKind::Sawmill,
-                ExtractorSize::Small,
-                region(1).raw()
-            )
+            (BuildingKind::Sawmill, BuildingSize::Small, region(1).raw())
         );
         assert_eq!(models(&mut app), [(model_of(&mill), blue, false)]);
         assert_eq!(shown[0].0, model_of(&mill));
 
         // There is only one in each region. The next one is nobody's.
-        begin(&mut app, ExtractorKind::Sawmill);
+        begin(&mut app, BuildingKind::Sawmill);
         click_at(&mut app, Vec2::new(30.0, 70.0));
-        assert_eq!(day(&app).extractors.len(), 1);
+        assert_eq!(day(&app).buildings.len(), 1);
         click_at(&mut app, Vec2::new(70.0, 90.0));
         let colors: Vec<_> = models(&mut app).into_iter().map(|it| it.1).collect();
         assert_eq!(colors.len(), 2);
@@ -688,7 +734,7 @@ pub mod tests {
         game.change(|day| {
             let borduria = day.player.unwrap();
             day.assign_city(day.cities[0].id, borduria)?;
-            day.upgrade_extractor(mill.id)
+            day.upgrade(mill.id)
         })
         .unwrap();
         app.update();
@@ -728,9 +774,9 @@ pub mod tests {
     #[test]
     fn mines_stand_on_deposits() {
         let folder = Folder::new("mine-spots");
-        drop(industry_app(&folder));
+        drop(building_app(&folder));
         let mut app = app_on(&folder, rich_map);
-        begin(&mut app, ExtractorKind::IronMine);
+        begin(&mut app, BuildingKind::IronMine);
         // It is enough to point at the marker, and then it is on the side of the cursor.
         let place = spot(&mut app, [16.0, 130.0]).unwrap();
         assert!(place.distance(Vec2::new(12.7, 130.3)) < 0.1, "{place}");
@@ -738,9 +784,9 @@ pub mod tests {
         let place = spot(&mut app, [10.0, 129.0]).unwrap();
         assert!(place.distance(Vec2::new(10.0, 129.0)) < 0.1);
         for (kind, place, expected) in [
-            (ExtractorKind::IronMine, [30.0, 100.0], "no iron in the"),
-            (ExtractorKind::IronMine, [75.0, 100.0], "no iron in the"),
-            (ExtractorKind::SulphurMine, [75.0, 100.0], "on this map"),
+            (BuildingKind::IronMine, [30.0, 100.0], "no iron in the"),
+            (BuildingKind::IronMine, [75.0, 100.0], "no iron in the"),
+            (BuildingKind::SulphurMine, [75.0, 100.0], "on this map"),
         ] {
             begin(&mut app, kind);
             let result = spot(&mut app, place);
@@ -748,18 +794,18 @@ pub mod tests {
             assert!(is_expected, "{kind:?}: {result:?}");
         }
         // There isn't enough room at the edge of the map, but there is right beside that.
-        begin(&mut app, ExtractorKind::OilWell);
+        begin(&mut app, BuildingKind::OilWell);
         let place = spot(&mut app, [0.5, 90.0]).unwrap();
-        let reach = reach(ExtractorKind::OilWell);
+        let reach = reach(BuildingKind::OilWell);
         assert!((reach..reach + 1.0).contains(&place.x), "{place}");
         // Those at a border are for both regions, but there is only one mine in each.
         for number in [2, 3] {
-            begin(&mut app, ExtractorKind::IronMine);
+            begin(&mut app, BuildingKind::IronMine);
             click_at(&mut app, Vec2::new(98.0, 60.0));
-            let mine = day(&app).extractors.last();
+            let mine = day(&app).buildings.last();
             assert_eq!(mine.map(|it| it.region), Some(region(number).raw()));
         }
-        begin(&mut app, ExtractorKind::IronMine);
+        begin(&mut app, BuildingKind::IronMine);
         let why = spot(&mut app, [98.0, 60.0]).unwrap_err();
         assert!(why.contains("an iron mine in this region"), "{why}");
     }
@@ -767,26 +813,26 @@ pub mod tests {
     #[test]
     fn there_can_be_one_of_each_kind_in_a_region() {
         let folder = Folder::new("mine-click");
-        drop(industry_app(&folder));
+        drop(building_app(&folder));
         let mut app = app_on(&folder, rich_map);
         let kinds = [
-            (ExtractorKind::Quarry, [75.0, 100.0], "small_quarry"),
-            (ExtractorKind::IronMine, [97.0, 60.0], "small_iron_mine"),
-            (ExtractorKind::Sawmill, [70.0, 80.0], "small_sawmill"),
-            (ExtractorKind::OilWell, [2.0, 90.0], "small_oil_well"),
+            (BuildingKind::Quarry, [75.0, 100.0], "small_quarry"),
+            (BuildingKind::IronMine, [97.0, 60.0], "small_iron_mine"),
+            (BuildingKind::Sawmill, [70.0, 80.0], "small_sawmill"),
+            (BuildingKind::OilWell, [2.0, 90.0], "small_oil_well"),
         ];
         for (index, (kind, place, model)) in kinds.into_iter().enumerate() {
             begin(&mut app, kind);
             click_at(&mut app, place.into());
             assert_eq!(step(&app), None);
-            let built = day(&app).extractors[index];
+            let built = day(&app).buildings[index];
             assert_eq!(built.kind, kind);
             assert!(models(&mut app).iter().any(|it| it.0.name == model));
         }
         let in_use = &app.world().resource::<Markers>().in_use;
         let in_use: Vec<_> = in_use.iter().map(|it| it.mineral).collect();
         assert_eq!(in_use, [Mineral::Iron, Mineral::Stone, Mineral::Oil]);
-        let regions = day(&app).extractors.iter().map(|it| it.region);
+        let regions = day(&app).buildings.iter().map(|it| it.region);
         let regions: Vec<_> = regions.collect();
         assert_eq!(regions, [2, 2, 2, 1].map(|it| region(it).raw()));
 
@@ -796,20 +842,120 @@ pub mod tests {
         assert_eq!(*day(&app), saved);
         let mut game = Game::open(&folder.0).unwrap();
         game.survey(&rich_map()).unwrap();
-        assert_eq!(game.day().extractors, saved.extractors);
+        assert_eq!(game.day().buildings, saved.buildings);
         game.survey(&wooded_map()).unwrap();
-        assert_eq!(game.day().extractors, saved.extractors[2..3]);
+        assert_eq!(game.day().buildings, saved.buildings[2..3]);
+    }
+
+    /// The player leads the country that has the city in the first region.
+    fn military_app(folder: &Folder, map: fn() -> WorldMap) -> App {
+        drop(building_app(folder));
+        let mut app = app_on(folder, map);
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.change(|day| day.choose_country(day.countries[0].id))
+            .unwrap();
+        app.update();
+        app
+    }
+
+    #[test]
+    fn barracks_can_be_anywhere_in_a_region_of_their_country() {
+        let folder = Folder::new("barracks-click");
+        let mut app = military_app(&folder, wooded_map);
+        begin(&mut app, BuildingKind::Barracks);
+        for (place, expected) in [
+            ([25.0, 33.0], "Port Aldor needs"),
+            ([11.0, 128.0], "There is iron"),
+            ([75.0, 100.0], "in your own regions"),
+            ([155.0, 10.0], "mountains"),
+        ] {
+            let why = spot(&mut app, place).unwrap_err();
+            assert!(why.contains(expected), "{place:?}: {why}");
+        }
+        let place = Vec2::new(30.0, 100.0);
+        assert!(spot(&mut app, place).unwrap().distance(place) < 0.1);
+        assert_eq!(app.world().resource::<Aim>().note, None);
+        click_at(&mut app, place);
+        let barracks = day(&app).buildings[0];
+        let blue = Color::from(CountryColor::numbered(5));
+        assert_eq!(models(&mut app), [(model_of(&barracks), blue, false)]);
+        assert_eq!(model_of(&barracks).name, "medium_barracks");
+
+        // Other buildings need the ground around it.
+        begin(&mut app, BuildingKind::Stable);
+        let why = spot(&mut app, [33.0, 100.0]).unwrap_err();
+        assert_eq!(why, "There is a barracks in the way.");
+        // Another country can't build there at all.
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.change(|day| day.choose_country(day.countries[1].id))
+            .unwrap();
+        begin(&mut app, BuildingKind::ArcheryRange);
+        let why = spot(&mut app, [30.0, 80.0]).unwrap_err();
+        assert_eq!(why, "This region belongs to Aldoria.");
+    }
+
+    /// The region of the city has a coast in the east, and one with a bay is south of it.
+    fn coast_map() -> WorldMap {
+        let mut map = shores::tests::coast_map();
+        let regions = (0..SIZE.element_product() as usize).map(|index| {
+            let kind = match map.is_land(index) {
+                true => RegionKind::Land,
+                false => RegionKind::ShallowWater,
+            };
+            RegionId::new(kind, 1 + index / SIZE.x as usize / 80)
+        });
+        map.set_regions(Arc::new(RegionMap::new(regions.collect())));
+        map
+    }
+
+    #[test]
+    fn shipyards_find_the_shore() {
+        let folder = Folder::new("shipyard-click");
+        let mut app = military_app(&folder, coast_map);
+        begin(&mut app, BuildingKind::Shipyard);
+        for (place, expected) in [
+            ([60.0, 50.0], "on the coast"),
+            // That is a river.
+            ([16.0, 50.0], "on the coast"),
+            ([130.0, 50.0], "on the coast"),
+            ([95.0, 120.0], "in your own regions"),
+        ] {
+            let why = spot(&mut app, place).unwrap_err();
+            assert!(why.contains(expected), "{place:?}: {why}");
+        }
+        for cursor in [[94.0, 50.0], [105.0, 50.0]] {
+            let place = spot(&mut app, cursor).unwrap();
+            assert!(place.distance(Vec2::new(98.3, 50.0)) < 0.1, "{place}");
+        }
+        // At the border, there is still a place on this side.
+        let place = spot(&mut app, [100.0, 83.0]).unwrap();
+        assert!((75.0..80.0).contains(&place.y), "{place}");
+
+        click_at(&mut app, Vec2::new(103.0, 60.0));
+        let shipyard = day(&app).buildings[0];
+        assert!((shipyard.heading - PI / 2.0).abs() < 0.05);
+        assert_eq!(models(&mut app)[0].0, model_of(&shipyard));
+
+        // It is gone if there is no sea anymore.
+        let mut game = Game::open(&folder.0).unwrap();
+        game.survey(&coast_map()).unwrap();
+        assert_eq!(game.day().buildings, [shipyard]);
+        game.survey(&wooded_map()).unwrap();
+        assert_eq!(game.day().buildings, []);
     }
 
     #[test]
     fn every_kind_has_models_with_these_names() {
-        let names = ExtractorKind::ALL
+        let names = BuildingKind::ALL
             .into_iter()
-            .flat_map(|kind| ExtractorSize::ALL.map(|size| model_name(kind, size)));
+            .flat_map(|kind| kind.sizes().iter().map(move |size| model_name(kind, *size)));
         let names: Vec<_> = names.collect();
         assert_eq!(names[0], "small_sawmill");
         assert_eq!(names[4], "medium_quarry");
         assert_eq!(names[14], "large_oil_well");
+        assert_eq!(names[15], "medium_barracks");
+        assert_eq!(names[22], "large_shipyard");
+        assert_eq!(names.len(), 23);
         let count = names.iter().collect::<HashSet<_>>().len();
         assert_eq!(count, names.len());
     }

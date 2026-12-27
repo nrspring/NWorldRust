@@ -13,8 +13,8 @@ use world_view_bevy::{
 };
 
 use crate::{
+    buildings::Structure,
     day::Day,
-    extractors::Industry,
     game::Game,
     ids::PersonId,
     people::Somebody,
@@ -70,7 +70,7 @@ struct Built<'w, 's> {
     roads: Query<'w, 's, (&'static Road, Option<&'static SavedRoad>)>,
     bridges: Query<'w, 's, &'static Bridge>,
     cities: Query<'w, 's, &'static City>,
-    industry: Query<'w, 's, (&'static Model, &'static Shape), With<Industry>>,
+    structures: Query<'w, 's, (&'static Model, &'static Shape), With<Structure>>,
 }
 
 impl Built<'_, '_> {
@@ -82,14 +82,16 @@ impl Built<'_, '_> {
             roads.filter(|(road, saved)| road.look == RoadLook::Built && !is_blocked(*saved));
         let bridges = self.bridges.iter();
         let bridges = bridges.filter(|it| it.look == RoadLook::Built);
-        let industry = self.industry.iter();
+        let structures = self.structures.iter();
         Works {
             roads: roads
                 .filter_map(|(it, _)| Some((it.kind, self.plans.line(it.segment)?)))
                 .collect(),
             bridges: bridges.map(|it| it.crossing).collect(),
             cities: self.cities.iter().cloned().collect(),
-            buildings: industry.map(|(model, shape)| model.circle(shape)).collect(),
+            buildings: structures
+                .map(|(model, shape)| model.circle(shape))
+                .collect(),
         }
     }
 }

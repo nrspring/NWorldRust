@@ -16,11 +16,11 @@ use world_view_bevy::{
 
 use crate::{
     aim::{Aim, Aiming, CLOSE, Ring, spawn_hint},
+    buildings,
     cards::{spawn_low_card, spawn_low_title},
     colors::CountryColor,
-    day::{Day, Extractor, Ground, SETTLERS},
+    day::{Building, Day, Ground, SETTLERS},
     dialogs::grouped,
-    extractors,
     flag::small_flag,
     founding::{ForStep, Founding, Step},
     game::Game,
@@ -79,9 +79,9 @@ pub fn middle_near(map: &WorldMap, day: &Day, place: Vec2) -> Result<Vec2, Strin
     day.check_site(ground::region_at(map, place))?;
     let middle = City::middle_near(map, place).ok_or(TOO_TIGHT)?;
     let is_in_the_way =
-        |it: &&Extractor| it.place().distance(middle) < RING.reach + extractors::reach(it.kind);
-    if let Some(extractor) = day.extractors.iter().find(is_in_the_way) {
-        return Err(format!("There is {} in the way.", extractor.kind.one()));
+        |it: &&Building| it.place().distance(middle) < RING.reach + buildings::reach(it.kind);
+    if let Some(building) = day.buildings.iter().find(is_in_the_way) {
+        return Err(format!("There is {} in the way.", building.kind.one()));
     }
     Ok(ground::rounded(middle))
 }
@@ -174,8 +174,8 @@ fn use_click(
             Some((seed, city))
         });
     let has_room = |city: &City| {
-        let mut extractors = game.day().extractors.iter();
-        extractors.all(|it| city.distance(it.place()) > extractors::reach(it.kind))
+        let mut buildings = game.day().buildings.iter();
+        buildings.all(|it| city.distance(it.place()) > buildings::reach(it.kind))
     };
     let Some((seed, city)) = plans.find(|it| has_room(&it.1)) else {
         aim.place = Some(Err(TOO_TIGHT.into()));
@@ -230,9 +230,9 @@ mod tests {
     use super::*;
     use crate::{
         aim::tests::shown,
+        buildings::tests::building_app,
         data_folder::tests::Folder,
-        day::{ExtractorKind, tests::founded},
-        extractors::tests::industry_app,
+        day::{BuildingKind, tests::founded},
         founding::tests::{app, click_at, day, map, step},
     };
 
@@ -289,13 +289,13 @@ mod tests {
 
     #[test]
     fn a_city_leaves_room_for_an_oil_well() {
-        const KIND: ExtractorKind = ExtractorKind::OilWell;
+        const KIND: BuildingKind = BuildingKind::OilWell;
 
         let folder = Folder::new("site-well");
-        let mut app = industry_app(&folder);
+        let mut app = building_app(&folder);
         let well = Vec2::new(75.0, 75.0);
         let mut game = app.world_mut().resource_mut::<Game>();
-        let build = |day: &mut Day| day.build_extractor(KIND, well, 3.0, 2);
+        let build = |day: &mut Day| day.build(KIND, well, 3.0, 2);
         game.change(build).unwrap();
         app.world_mut().resource_mut::<Founding>().step = Some(Step::Site);
         app.update();
@@ -309,6 +309,6 @@ mod tests {
         let world = app.world_mut();
         let mut drafts = world.query_filtered::<&City, With<Draft>>();
         let city = drafts.single(world).unwrap();
-        assert!(city.distance(well) > extractors::reach(KIND));
+        assert!(city.distance(well) > buildings::reach(KIND));
     }
 }

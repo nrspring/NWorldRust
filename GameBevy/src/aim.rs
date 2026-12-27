@@ -1,6 +1,6 @@
 //! Choosing a place on the map with the mouse. A ring on the ground shows where something would be,
 //! and a card at the bottom says why it can't be there. `site.rs` has what is special about cities,
-//! `placing.rs` what is special about people, and `extractors.rs` what is special about buildings
+//! `placing.rs` what is special about people, and `buildings.rs` what is special about buildings
 //! such as mines.
 
 use bevy::prelude::*;
@@ -14,9 +14,9 @@ use world_view_bevy::{
 };
 
 use crate::{
+    buildings::{self, Surroundings},
     day::Day,
     destroying::Destroying,
-    extractors::{self, Surroundings},
     founding::{Founding, Step},
     game::Game,
     ground,
@@ -101,14 +101,16 @@ impl Aim {
         let place = match step {
             Step::Site => Some(site::middle_near(map, day, cursor)),
             Step::Place(_) => Some(placing::spot_at(map, day, cursor)),
-            Step::Extractor(kind) => {
-                let spot = extractors::spot_at(map, day, surroundings, kind, cursor, deposit);
+            Step::Building(kind) => {
+                let spot = buildings::spot_at(map, day, surroundings, kind, cursor, deposit);
                 Some(spot)
             }
             _ => None,
         };
         let note = match (step, &place) {
-            (Step::Extractor(_), Some(Ok(place))) => extractors::owner_note(map, day, *place),
+            (Step::Building(kind), Some(Ok(place))) => {
+                buildings::owner_note(map, day, kind, *place)
+            }
             _ => None,
         };
         let region = match &place {
@@ -159,7 +161,7 @@ fn take_aim(
 ) {
     let is_wanted = matches!(
         founding.step,
-        Some(Step::Site | Step::Place(_) | Step::Extractor(_))
+        Some(Step::Site | Step::Place(_) | Step::Building(_))
     );
     let is_wanted = is_wanted && pointer.is_on_map();
     let place = is_wanted.then(|| pointer.place(&viewpoint, &map)).flatten();
@@ -169,7 +171,7 @@ fn take_aim(
         return;
     }
     let deposit = match (founding.step, pointer.position(), place) {
-        (Some(Step::Extractor(kind)), Some(in_window), Some(place)) => {
+        (Some(Step::Building(kind)), Some(in_window), Some(place)) => {
             surroundings.deposit_at(kind, in_window, place, &viewpoint, &map)
         }
         _ => None,
@@ -199,7 +201,7 @@ fn show_ring(
     };
     let good_ring = match founding.step {
         Some(Step::Site) => site::RING,
-        Some(Step::Extractor(kind)) => extractors::ring(kind),
+        Some(Step::Building(kind)) => buildings::ring(kind),
         _ => placing::RING,
     };
     mark.set_if_neq(Mark(match (&aim.place, aim.cursor) {

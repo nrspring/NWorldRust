@@ -1,4 +1,4 @@
-//! Destroying what is on the map: roads, paths, bridges, mines and cities. `build_dialog.rs`
+//! Destroying what is on the map: roads, paths, bridges, buildings and cities. `build_dialog.rs`
 //! begins with it. What the cursor is on turns red, or gets a red ring around it, and a click
 //! destroys that. It goes on until the player ends it.
 //!
@@ -19,14 +19,14 @@ use world_view_bevy::{
 
 use crate::{
     aim::{Aiming, Ring},
+    buildings,
     cards::{Arriving, Notice, column, spawn_end},
     colors::CountryColor,
-    day::{self, Day, ExtractorSize, noun},
+    day::{self, Day, noun},
     dialogs::{Close, grouped, spawn_dialog, spawn_heading},
-    extractors,
     founding::{Founding, Step},
     game::Game,
-    ids::{BridgeId, CityId, ExtractorId},
+    ids::{BridgeId, BuildingId, CityId},
     radial::Subjects,
     roads::{SavedBridge, SavedRoads},
     subject::Subject,
@@ -61,7 +61,7 @@ impl Plugin for DestroyingPlugin {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
     City(CityId),
-    Extractor(ExtractorId),
+    Building(BuildingId),
     Bridge(BridgeId),
     Road(day::Road),
 }
@@ -70,13 +70,13 @@ impl Target {
     fn from(subject: Subject) -> Option<Self> {
         match subject {
             Subject::City(id) => Some(Self::City(id)),
-            Subject::Extractor(id) => Some(Self::Extractor(id)),
+            Subject::Building(id) => Some(Self::Building(id)),
             Subject::Person(_) => None,
         }
     }
 
-    fn is_building(self) -> bool {
-        matches!(self, Self::City(_) | Self::Extractor(_))
+    fn is_asked_about(self) -> bool {
+        matches!(self, Self::City(_) | Self::Building(_))
     }
 }
 
@@ -96,7 +96,7 @@ impl Doomed {
     fn destroy(&self, day: &mut Day) -> Result<(), String> {
         match self.target {
             Target::City(id) => day.destroy_city(id),
-            Target::Extractor(id) => day.destroy_extractor(id),
+            Target::Building(id) => day.destroy_building(id),
             Target::Bridge(id) => day.destroy_bridge(id, &self.lost),
             Target::Road(road) => day.destroy_road(road),
         }
@@ -106,8 +106,8 @@ impl Doomed {
     fn note(&self, day: &Day) -> Option<String> {
         Some(match self.target {
             Target::City(id) => format!("Destroys {}", day.city(id)?.name),
-            Target::Extractor(id) => {
-                format!("Destroys this {}", day.extractor(id)?.kind.noun())
+            Target::Building(id) => {
+                format!("Destroys this {}", day.building(id)?.kind.noun())
             }
             Target::Road(road) => format!("Destroys this {}", noun(&[road])),
             Target::Bridge(_) => match self.lost.len() {
@@ -169,7 +169,7 @@ struct Built<'w, 's> {
 impl Built<'_, '_> {
     /// What the cursor is on, and the road or bridge on the map for that.
     fn target_at(&self, cursor: Vec2, plans: &RoadPlans) -> Option<(Target, Option<Entity>)> {
-        let building = self.subjects.building_at(cursor).and_then(Target::from);
+        let building = self.subjects.built_at(cursor).and_then(Target::from);
         if let Some(building) = building {
             return Some((building, None));
         }
@@ -210,10 +210,10 @@ impl Built<'_, '_> {
                 let (_, city) = self.cities.iter().find(|it| it.0.0 == id)?;
                 Some((city.middle(), ring(city.reach() + AROUND)))
             }
-            Target::Extractor(id) => {
-                let extractor = day.extractor(id)?;
-                let reach = extractors::reach(extractor.kind);
-                Some((extractor.place(), ring(reach)))
+            Target::Building(id) => {
+                let building = day.building(id)?;
+                let reach = buildings::reach(building.kind);
+                Some((building.place(), ring(reach)))
             }
             Target::Bridge(_) | Target::Road(_) => None,
         }
@@ -283,7 +283,7 @@ fn use_click(
     let Some(doomed) = destroying.possible().cloned() else {
         return;
     };
-    if doomed.target.is_building() {
+    if doomed.target.is_asked_about() {
         ask(&mut commands, doomed.target, game.day());
         return;
     }
@@ -331,18 +331,19 @@ fn question_about(target: Target, day: &Day) -> Option<(String, String, Option<C
                 Some(country.color),
             ))
         }
-        Target::Extractor(id) => {
-            let extractor = day.extractor(id)?;
-            let words = match extractor.size {
-                ExtractorSize::Small => "You can build another one in this region later.".into(),
-                size => {
-                    let size = size.name().to_lowercase();
-                    format!("It is a {size} one. Another one would be small again.")
+        Target::Building(id) => {
+            let building = day.building(id)?;
+            let [now, first] = [building.size, building.kind.sizes()[0]];
+            let words = match now == first {
+                true => "You can build another one in this region later.".into(),
+                false => {
+                    let [now, first] = [now, first].map(|it| it.name().to_lowercase());
+                    format!("It is a {now} one. Another one would be {first} again.")
                 }
             };
-            let owner = day.owner_of(extractor.region);
+            let owner = day.owner_of(building.region);
             let color = owner.map(|it| it.color);
-            let question = format!("Destroy this {}?", extractor.kind.noun());
+            let question = format!("Destroy this {}?", building.kind.noun());
             Some((question, words, color))
         }
         Target::Bridge(_) | Target::Road(_) => None,
@@ -409,10 +410,10 @@ mod tests {
 
     use super::*;
     use crate::{
+        buildings::tests::building_app,
         data_folder::{self, tests::Folder},
-        day::{ExtractorKind, RoadEnd},
+        day::{BuildingKind, RoadEnd},
         dialogs::tests::{click, find, words_in},
-        extractors::tests::industry_app,
         founding::tests::{app_on, click_at, day, move_to, press_on_map, step},
         roads::{
             SavedRoad,
@@ -622,15 +623,15 @@ mod tests {
 
     #[test]
     fn a_dialog_asks_about_mines() {
-        const KIND: ExtractorKind = ExtractorKind::SulphurMine;
+        const KIND: BuildingKind = BuildingKind::SulphurMine;
 
         let folder = Folder::new("destroy-mine");
-        let mut app = industry_app(&folder);
+        let mut app = building_app(&folder);
         let place = Vec2::new(75.0, 100.0);
         let mut game = app.world_mut().resource_mut::<Game>();
         game.change(|day| {
-            let mine = day.build_extractor(KIND, place, 3.0, region(2).raw())?;
-            day.upgrade_extractor(mine)
+            let mine = day.build(KIND, place, 3.0, region(2).raw())?;
+            day.upgrade(mine)
         })
         .unwrap();
         begin(&mut app);
@@ -641,13 +642,13 @@ mod tests {
         arrive(&mut app);
         press(&mut app, "Destroy it");
         app.update();
-        assert!(day(&app).extractors.is_empty());
+        assert!(day(&app).buildings.is_empty());
         let world = app.world_mut();
-        let mut industry = world.query::<&extractors::Industry>();
-        assert_eq!(industry.iter(world).count(), 0);
+        let mut structures = world.query::<&buildings::Structure>();
+        assert_eq!(structures.iter(world).count(), 0);
         // There can be another one.
         let mut game = app.world_mut().resource_mut::<Game>();
-        let again = game.change(|day| day.build_extractor(KIND, place, 3.0, region(2).raw()));
+        let again = game.change(|day| day.build(KIND, place, 3.0, region(2).raw()));
         assert!(again.is_ok());
     }
 

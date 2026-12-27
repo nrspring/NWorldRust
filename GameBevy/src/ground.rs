@@ -52,8 +52,13 @@ pub fn is_open(map: &WorldMap, place: Vec2) -> bool {
 
 /// Whether there is water at a place, in the same way.
 pub fn is_wet(map: &WorldMap, place: Vec2) -> bool {
-    mixed(map, place, |index| share(map.is_land(index))) < 0.5
+    is_sea(map, place)
         || mixed(map, place, |index| f32::from(map.fresh_at(index))) >= f32::from(SHORE)
+}
+
+/// Whether that is the sea. Lakes and rivers are on land.
+pub fn is_sea(map: &WorldMap, place: Vec2) -> bool {
+    mixed(map, place, |index| share(map.is_land(index))) < 0.5
 }
 
 /// How hard it is to walk at a place, from 0 on open land to 1 in hills or in woods, and to 2 where

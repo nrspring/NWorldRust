@@ -1,5 +1,5 @@
 //! What there is to know about a city or a person. This is where the player gives them to another
-//! country. `extractor_dialog.rs` is for buildings such as mines.
+//! country. `building_dialog.rs` is for buildings such as mines.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -84,7 +84,7 @@ fn hint(subject: Subject, countries: usize) -> &'static str {
         }
         Subject::City(_) => "Choose who it belongs to. The region around it goes with it.",
         Subject::Person(_) => "Choose who they belong to.",
-        Subject::Extractor(_) => "It belongs to whoever owns the region around it.",
+        Subject::Building(_) => "It belongs to whoever owns the region around it.",
     }
 }
 

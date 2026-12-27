@@ -4,6 +4,8 @@
 //! A way that gets into a region has reached everything there, so it doesn't have to go on to the
 //! city itself, and in the region of a city there is no need for a road.
 //!
+//! Buildings for military units don't take anything from the land, so they are never offline.
+//!
 //! What is offline has a spinning red triangle over it, as long as it isn't too far away.
 
 use std::collections::{HashMap, HashSet};
@@ -20,10 +22,10 @@ use world_view_bevy::{
 
 use crate::{
     alert::{self, Alert},
-    day::{Day, Road, RoadEnd},
-    extractors::Industry,
+    buildings::Structure,
+    day::{BuildingKind, Day, Road, RoadEnd},
     game::Game,
-    ids::{BridgeId, CountryId, ExtractorId},
+    ids::{BridgeId, BuildingId, CountryId},
     people::PeopleSigns,
     radial::Selected,
     signs::{self, Plate, Stem, free_bottom},
@@ -132,8 +134,16 @@ fn supplied(day: &Day, country: CountryId, is_blocked: fn(&Road) -> bool) -> Has
     found
 }
 
+/// Says why a building of a kind is offline in a region, or would be, if that is so.
+pub fn check_building(day: &Day, kind: BuildingKind, region: u16) -> Result<(), String> {
+    match kind.is_military() {
+        true => Ok(()),
+        false => check(day, region),
+    }
+}
+
 /// Says why nothing gets from a region to a city of the country that owns it, if that is so.
-pub fn check(day: &Day, region: u16) -> Result<(), String> {
+fn check(day: &Day, region: u16) -> Result<(), String> {
     let Some(owner) = day.owner_of(region) else {
         return Err("Nobody owns this region.".into());
     };
@@ -149,12 +159,12 @@ pub fn check(day: &Day, region: u16) -> Result<(), String> {
 
 /// The buildings that are offline.
 #[derive(Resource, Default)]
-struct Offline(Vec<ExtractorId>);
+struct Offline(Vec<BuildingId>);
 
 fn find_offline(game: Res<Game>, mut offline: ResMut<Offline>) {
     let day = game.day();
-    let extractors = day.extractors.iter();
-    let cut_off = extractors.filter(|it| check(day, it.region).is_err());
+    let buildings = day.buildings.iter();
+    let cut_off = buildings.filter(|it| check_building(day, it.kind, it.region).is_err());
     offline.0 = cut_off.map(|it| it.id).collect();
 }
 
@@ -164,7 +174,7 @@ struct Layer(Handle<Alert>);
 
 /// The place of a sign in the window, with the building that it is for.
 #[derive(Component)]
-pub struct Anchor(pub ExtractorId);
+pub struct Anchor(pub BuildingId);
 
 /// In tests, nothing is drawn.
 fn spawn_layer(alerts: Option<ResMut<Assets<Alert>>>, mut commands: Commands) {
@@ -174,7 +184,7 @@ fn spawn_layer(alerts: Option<ResMut<Assets<Alert>>>, mut commands: Commands) {
     commands.spawn((name, layer, WithTheMap, signs::layer(1)));
 }
 
-fn spawn_sign(layer: &mut ChildSpawnerCommands, id: ExtractorId, alert: Handle<Alert>) {
+fn spawn_sign(layer: &mut ChildSpawnerCommands, id: BuildingId, alert: Handle<Alert>) {
     let stem = Node {
         flex_shrink: 0.0,
         width: px(1.5),
@@ -197,7 +207,7 @@ fn show_signs(
     map: Res<WorldMap>,
     selected: Res<Selected>,
     people: Res<PeopleSigns>,
-    industry: Query<(&Industry, &Model, Option<&Shape>)>,
+    structures: Query<(&Structure, &Model, Option<&Shape>)>,
     layer: Single<(Entity, &Layer)>,
     mut anchors: Query<
         (
@@ -218,8 +228,8 @@ fn show_signs(
             continue;
         }
         // The labels around it say so too.
-        let is_selected = selected.0 == Some(Subject::Extractor(*id));
-        let model = industry.iter().find(|it| it.0.0 == *id && !is_selected);
+        let is_selected = selected.0 == Some(Subject::Building(*id));
+        let model = structures.iter().find(|it| it.0.0 == *id && !is_selected);
         let place = model.and_then(|(_, model, shape)| {
             let top = shape.map_or(TOP, |it| it.max.y);
             let height = height_at(&map, model.place) + top;
@@ -269,13 +279,13 @@ mod tests {
 
     use super::*;
     use crate::{
+        buildings::tests::building_app,
         colors::CountryColor,
         data_folder::tests::Folder,
         day::{
-            Bridge, ExtractorKind, Ground,
+            Bridge, BuildingKind, Ground,
             tests::{GROUND, SPOT, founded},
         },
-        extractors::tests::industry_app,
         founding::tests::day,
     };
 
@@ -404,7 +414,7 @@ mod tests {
     #[test]
     fn signs_say_what_is_offline() {
         let folder = Folder::new("offline");
-        let mut app = industry_app(&folder);
+        let mut app = building_app(&folder);
         let home = day(&app).cities[0].region.unwrap();
         let there = home + 1;
         let mut signs_after = |change: &dyn Fn(&mut Day) -> Result<(), String>| -> Vec<u16> {
@@ -419,14 +429,14 @@ mod tests {
             let mut anchors = world.query::<&Anchor>();
             let signs: Vec<_> = anchors.iter(world).map(|it| it.0).collect();
             let day = world.resource::<Game>().day();
-            let regions = signs.into_iter().filter_map(|it| day.extractor(it));
+            let regions = signs.into_iter().filter_map(|it| day.building(it));
             regions.map(|it| it.region).collect()
         };
         let signs = signs_after(&|day| {
             // The player leads another country.
             day.choose_country(day.countries[0].id)?;
-            day.build_extractor(ExtractorKind::Sawmill, Vec2::new(30.0, 100.0), 3.0, home)?;
-            day.build_extractor(ExtractorKind::Quarry, Vec2::new(75.0, 100.0), 3.0, there)?;
+            day.build(BuildingKind::Sawmill, Vec2::new(30.0, 100.0), 3.0, home)?;
+            day.build(BuildingKind::Quarry, Vec2::new(75.0, 100.0), 3.0, there)?;
             Ok(())
         });
         assert_eq!(signs, [there]);
@@ -434,14 +444,17 @@ mod tests {
             day.claim_region(there)?;
             build(day, home, [RoadEnd::Middle, RoadEnd::Border(there)]);
             build(day, there, [RoadEnd::Middle, RoadEnd::Border(home)]);
+            // This one doesn't need any of that.
+            day.build(BuildingKind::Barracks, Vec2::new(75.0, 40.0), 3.0, there)?;
             Ok(())
         });
         assert!(signs.is_empty());
         let signs = signs_after(&|day| day.block_road(day.roads[0], Some(SPOT)));
         assert_eq!(signs, [there]);
         let signs = signs_after(&|day| {
-            let quarry = day.extractors.iter().find(|it| it.region == there);
-            day.destroy_extractor(quarry.unwrap().id)
+            let mut buildings = day.buildings.iter();
+            let quarry = buildings.find(|it| it.kind == BuildingKind::Quarry);
+            day.destroy_building(quarry.unwrap().id)
         });
         assert!(signs.is_empty());
     }

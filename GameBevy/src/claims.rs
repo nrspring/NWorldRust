@@ -256,9 +256,9 @@ mod tests {
 
     use super::*;
     use crate::{
+        buildings::tests::wooded_map,
         data_folder::tests::Folder,
         dialogs::tests::{click, find, words_in},
-        extractors::tests::wooded_map,
         founding::{
             self,
             tests::{app_on, click_at, day, press_on_map},

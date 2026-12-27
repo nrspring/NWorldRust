@@ -3,7 +3,7 @@
 use crate::{
     day::{Country, Day, MOVES},
     dialogs::{Fact, grouped},
-    ids::{CityId, CountryId, ExtractorId, PersonId},
+    ids::{BuildingId, CityId, CountryId, PersonId},
     supply,
 };
 
@@ -11,8 +11,8 @@ use crate::{
 pub enum Subject {
     City(CityId),
     Person(PersonId),
-    /// A building that takes something from the land.
-    Extractor(ExtractorId),
+    /// A building that isn't in a city, such as a mine.
+    Building(BuildingId),
 }
 
 /// What there is to say about it.
@@ -56,13 +56,14 @@ impl Subject {
                     trouble: None,
                 }
             }
-            Self::Extractor(id) => {
-                let extractor = day.extractor(id)?;
-                let is_offline = supply::check(day, extractor.region).is_err();
+            Self::Building(id) => {
+                let building = day.building(id)?;
+                let is_offline =
+                    supply::check_building(day, building.kind, building.region).is_err();
                 About {
-                    name: extractor.kind.name(),
-                    country: day.owner_of(extractor.region),
-                    facts: vec![("Size", extractor.size.name().into())],
+                    name: building.kind.name(),
+                    country: day.owner_of(building.region),
+                    facts: vec![("Size", building.size.name().into())],
                     trouble: is_offline.then_some("Offline"),
                 }
             }
@@ -74,7 +75,7 @@ impl Subject {
         match self {
             Self::City(id) => day.city(id).is_some(),
             Self::Person(id) => day.person(id).is_some_and(|it| it.place.is_some()),
-            Self::Extractor(id) => day.extractor(id).is_some(),
+            Self::Building(id) => day.building(id).is_some(),
         }
     }
 
@@ -83,7 +84,7 @@ impl Subject {
         match self {
             Self::City(id) => day.assign_city(id, country),
             Self::Person(id) => day.assign_person(id, country),
-            Self::Extractor(_) => Err("It belongs to whoever owns the region.".into()),
+            Self::Building(_) => Err("It belongs to whoever owns the region.".into()),
         }
     }
 }

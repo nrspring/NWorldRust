@@ -15,10 +15,11 @@ use serde::{Deserialize, Serialize};
 use world_view_bevy::map::WorldMap;
 
 use crate::{
+    buildings,
     calendar::Date,
     data_folder,
     day::{self, Bridge, Day, RoadEnd},
-    extractors, ground, json,
+    ground, json,
 };
 
 /// The file with the current day, and the folder with the files of all days.
@@ -127,7 +128,7 @@ impl Game {
         Ok(result)
     }
 
-    /// Finds out which regions the cities and mines are in on this map. Somebody may have
+    /// Finds out which regions the cities and other buildings are in on this map. Somebody may have
     /// replaced it since the last time, and regions have other numbers on every map. Those who
     /// would be in the sea now have to be placed again, and nobody can say anymore where the roads
     /// were, or which regions somebody has claimed. Buildings such as mines are gone where there
@@ -143,12 +144,12 @@ impl Game {
                 person.place = person.place.filter(|it| can_stand((*it).into()));
             }
             let mut taken = HashSet::new();
-            day.extractors.retain_mut(|extractor| {
-                let (kind, place) = (extractor.kind, extractor.place());
+            day.buildings.retain_mut(|building| {
+                let (kind, place) = (building.kind, building.place());
                 let is_good =
-                    ground::check(map, place).is_ok() && extractors::has_supply(map, extractor);
+                    ground::check(map, place).is_ok() && buildings::can_stay(map, building);
                 let region = ground::region_at(map, place).filter(|_| is_good);
-                extractor.region = region.unwrap_or(extractor.region);
+                building.region = region.unwrap_or(building.region);
                 region.is_some_and(|region| taken.insert((kind, region)))
             });
             if day.division != division {
@@ -217,7 +218,7 @@ pub mod tests {
     use super::*;
     use crate::{
         data_folder::tests::Folder,
-        day::{ExtractorKind, tests::founded},
+        day::{BuildingKind, tests::founded},
         founding::tests::map,
     };
 
@@ -319,16 +320,16 @@ pub mod tests {
         game.change(|day| {
             for (region, x) in [20.0, 180.0, 40.0].into_iter().enumerate() {
                 let place = Vec2::new(x, 60.0);
-                day.build_extractor(ExtractorKind::Sawmill, place, 3.0, region as u16)?;
-                day.build_extractor(ExtractorKind::IronMine, place, 3.0, region as u16)?;
+                day.build(BuildingKind::Sawmill, place, 3.0, region as u16)?;
+                day.build(BuildingKind::IronMine, place, 3.0, region as u16)?;
             }
             Ok(())
         })
         .unwrap();
         game.survey(&map()).unwrap();
-        let left = game.day.extractors.iter();
+        let left = game.day.buildings.iter();
         let left = left.map(|it| (it.kind, it.x, it.region));
-        let sawmill = (ExtractorKind::Sawmill, 20.0, land.raw());
+        let sawmill = (BuildingKind::Sawmill, 20.0, land.raw());
         assert_eq!(left.collect::<Vec<_>>(), [sawmill]);
 
         // Claims are only for the regions of the same map.
