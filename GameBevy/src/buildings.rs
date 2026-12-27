@@ -54,8 +54,8 @@ const CROSSROADS: f32 = 1.0;
 
 /// How much higher the ground below it can be on one side than on the other, in map pixels. Those
 /// that dig can also do that in a hillside.
-const STEEPEST: f32 = 1.2;
-const STEEPEST_TO_DIG: f32 = 2.0;
+const STEEPEST: f32 = 0.6;
+const STEEPEST_TO_DIG: f32 = 1.0;
 
 /// How far it can be turned away from where the player usually looks from, as an angle.
 const TURN: f32 = 0.6;
@@ -63,15 +63,25 @@ const TURN: f32 = 0.6;
 /// The color of those that belong to nobody.
 const NOBODY: Color = Color::srgb(0.78, 0.75, 0.68);
 
+/// How large one is on the map, compared to its model. The models of the larger ones are much
+/// larger already, so they get smaller by more. Otherwise, they would be as large as a city.
+fn scale(size: BuildingSize) -> f32 {
+    match size {
+        BuildingSize::Small => 0.7,
+        BuildingSize::Medium => 0.6,
+        BuildingSize::Large => 0.5,
+    }
+}
+
 /// How far the largest one of a kind reaches from its middle, in map pixels.
 pub fn reach(kind: BuildingKind) -> f32 {
     match kind {
-        BuildingKind::Sawmill => 1.9,
-        BuildingKind::Quarry => 2.0,
-        BuildingKind::IronMine | BuildingKind::SulphurMine => 2.3,
-        BuildingKind::OilWell => 1.8,
-        BuildingKind::Barracks | BuildingKind::Fort => 2.7,
-        BuildingKind::ArcheryRange | BuildingKind::Stable | BuildingKind::Shipyard => 2.3,
+        BuildingKind::Sawmill => 0.95,
+        BuildingKind::Quarry => 1.0,
+        BuildingKind::IronMine | BuildingKind::SulphurMine => 1.15,
+        BuildingKind::OilWell => 0.9,
+        BuildingKind::Barracks | BuildingKind::Fort => 1.35,
+        BuildingKind::ArcheryRange | BuildingKind::Stable | BuildingKind::Shipyard => 1.15,
     }
 }
 
@@ -152,7 +162,7 @@ fn model_of(building: &Building) -> Model {
         name: model_name(building.kind, building.size),
         place: building.place(),
         heading: building.heading,
-        size: 1.0,
+        size: scale(building.size),
         lift: 0.0,
     }
 }
@@ -432,7 +442,7 @@ fn check_ground(map: &WorldMap, kind: BuildingKind, place: Vec2) -> Result<(), S
 /// Whether there is still what one of them needs where it stands.
 pub fn can_stay(map: &WorldMap, building: &Building) -> bool {
     match (building.kind, building.kind.mineral()) {
-        (BuildingKind::Shipyard, _) => shores::is_at_sea(map, building.place()),
+        (BuildingKind::Shipyard, _) => shores::is_still_at_sea(map, building.place()),
         (_, Some(_)) => map.deposits().any(|it| stands_on(building, it)),
         _ => true,
     }
@@ -468,11 +478,12 @@ fn spawn_preview(founding: Res<Founding>, mut commands: Commands) {
     };
     // Not all of them face the same way.
     let turn = TURN * (2.0 * ids::random() as f32 / u32::MAX as f32 - 1.0);
+    let size = kind.sizes()[0];
     let model = Model {
-        name: model_name(kind, kind.sizes()[0]),
+        name: model_name(kind, size),
         place: Vec2::ZERO,
         heading: ((PI + turn) * 100.0).round() / 100.0,
-        size: 1.0,
+        size: scale(size),
         lift: 0.0,
     };
     commands.spawn(preview(model, TeamColor(NOBODY), Visibility::Hidden));
@@ -663,7 +674,7 @@ pub mod tests {
             ([80.0, 20.0], "fine true"),
             ([25.0, 33.0], "Port Aldor needs"),
             ([13.0, 129.0], "iron"),
-            ([1.0, 100.0], "enough room"),
+            ([0.5, 100.0], "enough room"),
             ([120.0, 100.0], "no woods"),
             ([170.0, 100.0], "no woods"),
             ([155.0, 10.0], "mountains"),
@@ -880,11 +891,16 @@ pub mod tests {
         let barracks = day(&app).buildings[0];
         let blue = Color::from(CountryColor::numbered(5));
         assert_eq!(models(&mut app), [(model_of(&barracks), blue, false)]);
-        assert_eq!(model_of(&barracks).name, "medium_barracks");
+        let model = model_of(&barracks);
+        assert_eq!((model.name.as_str(), model.size), ("medium_barracks", 0.6));
+        // A larger one is about half as large as its model.
+        let size = BuildingSize::Large;
+        let model = model_of(&Building { size, ..barracks });
+        assert_eq!((model.name.as_str(), model.size), ("large_barracks", 0.5));
 
         // Other buildings need the ground around it.
         begin(&mut app, BuildingKind::Stable);
-        let why = spot(&mut app, [33.0, 100.0]).unwrap_err();
+        let why = spot(&mut app, [32.0, 100.0]).unwrap_err();
         assert_eq!(why, "There is a barracks in the way.");
         // Another country can't build there at all.
         let mut game = app.world_mut().resource_mut::<Game>();
@@ -926,7 +942,7 @@ pub mod tests {
         }
         for cursor in [[94.0, 50.0], [105.0, 50.0]] {
             let place = spot(&mut app, cursor).unwrap();
-            assert!(place.distance(Vec2::new(98.3, 50.0)) < 0.1, "{place}");
+            assert!(place.distance(Vec2::new(99.15, 50.0)) < 0.1, "{place}");
         }
         // At the border, there is still a place on this side.
         let place = spot(&mut app, [100.0, 83.0]).unwrap();

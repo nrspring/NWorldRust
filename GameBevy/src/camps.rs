@@ -24,7 +24,7 @@ const OUTSIDE: [f32; 5] = [0.7, 1.6, 2.6, 3.8, 5.2];
 const CLOSER: f32 = 0.5;
 
 /// The same for a new ship and the middle of its shipyard.
-const BERTHS: [f32; 7] = [4.6, 6.0, 7.5, 9.0, 11.0, 13.0, 16.0];
+const BERTHS: [f32; 7] = [4.2, 5.5, 6.9, 8.3, 10.2, 12.2, 15.2];
 
 /// The same for somebody who leaves an army, and the middle of that.
 const BESIDE: [f32; 5] = [1.9, 2.9, 4.0, 5.2, 6.5];

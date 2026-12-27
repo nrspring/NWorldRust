@@ -263,7 +263,7 @@ fn show_signs(
         let is_selected = selected.0 == Some(Subject::Building(*id));
         let model = structures.iter().find(|it| it.0.0 == *id && !is_selected);
         let place = model.and_then(|(_, model, shape)| {
-            let top = shape.map_or(TOP, |it| it.max.y);
+            let top = shape.map_or(TOP, |it| model.size * it.max.y);
             let height = height_at(&map, model.place) + top;
             place_in_window(&viewpoint, &map, model.place.extend(height).xzy())
         });

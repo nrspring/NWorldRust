@@ -202,7 +202,7 @@ mod tests {
             let info = day(&app).unit(unit).unwrap();
             // They stand in front of it.
             let distance = info.place.unwrap().distance(FORT);
-            assert!((2.7..5.0).contains(&distance), "{distance}");
+            assert!((1.35..4.0).contains(&distance), "{distance}");
             let world = app.world_mut();
             assert_eq!(world.query::<&ComeOut>().iter(world).count(), left);
         }

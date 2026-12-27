@@ -16,7 +16,7 @@ const NEAR: f32 = 8.0;
 const STEP: f32 = 0.8;
 
 /// How far behind the shore the middle of a shipyard is, in map pixels.
-const BEHIND: f32 = 1.7;
+const BEHIND: f32 = 0.85;
 
 /// How far around a place the sea tells which way that is, and how far the places are from each
 /// other that count for it, in map pixels.
@@ -24,8 +24,8 @@ const AROUND: f32 = 5.0;
 const GRAIN: f32 = 0.75;
 
 /// How far in front of the middle of a shipyard there has to be sea, in map pixels. The first of
-/// these is right below the slipway.
-const IN_FRONT: [f32; 3] = [2.4, 3.5, 4.5];
+/// these is right in front of the slipway.
+const IN_FRONT: [f32; 3] = [1.8, 2.7, 3.7];
 
 /// The places for a shipyard at all shores near the cursor, closest first. There can be something
 /// else in the way at any of them.
@@ -83,10 +83,24 @@ pub fn heading_at(map: &WorldMap, place: Vec2) -> Option<f32> {
 
 /// Whether a shipyard at a place would have the sea right in front of it.
 pub fn is_at_sea(map: &WorldMap, place: Vec2) -> bool {
-    to_sea(map, place).is_some_and(|ahead| {
-        let mut in_front = IN_FRONT.into_iter();
-        in_front.all(|it| is_sea(map, place + it * ahead))
-    })
+    sea_in_front(map, place) == IN_FRONT.len()
+}
+
+/// The same for one that is there already. It isn't as strict, because in older files, they are
+/// further away from the shore.
+pub fn is_still_at_sea(map: &WorldMap, place: Vec2) -> bool {
+    sea_in_front(map, place) > 0
+}
+
+/// At how many of these distances there is sea.
+fn sea_in_front(map: &WorldMap, place: Vec2) -> usize {
+    let Some(ahead) = to_sea(map, place) else {
+        return 0;
+    };
+    let in_front = IN_FRONT.into_iter();
+    in_front
+        .filter(|it| is_sea(map, place + *it * ahead))
+        .count()
 }
 
 fn is_sea(map: &WorldMap, place: Vec2) -> bool {
@@ -136,13 +150,13 @@ pub mod tests {
         let map = coast_map();
         for (cursor, place, heading) in [
             // From both sides, it is the same place.
-            ([95.0, 50.0], [98.3, 50.0], PI / 2.0),
-            ([106.0, 50.0], [98.3, 50.0], PI / 2.0),
+            ([95.0, 50.0], [99.15, 50.0], PI / 2.0),
+            ([106.0, 50.0], [99.15, 50.0], PI / 2.0),
             // On the shores of the bay, they look into it.
-            ([45.0, 108.0], [45.0, 108.3], PI),
-            ([45.0, 134.0], [45.0, 131.7], 0.0),
-            ([27.0, 120.0], [28.3, 120.0], PI / 2.0),
-            ([64.0, 120.0], [61.7, 120.0], PI * 1.5),
+            ([45.0, 108.0], [45.0, 109.15], PI),
+            ([45.0, 134.0], [45.0, 130.85], 0.0),
+            ([27.0, 120.0], [29.15, 120.0], PI / 2.0),
+            ([64.0, 120.0], [60.85, 120.0], PI * 1.5),
         ] {
             let found = places_near(&map, cursor.into()).next().unwrap();
             assert!(found.distance(place.into()) < 0.1, "{cursor:?}: {found}");
@@ -166,5 +180,8 @@ pub mod tests {
             assert_eq!(places_near(&map, Vec2::new(x, 50.0)).next(), None);
         }
         assert!(!is_at_sea(&map, Vec2::new(90.0, 50.0)));
+        assert!(!is_still_at_sea(&map, Vec2::new(90.0, 50.0)));
+        // Shipyards were here when they were larger, and they can stay there.
+        assert!(is_still_at_sea(&map, Vec2::new(98.0, 50.0)));
     }
 }
