@@ -147,6 +147,9 @@ pub struct City {
     /// Makes it look different from others.
     pub seed: u32,
     pub population: u32,
+    /// `siege.rs` says what that means. Files from before there were sieges don't have this.
+    #[serde(default)]
+    pub under_siege: bool,
 }
 
 impl City {
@@ -714,6 +717,7 @@ impl Day {
             region: ground.region,
             seed: ground.seed,
             population: SETTLERS,
+            under_siege: false,
         });
         Ok(id)
     }

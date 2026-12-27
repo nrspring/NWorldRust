@@ -13,13 +13,14 @@ use world_view_bevy::{
 };
 
 use crate::{
+    alert::{self, Alert},
     colors::CountryColor,
     flag::Cloth,
     game::Game,
     ids::CityId,
     people::{self, PeopleSigns},
     radial::Selected,
-    signs::{self, Gap, Plate, STEM, Stem, Words, free_bottom},
+    signs::{self, Gap, Plate, STEM, SiegeIcon, Stem, Words, free_bottom, show_siege},
     subject::Subject,
 };
 
@@ -72,6 +73,7 @@ pub struct NameSign {
     pub name: String,
     /// The color of its country.
     pub color: CountryColor,
+    pub is_besieged: bool,
 }
 
 fn spawn_towns(
@@ -93,6 +95,7 @@ fn spawn_towns(
         let sign = NameSign {
             name: city.name.clone(),
             color: owner.map_or(CountryColor::numbered(9), |it| it.color),
+            is_besieged: city.under_siege,
         };
         if let Some((_, _, mut on_map, mut before)) = towns.iter_mut().find(|it| it.1.0 == city.id)
         {
@@ -113,18 +116,18 @@ fn spawn_towns(
     }
 }
 
-/// What all names of cities are in.
+/// What all names of cities are in, with the way that triangles are drawn.
 #[derive(Component)]
-struct Layer;
+struct Layer(Handle<Alert>);
 
 /// The place of a name in the window, with the city that it belongs to. Its children are around
 /// that.
 #[derive(Component)]
 pub struct Anchor(pub Entity);
 
-fn spawn_layer(mut commands: Commands) {
-    let layer = signs::layer(1);
-    commands.spawn((Name::new("City names"), Layer, WithTheMap, layer));
+fn spawn_layer(alerts: Option<ResMut<Assets<Alert>>>, mut commands: Commands) {
+    let layer = (Layer(alert::material(alerts)), signs::layer(1));
+    commands.spawn((Name::new("City names"), WithTheMap, layer));
 }
 
 /// Where the people on the map are in the window: their feet and their heads.
@@ -225,11 +228,12 @@ fn show_names(
     selected: Res<Selected>,
     cities: Query<(Entity, &cities::City, &NameSign, Option<&Town>)>,
     signs: Query<&NameSign, Changed<NameSign>>,
-    layer: Single<Entity, With<Layer>>,
+    layer: Single<(Entity, &Layer)>,
     mut anchors: Query<(Entity, &Anchor, &mut UiTransform, &mut Visibility)>,
     children: Query<&Children>,
     mut words: Query<&mut Text, With<Words>>,
     mut cloths: Query<&mut Cloth>,
+    mut icons: Query<&mut Node, With<SiegeIcon>>,
     mut commands: Commands,
 ) {
     let eye = viewpoint.eye();
@@ -245,6 +249,9 @@ fn show_names(
                 }
                 if let Ok(mut cloth) = cloths.get_mut(part) {
                     cloth.set_if_neq(Cloth(sign.color));
+                }
+                if let Ok(mut icon) = icons.get_mut(part) {
+                    show_siege(&mut icon, sign.is_besieged);
                 }
             }
         }
@@ -262,10 +269,17 @@ fn show_names(
             transform.set_if_neq(UiTransform::from_translation(Val2::px(cursor.x, cursor.y)));
         }
     }
+    let (layer, Layer(alert)) = *layer;
     for (city, _, sign, _) in &cities {
         if !anchors.iter().any(|(_, anchor, ..)| anchor.0 == city) {
-            commands.entity(*layer).with_children(|layer| {
-                signs::spawn_sign(layer, Anchor(city), &sign.name, sign.color);
+            commands.entity(layer).with_children(|layer| {
+                let NameSign {
+                    name,
+                    color,
+                    is_besieged,
+                } = sign;
+                let anchor = Anchor(city);
+                signs::spawn_sign(layer, anchor, name, *color, *is_besieged, alert.clone());
             });
         }
     }

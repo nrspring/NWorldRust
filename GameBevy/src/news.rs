@@ -67,6 +67,28 @@ pub enum Event {
     PopulationGrew {
         people: u32,
     },
+    /// A city or a troop is under siege from now on, or it isn't anymore.
+    SiegeBegan {
+        name: String,
+        /// For example "with 500 archers" or "a city of 10,000 people".
+        what: String,
+    },
+    SiegeLifted {
+        name: String,
+        what: String,
+    },
+    /// What a day of a siege has taken from a city, and how many people there still are.
+    CityShrank {
+        name: String,
+        gone: u32,
+        population: u32,
+    },
+    /// The same for a troop.
+    TroopShrank {
+        name: String,
+        gone: u32,
+        members: u32,
+    },
     CountryFounded,
     CountryRecolored {
         from: CountryColor,
@@ -281,6 +303,32 @@ impl News {
                 let people = grouped((*people).into());
                 format!("The population of {country} grows by {people}")
             }
+            Event::SiegeBegan { name, what } => {
+                format!("{name}, {what}, is put under siege")
+            }
+            Event::SiegeLifted { name, what } => {
+                format!("The siege of {name}, {what}, is lifted")
+            }
+            Event::CityShrank {
+                name,
+                gone,
+                population,
+            } => {
+                let (gone, left) = (people(*gone), grouped((*population).into()));
+                format!("{name}, under siege, loses {gone} and falls to {left}")
+            }
+            Event::TroopShrank {
+                name,
+                gone,
+                members,
+            } => {
+                let gone = match gone {
+                    1 => "1 member".into(),
+                    _ => format!("{} members", grouped((*gone).into())),
+                };
+                let left = grouped((*members).into());
+                format!("{name}, under siege, loses {gone} and falls to {left}")
+            }
             Event::CountryFounded => format!("The nation of {country} is founded"),
             Event::CountryRecolored { .. } => format!("{country} changes its color"),
             Event::PlayerChanged { from } => {
@@ -418,7 +466,7 @@ fn new_day(Date { year, month, day }: Date) -> String {
     }
 }
 
-fn city_of(population: u32) -> String {
+pub fn city_of(population: u32) -> String {
     format!("a city of {}", people(population))
 }
 

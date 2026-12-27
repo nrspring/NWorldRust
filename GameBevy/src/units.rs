@@ -8,7 +8,6 @@ use world_view_bevy::map::WorldMap;
 
 use crate::{
     day::{Day, MOVES, Person},
-    dialogs::grouped,
     ground,
     ids::{CountryId, PersonId, ShipId, SomeId, TroopId},
     news::{Event, News},
@@ -92,6 +91,8 @@ pub struct Info<'a> {
     /// How many moves they have left today, and how many they get for each day.
     pub moves: f32,
     pub all_moves: f32,
+    /// Whether a siege takes some of them whenever a day ends.
+    pub is_besieged: bool,
     pub means: Means,
     pub look: Look,
 }
@@ -113,6 +114,7 @@ impl<'a> From<&'a Person> for Info<'a> {
             place: person.place.map(Vec2::from),
             moves: person.moves,
             all_moves: MOVES,
+            is_besieged: false,
             means: Means::Land,
             look: Look::PERSON,
         }
@@ -130,6 +132,7 @@ impl<'a> From<&'a Ship> for Info<'a> {
             place: Some(ship.place.into()),
             moves: ship.moves,
             all_moves: MOVES,
+            is_besieged: false,
             means: Means::Water(ship.kind),
             look: Look {
                 model,
@@ -146,11 +149,12 @@ impl Day {
         Info {
             unit: Unit::Troop(troop.id),
             name: &troop.name,
-            what: format!("{} {}", grouped(troop.members.into()), troop.kind.noun()),
+            what: troop.what(),
             country: troop.country,
             place: (!is_inside).then(|| troop.place.into()),
             moves: troop.moves,
             all_moves: troop.kind.moves(),
+            is_besieged: self.is_besieged(troop),
             means: troop.kind.means(),
             look: Look::of_people(troop.kind.model()),
         }

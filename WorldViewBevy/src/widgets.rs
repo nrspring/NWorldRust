@@ -530,6 +530,11 @@ struct Track;
 /// A row that turns something on or off. The `key` does the same. It is on while it is `Checked`,
 /// which the program decides.
 pub fn switch(name: impl Into<String>, key: impl Into<String>) -> impl Bundle {
+    switch_for(text(name, 13.0, PAPER), key)
+}
+
+/// The same with a name that can look different.
+pub fn switch_for(name: impl Bundle, key: impl Into<String>) -> impl Bundle {
     let row = Node {
         align_items: AlignItems::Center,
         column_gap: px(8),
@@ -573,7 +578,7 @@ pub fn switch(name: impl Into<String>, key: impl Into<String>) -> impl Bundle {
         BackgroundColor(Color::NONE),
         focus_ring(),
         children![
-            text(name, 13.0, PAPER),
+            name,
             (
                 cap,
                 BorderColor::all(LINE),

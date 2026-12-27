@@ -25,6 +25,8 @@ pub struct About<'a> {
     pub facts: Vec<Fact>,
     /// Why it doesn't do what it is there for. That matters even more.
     pub trouble: Option<&'static str>,
+    /// Whether it is under siege. Buildings and people never are, and neither are ships.
+    pub is_besieged: bool,
 }
 
 impl Subject {
@@ -38,6 +40,7 @@ impl Subject {
                     country: day.country_by(city.country),
                     facts: vec![("Population", grouped(city.population.into()))],
                     trouble: None,
+                    is_besieged: city.under_siege,
                 }
             }
             Self::Unit(unit) => {
@@ -48,6 +51,7 @@ impl Subject {
                     country: day.country_by(info.country),
                     facts: facts_about(day, unit, moves)?,
                     trouble: None,
+                    is_besieged: info.is_besieged,
                 }
             }
             Self::Building(id) => {
@@ -65,6 +69,7 @@ impl Subject {
                         .chain([("Size", building.size.name().into())])
                         .collect(),
                     trouble,
+                    is_besieged: false,
                 }
             }
         })
@@ -85,6 +90,20 @@ impl Subject {
             Self::City(id) => day.assign_city(id, country),
             Self::Unit(unit) => day.assign_unit(unit, country),
             Self::Building(_) => Err("It belongs to whoever owns the region.".into()),
+        }
+    }
+
+    /// Whether the player can put it under siege.
+    pub fn can_be_besieged(self) -> bool {
+        matches!(self, Self::City(_) | Self::Unit(Unit::Troop(_)))
+    }
+
+    /// Puts it under siege, or lifts the siege.
+    pub fn set_siege(self, day: &mut Day, is_besieged: bool) -> Result<(), String> {
+        match self {
+            Self::City(id) => day.set_city_siege(id, is_besieged),
+            Self::Unit(Unit::Troop(id)) => day.set_troop_siege(id, is_besieged),
+            _ => Err("Only cities and troops can be under siege.".into()),
         }
     }
 }

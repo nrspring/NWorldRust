@@ -1,10 +1,14 @@
 //! The signs that stand over places on the map: a flag and a name on a short line. Cities have
-//! them, and so do people.
+//! them, and so do people. A spinning red triangle is above the name of whoever is under siege.
 
 use bevy::{prelude::*, text::LineBreak};
 use world_view_bevy::widgets::{BRASS, INK, PAPER, bold};
 
-use crate::{colors::CountryColor, flag::small_flag};
+use crate::{
+    alert::{self, Alert},
+    colors::CountryColor,
+    flag::small_flag,
+};
 
 /// How far the line below a name goes up from its place, in window pixels.
 pub const STEM: f32 = 22.0;
@@ -12,9 +16,31 @@ pub const STEM: f32 = 22.0;
 /// How much space there is at least between a sign and what is below it.
 pub const SPACE: f32 = 5.0;
 
-/// The box with the name.
+/// How far the triangle is above the name, in window pixels.
+const ABOVE: f32 = 4.0;
+
+/// The box with the name, and what is above it.
 #[derive(Component)]
 pub struct Plate;
+
+/// The triangle above a name. It is only shown during a siege.
+#[derive(Component)]
+pub struct SiegeIcon;
+
+/// Shows that triangle, or hides it.
+pub fn show_siege(icon: &mut Mut<Node>, is_besieged: bool) {
+    let display = display_of(is_besieged);
+    if icon.display != display {
+        icon.display = display;
+    }
+}
+
+fn display_of(is_shown: bool) -> Display {
+    match is_shown {
+        true => Display::Flex,
+        false => Display::None,
+    }
+}
 
 #[derive(Component)]
 pub struct Words;
@@ -66,13 +92,21 @@ pub fn anchor() -> impl Bundle {
 }
 
 /// Adds a sign to a layer. `marker` is what tells whose it is. It is hidden until something has put
-/// it where it belongs.
+/// it where it belongs. `alert` is how the triangle is drawn.
 pub fn spawn_sign(
     layer: &mut ChildSpawnerCommands,
     marker: impl Bundle,
     name: &str,
     color: CountryColor,
+    is_besieged: bool,
+    alert: Handle<Alert>,
 ) {
+    let whole = Node {
+        flex_shrink: 0.0,
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        ..default()
+    };
     let plate = Node {
         flex_shrink: 0.0,
         align_items: AlignItems::Center,
@@ -94,24 +128,32 @@ pub fn spawn_sign(
         ..default()
     };
     layer.spawn((marker, anchor())).with_children(|anchor| {
-        anchor
-            .spawn((
-                Plate,
-                plate,
-                BackgroundColor(INK.with_alpha(0.86)),
-                BorderColor::all(BRASS.with_alpha(0.45)),
-                BoxShadow::new(Color::BLACK.with_alpha(0.35), px(0), px(2), px(0), px(7)),
-                Pickable::IGNORE,
-            ))
-            .with_children(|plate| {
-                plate.spawn((small_flag(color, 11.0), Pickable::IGNORE));
-                plate.spawn((
-                    Words,
-                    bold(name.to_owned(), 13.0, PAPER),
-                    TextLayout::linebreak(LineBreak::NoWrap),
-                    Pickable::IGNORE,
-                ));
+        let whole = (Plate, whole, Pickable::IGNORE);
+        anchor.spawn(whole).with_children(|whole| {
+            let mut icon = whole.spawn((SiegeIcon, alert::icon(alert)));
+            icon.entry::<Node>().and_modify(move |mut node| {
+                // There is some space around the triangle in it.
+                node.margin.bottom = px(ABOVE - alert::BELOW);
+                node.display = display_of(is_besieged);
             });
+            whole
+                .spawn((
+                    plate,
+                    BackgroundColor(INK.with_alpha(0.86)),
+                    BorderColor::all(BRASS.with_alpha(0.45)),
+                    BoxShadow::new(Color::BLACK.with_alpha(0.35), px(0), px(2), px(0), px(7)),
+                    Pickable::IGNORE,
+                ))
+                .with_children(|plate| {
+                    plate.spawn((small_flag(color, 11.0), Pickable::IGNORE));
+                    plate.spawn((
+                        Words,
+                        bold(name.to_owned(), 13.0, PAPER),
+                        TextLayout::linebreak(LineBreak::NoWrap),
+                        Pickable::IGNORE,
+                    ));
+                });
+        });
         anchor.spawn((
             Stem,
             stem,

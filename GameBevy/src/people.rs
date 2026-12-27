@@ -13,17 +13,18 @@ use world_view_bevy::{
     model_files::ModelFiles,
     models::{MakesRoom, Model, Shape, TeamColor},
     sight::is_behind_land,
-    widgets::{BRASS, INK, MUTED, PAPER, bold, text},
+    widgets::{BRASS, INK, MUTED, PAPER, WARNING, bold, text},
 };
 
 use crate::{
     aim::Aiming,
+    alert::{self, Alert},
     colors::CountryColor,
     day::Day,
     flag::{Cloth, small_flag},
     game::Game,
     radial::{Selected, Taken},
-    signs::{self, Plate, STEM, Stem, Words, free_bottom},
+    signs::{self, Plate, STEM, SiegeIcon, Stem, Words, free_bottom, show_siege},
     subject::Subject,
     troops,
     units::{Info, Look, Unit},
@@ -61,7 +62,7 @@ impl Plugin for PeoplePlugin {
                         // Whoever was placed just now has a figure already.
                         .after(Aiming::Show)
                         .before(Step::Draw),
-                    (show_label, show_signs.in_set(Signs))
+                    (show_label, show_label_siege, show_signs.in_set(Signs))
                         .chain()
                         .run_if(resource_exists::<Game>)
                         .run_if(resource_exists::<Viewpoint>)
@@ -147,9 +148,10 @@ pub struct PeopleSigns(pub Vec<Rect>);
 #[derive(Resource, Default)]
 struct Pointed(Option<Unit>);
 
-/// What all names of units are in. They are in front of the names of cities.
+/// What all names of units are in, with the way that triangles are drawn. They are in front of the
+/// names of cities.
 #[derive(Component)]
-struct Layer;
+struct Layer(Handle<Alert>);
 
 /// The place of a name in the window, with whose it is.
 #[derive(Component)]
@@ -171,6 +173,10 @@ struct LabelFlag;
 
 #[derive(Component)]
 struct LabelTitle;
+
+/// Says that they are under siege. Otherwise, it isn't there.
+#[derive(Component)]
+struct LabelSiege;
 
 fn spawn_label(mut commands: Commands) {
     let anchor = Node {
@@ -226,6 +232,8 @@ fn spawn_label(mut commands: Commands) {
                         row.spawn((LabelFlag, flag, Pickable::IGNORE));
                         row.spawn((LabelTitle, text("", 12.0, MUTED), line, Pickable::IGNORE));
                     });
+                    let siege = bold("Under siege", 12.0, WARNING);
+                    plate.spawn((LabelSiege, siege, line, Pickable::IGNORE));
                 });
         });
 }
@@ -282,9 +290,18 @@ fn show_label(
     visibility.set_if_neq(Visibility::Inherited);
 }
 
-fn spawn_layer(mut commands: Commands) {
-    let layer = signs::layer(2);
-    commands.spawn((Name::new("Names of units"), Layer, WithTheMap, layer));
+fn show_label_siege(
+    game: Res<Game>,
+    pointed: Res<Pointed>,
+    mut siege: Single<&mut Node, With<LabelSiege>>,
+) {
+    let unit = pointed.0.and_then(|it| game.day().unit(it));
+    show_siege(&mut siege, unit.is_some_and(|it| it.is_besieged));
+}
+
+fn spawn_layer(alerts: Option<ResMut<Assets<Alert>>>, mut commands: Commands) {
+    let layer = (Layer(alert::material(alerts)), signs::layer(2));
+    commands.spawn((Name::new("Names of units"), WithTheMap, layer));
 }
 
 /// Puts everybody's name over their head, those of the ones behind above those in front, so that
@@ -296,7 +313,7 @@ fn show_signs(
     pointed: Res<Pointed>,
     (selected, labels): (Res<Selected>, Res<Taken>),
     figures: Query<(&Somebody, &Model, &Shape)>,
-    layer: Single<Entity, With<Layer>>,
+    layer: Single<(Entity, &Layer)>,
     mut anchors: Query<(
         Entity,
         &Anchor,
@@ -307,6 +324,7 @@ fn show_signs(
     children: Query<&Children>,
     plates: Query<&ComputedNode, With<Plate>>,
     mut stems: Query<&mut Node, With<Stem>>,
+    mut icons: Query<&mut Node, (With<SiegeIcon>, Without<Stem>)>,
     mut words: Query<&mut Text, With<Words>>,
     mut cloths: Query<&mut Cloth>,
     mut taken: ResMut<PeopleSigns>,
@@ -354,6 +372,9 @@ fn show_signs(
             }
             if let Ok(mut cloth) = cloths.get_mut(part) {
                 cloth.set_if_neq(Cloth(color));
+            }
+            if let Ok(mut icon) = icons.get_mut(part) {
+                show_siege(&mut icon, unit.is_besieged);
             }
         }
         if !seen.iter().any(|it| it.0 == *id) {
@@ -405,6 +426,7 @@ fn show_signs(
         taken.0 = covered;
     }
 
+    let (layer, Layer(alert)) = *layer;
     for (who, ..) in &figures {
         if names.iter().any(|it| it.0 == who.0) {
             continue;
@@ -413,8 +435,16 @@ fn show_signs(
             continue;
         };
         let color = color_of(day, &unit);
-        commands.entity(*layer).with_children(|layer| {
-            signs::spawn_sign(layer, Anchor(unit.unit), unit.name, color);
+        commands.entity(layer).with_children(|layer| {
+            let anchor = Anchor(unit.unit);
+            signs::spawn_sign(
+                layer,
+                anchor,
+                unit.name,
+                color,
+                unit.is_besieged,
+                alert.clone(),
+            );
         });
     }
 }

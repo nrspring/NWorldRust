@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     calendar::Date,
     day::{BuildingKind, BuildingSize, MOVES, Place},
+    dialogs::grouped,
     ids::{CityId, CountryId, TroopId},
     stock::Stock,
     units::Means,
@@ -50,6 +51,9 @@ pub struct Troop {
     pub place: Place,
     /// How many moves they have left today.
     pub moves: f32,
+    /// `siege.rs` says what that means. Files from before there were sieges don't have this.
+    #[serde(default)]
+    pub under_siege: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -67,6 +71,13 @@ pub enum TroopKind {
     #[serde(alias = "cavalry")]
     LightCavalry,
     HeavyCavalry,
+}
+
+impl Troop {
+    /// Who they are, for example "500 archers".
+    pub fn what(&self) -> String {
+        format!("{} {}", grouped(self.members.into()), self.kind.noun())
+    }
 }
 
 /// Where somebody becomes something else.

@@ -106,10 +106,8 @@ struct Layer(Handle<Alert>);
 #[derive(Component)]
 pub struct Anchor(pub BuildingId);
 
-/// In tests, nothing is drawn.
 fn spawn_layer(alerts: Option<ResMut<Assets<Alert>>>, mut commands: Commands) {
-    let alert = alerts.map(|mut it| it.add(Alert::default()));
-    let layer = Layer(alert.unwrap_or_default());
+    let layer = Layer(alert::material(alerts));
     let name = Name::new("Signs over buildings");
     commands.spawn((name, layer, WithTheMap, signs::layer(1)));
 }

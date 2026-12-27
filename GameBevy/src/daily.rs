@@ -4,9 +4,10 @@
 //! 2. Troops are trained and ships are done (`production.rs`).
 //! 3. The cities pay taxes, and the buildings in the regions deliver what they take from the land,
 //!    as long as there is a way to a city (`supply.rs`).
-//! 4. Troops and ships are paid. If there aren't enough coins, some of them leave.
-//! 5. The cities grow.
-//! 6. Everybody has all of their moves again.
+//! 4. Cities and troops under siege lose some of their people (`siege.rs`).
+//! 5. Troops and ships are paid. If there aren't enough coins, some of them leave.
+//! 6. The other cities grow.
+//! 7. Everybody has all of their moves again.
 //!
 //! None of that depends on chance, so the player can see before the day ends what the next one
 //! brings. `forecast.rs` shows that.
@@ -114,6 +115,7 @@ impl Day {
         next.wear_down();
         next.finish_work();
         next.collect_income();
+        next.suffer_sieges(self);
         next.pay_units();
         next.grow_cities();
         next.rest();
@@ -204,7 +206,8 @@ impl Day {
     fn grow_cities(&mut self) {
         for country in &self.countries {
             let mut people = 0;
-            for city in self.cities.iter_mut().filter(|it| it.country == country.id) {
+            let cities = self.cities.iter_mut().filter(|it| !it.under_siege);
+            for city in cities.filter(|it| it.country == country.id) {
                 let before = city.population;
                 city.population = grown(before);
                 people += city.population - before;
@@ -266,6 +269,7 @@ mod tests {
             raised: day.date,
             place: SPOT.into(),
             moves: 0.0,
+            under_siege: false,
         });
         id
     }

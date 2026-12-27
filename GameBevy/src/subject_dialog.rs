@@ -1,12 +1,14 @@
 //! What there is to know about a city or a unit. This is where the player gives them to another
-//! country, and a city raises a militia. `building_dialog.rs` is for buildings such as mines.
+//! country, puts them under siege, and lets a city raise a militia. `building_dialog.rs` is for
+//! buildings such as mines.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
     prelude::*,
-    ui_widgets::Activate,
+    ui::Checked,
+    ui_widgets::{Activate, ValueChange},
 };
-use world_view_bevy::widgets::{MUTED, PAPER, bold, scroll_area, text};
+use world_view_bevy::widgets::{MUTED, PAPER, bold, scroll_area, switch_for, text};
 
 use crate::{
     cards::{Notice, column},
@@ -46,10 +48,14 @@ pub struct SubjectDialog(Subject);
 #[derive(Component)]
 struct Details;
 
+/// The switch that puts it under siege.
+#[derive(Component)]
+struct SiegeSwitch;
+
 pub fn open(commands: &mut Commands, day: &Day, subject: Subject) {
     let size = Node {
         width: px(WIDTH),
-        max_height: percent(84),
+        max_height: percent(90),
         padding: UiRect::all(px(24)),
         ..column(0.0)
     };
@@ -64,6 +70,9 @@ pub fn open(commands: &mut Commands, day: &Day, subject: Subject) {
             ..column(18.0)
         };
         card.spawn((Details, details));
+        if subject.can_be_besieged() {
+            spawn_siege(card, subject);
+        }
         if let Subject::City(city) = subject {
             raising::spawn_raising(card, city);
         }
@@ -80,6 +89,40 @@ pub fn open(commands: &mut Commands, day: &Day, subject: Subject) {
         });
         spawn_close(card);
     });
+}
+
+/// The part with the switch for a siege.
+fn spawn_siege(card: &mut ChildSpawnerCommands, subject: Subject) {
+    let part = Node {
+        flex_shrink: 0.0,
+        margin: UiRect::top(px(18)),
+        ..column(0.0)
+    };
+    let words = match subject {
+        Subject::City(_) => "While this is on, it loses 5 to 10 percent of its people each day.",
+        _ => "While this is on, they lose 5 to 10 percent of their members each day.",
+    };
+    card.spawn(part).with_children(|part| {
+        let name = bold("Under siege", 15.0, PAPER);
+        let mut switch = part.spawn((SiegeSwitch, switch_for(name, "")));
+        // Its name is right above the words, and there is some space around it for the cursor.
+        switch
+            .entry::<Node>()
+            .and_modify(|mut node| node.margin = UiRect::horizontal(px(-9)));
+        switch.observe(besiege);
+        part.spawn(text(words, 13.0, MUTED));
+    });
+}
+
+fn besiege(
+    change: On<ValueChange<bool>>,
+    dialog: Single<&SubjectDialog>,
+    mut game: ResMut<Game>,
+    mut notice: Single<&mut Text, With<Notice>>,
+) {
+    let SubjectDialog(subject) = **dialog;
+    let result = game.change(|day| subject.set_siege(day, change.value));
+    notice.0 = result.err().unwrap_or_default();
 }
 
 fn hint(subject: Subject, countries: usize) -> &'static str {
@@ -118,6 +161,7 @@ fn show_subject(
     dialog: Single<Ref<SubjectDialog>>,
     rows: Query<(Entity, &CountryRow)>,
     details: Single<Entity, With<Details>>,
+    switch: Option<Single<Entity, With<SiegeSwitch>>>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
@@ -128,6 +172,13 @@ fn show_subject(
         commands.trigger(Close);
         return;
     };
+    if let Some(switch) = switch {
+        let mut switch = commands.entity(*switch);
+        match about.is_besieged {
+            true => _ = switch.insert(Checked),
+            false => _ = switch.remove::<Checked>(),
+        }
+    }
     let row = light_row(&rows, about.country.map(|it| it.id), &mut commands);
     if let Some(row) = row.filter(|_| dialog.is_added()) {
         focus.set(row, FocusCause::Navigated);
@@ -149,10 +200,12 @@ mod tests {
     use crate::{
         colors::CountryColor,
         data_folder::tests::Folder,
+        day::tests::SPOT,
         dialogs::tests::{click_row, find, is_open, lit_rows, words_in},
         founding::tests::{app, day, press_on_map},
         game::tests::founded_game,
-        people::Somebody,
+        people::{Somebody, tests::load_figures},
+        signs::SiegeIcon,
         towns::NameSign,
     };
 
@@ -195,6 +248,66 @@ mod tests {
 
         press_on_map(&mut app, KeyCode::Escape);
         assert!(!is_open(&mut app));
+    }
+
+    /// Uses the switch for a siege. Returns whether it is on after that, and how many of the signs
+    /// on the map show one.
+    fn besiege(app: &mut App, value: bool) -> (bool, usize) {
+        let source = find::<SiegeSwitch>(app);
+        app.world_mut().trigger(ValueChange {
+            source,
+            value,
+            is_final: true,
+        });
+        for _ in 0..3 {
+            app.update();
+        }
+        let world = app.world_mut();
+        let mut icons = world.query_filtered::<&Node, With<SiegeIcon>>();
+        let shown = icons.iter(world).filter(|it| it.display != Display::None);
+        let shown = shown.count();
+        (world.get::<Checked>(source).is_some(), shown)
+    }
+
+    #[test]
+    fn a_city_and_a_troop_can_be_under_siege() {
+        let folder = Folder::new("siege-dialog");
+        let mut app = dialog_app(&folder, |day| Subject::City(day.cities[0].id));
+        assert_eq!(besiege(&mut app, true), (true, 1));
+        assert!(day(&app).cities[0].under_siege);
+        assert_eq!(Game::open(&folder.0).unwrap().day(), day(&app));
+        assert_eq!(besiege(&mut app, false), (false, 0));
+        assert!(!day(&app).cities[0].under_siege);
+        press_on_map(&mut app, KeyCode::Escape);
+
+        let mut militia = None;
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.change(|day| {
+            day.choose_country(day.countries[0].id)?;
+            militia = Some(day.raise_militia(day.cities[0].id, 100, SPOT + Vec2::X)?);
+            Ok(())
+        })
+        .unwrap();
+        app.update();
+        load_figures(&mut app);
+        let subject = Subject::Unit(Unit::Troop(militia.unwrap()));
+        let now = day(&app).clone();
+        open(&mut app.world_mut().commands(), &now, subject);
+        app.update();
+        app.update();
+        assert_eq!(besiege(&mut app, true), (true, 1));
+        assert!(day(&app).troops[0].under_siege);
+        assert!(subject.about(day(&app)).unwrap().is_besieged);
+        press_on_map(&mut app, KeyCode::Escape);
+
+        // Nobody else can.
+        let person = Subject::Unit(Unit::Person(now.people[0].id));
+        open(&mut app.world_mut().commands(), &now, person);
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.query::<&SiegeSwitch>().iter(world).count(), 0);
+        let mut game = world.resource_mut::<Game>();
+        assert!(game.change(|day| person.set_siege(day, true)).is_err());
     }
 
     #[test]

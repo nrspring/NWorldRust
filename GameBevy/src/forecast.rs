@@ -90,7 +90,9 @@ fn lines(today: &Day, tomorrow: &Day) -> Vec<Line> {
                 ready.push(format!("{} {}", grouped((*members).into()), kind.noun()));
             }
             Event::ShipLaunched { kind, .. } => ready.push(kind.noun()),
-            Event::TroopUnpaid { .. }
+            Event::CityShrank { .. }
+            | Event::TroopShrank { .. }
+            | Event::TroopUnpaid { .. }
             | Event::ShipUnpaid { .. }
             | Event::RoadWorn { .. }
             | Event::BuildingWorn { .. }
@@ -308,6 +310,28 @@ mod tests {
                 Line::Warning("To repair within 10 days: 6 paths".into()),
             ]
         );
+    }
+
+    #[test]
+    fn warns_of_sieges() {
+        let (mut day, militia) = with_militia(100);
+        day.set_city_siege(day.cities[0].id, true).unwrap();
+        day.set_troop_siege(militia, true).unwrap();
+        let next = day.next();
+        let left = [next.cities[0].population, next.troops[0].members];
+        let [people, members] = left.map(|it| grouped(it.into()));
+        let lines = forecast(&day);
+        // Nobody grows, and only those who are left are paid.
+        assert_eq!(lines[0], fact("Income", "+9,900 coins"));
+        let pay = format!("\u{2212}{members} coins");
+        assert_eq!(lines[1], fact("Troops and ships", &pay));
+        for (line, end) in lines[2..4].iter().zip([people, members]) {
+            let Line::Warning(words) = line else {
+                panic!("{line:?}");
+            };
+            assert!(words.contains("under siege, loses"), "{words}");
+            assert!(words.ends_with(&format!("falls to {end}")), "{words}");
+        }
     }
 
     #[test]

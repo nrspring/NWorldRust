@@ -50,6 +50,12 @@ impl UiMaterial for Alert {
     }
 }
 
+/// How all icons in a layer are drawn. In tests, nothing is.
+pub fn material(alerts: Option<ResMut<Assets<Alert>>>) -> Handle<Alert> {
+    let alert = alerts.map(|mut it| it.add(Alert::default()));
+    alert.unwrap_or_default()
+}
+
 /// The icon itself.
 pub fn icon(material: Handle<Alert>) -> impl Bundle {
     let size = Node {

@@ -392,7 +392,7 @@ fn fill_layer(layer: &mut ChildSpawnerCommands, about: About) {
     spawn_label(layer, 0, BRASS, |label| {
         label.spawn((bold(about.name, 15.0, PAPER), single_line()));
     });
-    let edge = if about.trouble.is_some() {
+    let edge = if about.trouble.is_some() || about.is_besieged {
         WARNING
     } else {
         LINE
@@ -400,7 +400,12 @@ fn fill_layer(layer: &mut ChildSpawnerCommands, about: About) {
     spawn_label(layer, 1, edge, |label| {
         if let Some(trouble) = about.trouble {
             label.spawn((bold(trouble, 13.0, WARNING), single_line()));
-        } else if let Some((what, value)) = about.facts.first() {
+            return;
+        }
+        if about.is_besieged {
+            label.spawn((bold("Under siege", 13.0, WARNING), single_line()));
+        }
+        if let Some((what, value)) = about.facts.first() {
             label.spawn((text(*what, 12.0, MUTED), single_line()));
             label.spawn((bold(value, 13.0, PAPER), single_line()));
         }

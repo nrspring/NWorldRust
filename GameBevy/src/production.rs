@@ -184,6 +184,7 @@ impl Day {
             raised: self.date,
             place: place.into(),
             moves: kind.moves(),
+            under_siege: false,
         });
         let event = Event::MilitiaRaised {
             city: name,
