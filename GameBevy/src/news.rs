@@ -128,6 +128,12 @@ pub enum Event {
         name: String,
         army: String,
     },
+    /// A cheat has brought a whole army.
+    ArmyDropped {
+        name: String,
+        /// For example "1,200 people in 3 units".
+        what: String,
+    },
     /// Nobody is in it anymore.
     ArmyEnded {
         name: String,
@@ -393,6 +399,9 @@ impl News {
             }
             Event::ArmyJoined { name, what, army } => format!("{name}, {what}, joins {army}"),
             Event::ArmyLeft { name, army } => format!("{name} leaves {army}"),
+            Event::ArmyDropped { name, what } => {
+                format!("{name}, {what}, appears out of nowhere{place}")
+            }
             Event::ArmyEnded { name } => format!("{name} breaks up"),
             Event::CountryFounded => format!("The nation of {country} is founded"),
             Event::CountryRecolored { .. } => format!("{country} changes its color"),

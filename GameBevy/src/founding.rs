@@ -5,7 +5,8 @@
 //! This has the cards that ask for names. `site.rs` is for choosing the place of the city, and
 //! `placing.rs` for that of the leader. Everything that the player builds later goes the same way:
 //! `build_dialog.rs` begins with it, and `roads.rs` and `buildings.rs` are for what isn't there at
-//! the beginning. `destroying.rs` is for the opposite, and `roadblocks.rs` for closing roads.
+//! the beginning. `destroying.rs` is for the opposite, `roadblocks.rs` for closing roads,
+//! and `army_drop.rs` for a cheat.
 //! Another country that the player founds later only needs a name and a color.
 
 use bevy::{
@@ -27,6 +28,7 @@ use world_view_bevy::{
 
 use crate::{
     aim::{AimPlugin, Aiming},
+    army_drop::ArmyDropPlugin,
     buildings::BuildingsPlugin,
     cards::{
         CardsPlugin, Form, Notice, column, spawn_card, spawn_end, spawn_field, spawn_low_card,
@@ -54,7 +56,7 @@ impl Plugin for FoundingPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((CardsPlugin, AimPlugin))
             .add_plugins((SitePlugin, PlacingPlugin, RoadsPlugin, BuildingsPlugin))
-            .add_plugins((RoadblocksPlugin, DestroyingPlugin))
+            .add_plugins((RoadblocksPlugin, DestroyingPlugin, ArmyDropPlugin))
             .init_resource::<Founding>()
             .add_systems(
                 Update,
@@ -97,6 +99,8 @@ pub enum Step {
     Bridge,
     /// Clicking on the map where a building should be that takes something from the land.
     Building(BuildingKind),
+    /// Clicking on the map where a whole army should appear. That is a cheat.
+    DropArmy,
     /// Clicking on roads that should have a roadblock, or none anymore. This goes on until the
     /// player has had enough.
     Roadblock,
@@ -114,6 +118,7 @@ impl Step {
             | Self::Road(_)
             | Self::Bridge
             | Self::Building(_)
+            | Self::DropArmy
             | Self::Roadblock
             | Self::Destroy => true,
         }

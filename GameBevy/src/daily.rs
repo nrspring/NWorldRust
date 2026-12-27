@@ -280,7 +280,7 @@ mod tests {
             kind,
             members,
             country: day.player.unwrap(),
-            city: day.cities[0].id,
+            city: Some(day.cities[0].id),
             raised: day.date,
             place: SPOT.into(),
             moves: 0.0,

@@ -40,9 +40,9 @@ impl Plugin for PlacingPlugin {
     }
 }
 
-/// The figure at the cursor.
+/// The figure at the cursor. It is also there for an army that a cheat drops.
 #[derive(Component)]
-struct Preview;
+pub struct Preview;
 
 /// Where somebody would stand, or why they can't be there.
 pub fn spot_at(map: &WorldMap, day: &Day, place: Vec2) -> Result<Vec2, String> {

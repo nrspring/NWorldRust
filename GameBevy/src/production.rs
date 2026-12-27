@@ -91,7 +91,7 @@ impl Training {
 }
 
 /// What a unit is called that nobody has given a name. No two of them are called the same.
-fn name_for(what: &str, id: impl Into<SomeId>) -> String {
+pub fn name_for(what: &str, id: impl Into<SomeId>) -> String {
     format!("{what} {}", id.into().short())
 }
 
@@ -135,7 +135,7 @@ impl Day {
         if Some(country.id) != self.player {
             return Err(format!("Only {} can raise a militia here.", country.name));
         }
-        let is_from_today = |it: &Troop| it.city == id && it.raised == self.date;
+        let is_from_today = |it: &Troop| it.city == Some(id) && it.raised == self.date;
         if self.troops.iter().any(is_from_today) {
             return Err(format!(
                 "{name} has raised a militia today. It can raise another one tomorrow."
@@ -187,7 +187,7 @@ impl Day {
             kind,
             members,
             country,
-            city: id,
+            city: Some(id),
             raised: self.date,
             place: place.into(),
             moves: kind.moves(),
@@ -487,7 +487,7 @@ pub mod tests {
         let id = day.raise_militia(city, 400, CAMP).unwrap();
         let troop = day.troop(id).unwrap();
         assert_eq!((troop.members, troop.kind), (400, TroopKind::Militia));
-        assert_eq!((troop.moves, troop.city), (MOVES, city));
+        assert_eq!((troop.moves, troop.city), (MOVES, Some(city)));
         let short = troop.name.strip_prefix("Port Aldor ").unwrap();
         assert_eq!(short.len(), 8);
         assert_eq!(Vec2::from(troop.place), CAMP);

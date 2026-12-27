@@ -137,7 +137,7 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
         Unit::Troop(id) => {
             let troop = day.troop(id)?;
             let members = (troop.kind.name(), grouped(troop.members.into()));
-            let city = day.city(troop.city);
+            let city = troop.city.and_then(|it| day.city(it));
             let city = city.map(|it| ("Raised in", it.name.clone()));
             let pay = pay_fact(day, troop.pay());
             [members, moves, pay].into_iter().chain(city).collect()

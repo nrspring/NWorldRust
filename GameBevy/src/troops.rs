@@ -44,8 +44,10 @@ pub struct Troop {
     /// How many people there are in it.
     pub members: u32,
     pub country: CountryId,
-    /// The city that they are from, and the day when it raised them.
-    pub city: CityId,
+    /// The city that they are from, and the day when it raised them. A cheat can bring them
+    /// without any city.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city: Option<CityId>,
     pub raised: Date,
     /// Where they are. While they are trained, it is where they will come out of the building, and
     /// while they are in a fort, it is where they have gone in.

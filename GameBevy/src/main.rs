@@ -8,6 +8,7 @@
 mod aim;
 mod alert;
 mod armies;
+mod army_drop;
 mod blur;
 mod build_dialog;
 mod building_dialog;
@@ -16,6 +17,7 @@ mod buildings;
 mod calendar;
 mod camps;
 mod cards;
+mod cheats;
 mod claims;
 mod colors;
 mod country_areas;

@@ -14,6 +14,7 @@ use world_view_bevy::{
 };
 
 use crate::{
+    army_drop,
     buildings::{self, Surroundings},
     day::Day,
     destroying::Destroying,
@@ -102,6 +103,7 @@ impl Aim {
         let place = match step {
             Step::Site => Some(site::middle_near(map, day, cursor)),
             Step::Place(_) => Some(placing::spot_at(map, day, cursor)),
+            Step::DropArmy => Some(army_drop::spot_at(map, cursor)),
             Step::Building(kind) => {
                 let spot = buildings::spot_at(map, day, surroundings, kind, cursor, deposit);
                 Some(spot)
@@ -162,7 +164,7 @@ fn take_aim(
 ) {
     let is_wanted = matches!(
         founding.step,
-        Some(Step::Site | Step::Place(_) | Step::Building(_))
+        Some(Step::Site | Step::Place(_) | Step::Building(_) | Step::DropArmy)
     );
     let is_wanted = is_wanted && pointer.is_on_map();
     let place = is_wanted.then(|| pointer.place(&viewpoint, &map)).flatten();
@@ -204,6 +206,7 @@ fn show_ring(
     let good_ring = match founding.step {
         Some(Step::Site) => site::RING,
         Some(Step::Building(kind)) => buildings::ring(kind),
+        Some(Step::DropArmy) => army_drop::RING,
         _ => placing::RING,
     };
     mark.set_if_neq(Mark(match (&aim.place, aim.cursor) {

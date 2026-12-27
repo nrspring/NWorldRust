@@ -13,7 +13,7 @@ use crate::{
     ids::{ArmyId, BuildingId, CountryId, PersonId, ShipId, SomeId, TroopId},
     news::{Event, News},
     ships::{Ship, ShipKind},
-    troops::Troop,
+    troops::{Troop, TroopKind},
 };
 
 /// Where people look, as an angle clockwise from north. That is almost toward the player.
@@ -71,6 +71,11 @@ pub struct Look {
 
 impl Look {
     pub const PERSON: Self = Self::of_people("individual");
+
+    /// Any troop of a kind.
+    pub fn of_troop(kind: TroopKind) -> Self {
+        Self::of_people(kind.model())
+    }
 
     const fn of_people(model: &'static str) -> Self {
         Self {
@@ -193,7 +198,7 @@ impl Day {
             all_moves: troop.kind.moves(),
             is_besieged: self.is_besieged(troop),
             means: troop.kind.means(),
-            look: Look::of_people(troop.kind.model()),
+            look: Look::of_troop(troop.kind),
         }
     }
 
