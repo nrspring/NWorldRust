@@ -12,7 +12,7 @@ use bevy::{
 use crate::{
     camera::Viewpoint,
     map::{ELEVATIONS_PER_PIXEL, SHORE, Terrain, WorldMap},
-    picture::{SHADE, SUN, snow_line},
+    picture::{SHADE, SUN},
     sky::{Air, linear_color},
 };
 
@@ -46,10 +46,14 @@ impl Topography {
         if self.is_shown { air.gray() } else { air }
     }
 
-    /// How much higher the land is from one line to the next on a map of some size, in map
+    /// How much higher the land is from one line to the next on a map with this snow line, in map
     /// pixels. It is 0 if there are no lines.
-    pub(crate) fn contours(&self, map: Vec2) -> f32 {
-        if self.is_shown { interval(map) } else { 0.0 }
+    pub(crate) fn contours(&self, snow_line: f32) -> f32 {
+        if self.is_shown {
+            interval(snow_line)
+        } else {
+            0.0
+        }
     }
 }
 
@@ -65,9 +69,9 @@ pub(crate) fn tone(height: f32, slope: Vec2, snow_line: f32) -> f32 {
     LOW.lerp(HIGH, share.powf(0.6)) * 1.0.lerp(light, RELIEF)
 }
 
-/// Larger maps have higher mountains. This is always a round number.
-fn interval(map: Vec2) -> f32 {
-    let wanted = snow_line(map) / LINES;
+/// The higher the mountains, the further apart the lines are. This is always a round number.
+fn interval(snow_line: f32) -> f32 {
+    let wanted = snow_line / LINES;
     let power = 10_f32.powf(wanted.log10().floor());
     let error = |interval: &f32| (interval / wanted).ln().abs();
     [1.0, 2.0, 5.0, 10.0]
@@ -85,7 +89,7 @@ pub(crate) fn small_picture(map: &WorldMap, size: UVec2) -> Image {
     let whole = map.area().max;
     let size = size.clamp(UVec2::ONE, whole);
     let samples = size * SAMPLES;
-    let highest = snow_line(map.size()) * ELEVATIONS_PER_PIXEL;
+    let highest = map.snow_line() * ELEVATIONS_PER_PIXEL;
     let water = Color::from(LinearRgba::from_vec3(linear_color(Terrain::DeepWater))).luminance();
     let brightness = |sample: UVec2| {
         let pixel = sample * whole / samples;
@@ -124,18 +128,17 @@ mod tests {
 
     #[test]
     fn lines_are_a_round_number_apart() {
-        for (map, expected) in [
-            (Vec2::new(64.0, 64.0), 0.1),
-            (Vec2::new(1000.0, 600.0), 1.0),
-            (Vec2::new(2048.0, 1024.0), 2.0),
-            (Vec2::new(4096.0, 4096.0), 5.0),
+        for (width, height, expected) in [
+            (64, 64, 0.1),
+            (1000, 600, 1.0),
+            (2048, 1024, 2.0),
+            (4096, 4096, 5.0),
         ] {
-            let interval = interval(map);
+            let interval = interval(WorldMap::new(width, height).snow_line());
             assert!((interval / expected - 1.0).abs() < 1e-4, "{interval}");
         }
-        let map = Vec2::new(1000.0, 600.0);
-        assert_eq!(Topography { is_shown: false }.contours(map), 0.0);
-        assert_eq!(Topography { is_shown: true }.contours(map), interval(map));
+        assert_eq!(Topography { is_shown: false }.contours(12.0), 0.0);
+        assert_eq!(Topography { is_shown: true }.contours(12.0), interval(12.0));
     }
 
     #[test]

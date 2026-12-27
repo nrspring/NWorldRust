@@ -110,7 +110,19 @@ impl day::Bridge {
         }
     }
 
-    fn crossing(&self) -> Crossing {
+    /// The same bridge on another map, where it is this one.
+    pub fn moved(&self, crossing: &Crossing) -> Self {
+        Self {
+            x: crossing.middle.x,
+            y: crossing.middle.y,
+            ahead: crossing.ahead.to_array(),
+            width: crossing.width,
+            reach: crossing.reach,
+            ..*self
+        }
+    }
+
+    pub fn crossing(&self) -> Crossing {
         Crossing {
             middle: Vec2::new(self.x, self.y),
             ahead: Vec2::from(self.ahead),
@@ -138,7 +150,7 @@ fn written(road: &Road, day: &Day) -> Option<day::Road> {
 }
 
 /// The opposite of that.
-fn on_map(road: &day::Road, day: &Day) -> Option<Road> {
+pub fn on_map(road: &day::Road, day: &Day) -> Option<Road> {
     let region = RegionId::from_raw(road.region)?;
     let [from, to] = road.ends.map(|end| match end {
         RoadEnd::Middle => Some(Joint::Middle(region)),

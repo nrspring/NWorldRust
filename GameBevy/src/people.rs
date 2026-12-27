@@ -19,6 +19,7 @@ use world_view_bevy::{
 use crate::{
     aim::Aiming,
     alert::{self, Alert},
+    battle::PutAway,
     colors::CountryColor,
     day::Day,
     flag::{Cloth, small_flag},
@@ -53,6 +54,7 @@ impl Plugin for PeoplePlugin {
         app.init_resource::<PeopleSigns>()
             .init_resource::<Pointed>()
             .add_plugins(FormationsPlugin)
+            .add_observer(put_away)
             .add_systems(Startup, (spawn_label, spawn_layer))
             .add_systems(Startup, bring_models.run_if(resource_exists::<ModelFiles>))
             .add_systems(
@@ -335,6 +337,23 @@ fn show_label_siege(
 fn spawn_layer(alerts: Option<ResMut<Assets<Alert>>>, mut commands: Commands) {
     let layer = (Layer(alert::material(alerts)), signs::layer(2));
     commands.spawn((Name::new("Names of units"), WithTheMap, layer));
+}
+
+/// Takes all names away, and the box that says who somebody is.
+fn put_away(
+    _: On<PutAway>,
+    anchors: Query<Entity, With<Anchor>>,
+    mut label: Single<&mut Visibility, With<Label>>,
+    mut pointed: ResMut<Pointed>,
+    mut taken: ResMut<PeopleSigns>,
+    mut commands: Commands,
+) {
+    for anchor in &anchors {
+        commands.entity(anchor).despawn();
+    }
+    label.set_if_neq(Visibility::Hidden);
+    pointed.0 = None;
+    taken.0.clear();
 }
 
 /// Puts everybody's name over their head, those of the ones behind above those in front, so that

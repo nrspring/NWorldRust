@@ -10,6 +10,9 @@
 //! `crossing.rs` and `bridges.rs`. `drape.rs` lays streets and roads on the ground. `widgets.rs`
 //! has the look that buttons and everything else over the map share.
 //!
+//! `enlargement.rs` makes another map of a single region, for programs that have more to show
+//! there.
+//!
 //! `road_building.rs` and `bridge_building.rs` let the user build those with clicks. A program that
 //! needs them adds their plugins.
 //!
@@ -32,6 +35,7 @@ mod crossing;
 pub mod deeds;
 pub mod distance;
 mod drape;
+pub mod enlargement;
 pub mod figures;
 pub mod fps;
 pub mod grid;

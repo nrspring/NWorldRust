@@ -132,6 +132,33 @@ fn place_at(position: vec2<f32>, footprint: f32) -> Place {
     return Place(region, lead.x / steepness * cell, lead.yz / steepness, other);
 }
 
+/// The only region that shows is clear up to its borders. Outside, the land disappears in mist
+/// over about one and a half times as many map pixels as this.
+const INTO_MIST: i32 = 6;
+
+/// How much of the land shows at a map position, from 0 to 1.
+fn clearness(position: vec2<f32>) -> f32 {
+    if look.only_region == 0u {
+        return 1.0;
+    }
+    let place = position / f32(INTO_MIST);
+    let share = fract(place) - 0.5;
+    let first = (vec2<i32>(floor(place)) - 1) * INTO_MIST + INTO_MIST / 2;
+    let weights = array<vec2<f32>, 3>(
+        0.5 * (0.5 - share) * (0.5 - share),
+        0.75 - share * share,
+        0.5 * (0.5 + share) * (0.5 + share),
+    );
+    var inside = 0.0;
+    for (var index = 0; index < 9; index++) {
+        let near = vec2(index % 3, index / 3);
+        let pixel = clamp(first + near * INTO_MIST, vec2(0), vec2<i32>(look.size) - 1);
+        let is_inside = textureLoad(regions, pixel, 0).r == look.only_region;
+        inside += select(0.0, weights[near.x].x * weights[near.y].y, is_inside);
+    }
+    return smoothstep(0.0, 0.45, inside);
+}
+
 /// Whether there is anything to see of the regions.
 fn are_shown() -> bool {
     return look.region_borders > 0.0 || look.region_owners > 0.0 || look.offered_region != 0u;

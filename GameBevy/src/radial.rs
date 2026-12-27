@@ -24,6 +24,7 @@ use world_view_bevy::{
 
 use crate::{
     aim::Aiming,
+    battle::PutAway,
     blur::Disc,
     building_dialog::{self, BuildingDialogPlugin},
     building_signs,
@@ -82,6 +83,7 @@ impl Plugin for RadialPlugin {
             .init_resource::<Taken>()
             .init_resource::<Disc>()
             .add_plugins((SubjectDialogPlugin, BuildingDialogPlugin, MovesPlugin))
+            .add_observer(put_away)
             .add_systems(Startup, spawn_layer)
             .add_systems(
                 Update,
@@ -302,6 +304,21 @@ impl Subjects<'_, '_> {
             }
         }
     }
+}
+
+/// During a battle, there is nothing to click on.
+fn put_away(
+    _: On<PutAway>,
+    mut selected: ResMut<Selected>,
+    mut taken: ResMut<Taken>,
+    mut disc: ResMut<Disc>,
+    layer: Single<Entity, With<Fan>>,
+    mut commands: Commands,
+) {
+    selected.0 = None;
+    taken.0.clear();
+    *disc = Disc::default();
+    commands.entity(*layer).despawn_children();
 }
 
 fn use_key(keys: Keys, mut selected: ResMut<Selected>) {

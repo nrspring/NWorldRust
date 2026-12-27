@@ -203,11 +203,30 @@ impl RoadPlans {
     }
 
     fn forget(&mut self) {
+        self.set_aside();
+    }
+
+    /// Keeps them for later, because there will be another map for a while. After this, nothing is
+    /// known about roads until that is open.
+    pub fn set_aside(&mut self) -> Self {
+        let (is_needed, maps, version) = (self.is_needed, self.maps, self.version);
+        let kept = std::mem::take(self);
         *self = Self {
-            is_needed: self.is_needed,
-            maps: self.maps,
-            version: self.version + 1,
+            is_needed,
+            maps,
+            version: version + 1,
             ..default()
+        };
+        kept
+    }
+
+    /// Goes back to those that were set aside, for when their map has just been opened again.
+    pub fn go_back_to(&mut self, kept: Self) {
+        // Everything that keeps track of them has to look again.
+        *self = Self {
+            maps: self.maps + 1,
+            version: self.version + 1,
+            ..kept
         };
     }
 
@@ -1063,6 +1082,20 @@ mod tests {
         // It is the same if there is no time to wait.
         let map = stage.world.resource::<WorldMap>();
         assert_eq!(RoadPlans::on(map).measure(segment), Some(length));
+
+        // Another map can come in between, and then nobody has to look again.
+        let kept = stage.plans().set_aside();
+        assert!(!stage.plans().are_ready());
+        stage.wait();
+        let bridge = stage.plans().bridge_at(Vec2::new(40.0, 8.0), 2.0).unwrap();
+        stage.world.spawn(Bridge::new(bridge));
+        stage.plans().forget();
+        stage.plans().go_back_to(kept);
+        assert_eq!(stage.plans().measure(segment), Some(length));
+        // What has been built since then is found all the same.
+        assert_eq!(stage.plans().joint_of(&bridge), None);
+        stage.update();
+        assert!(stage.plans().joint_of(&bridge).is_some());
     }
 
     #[test]

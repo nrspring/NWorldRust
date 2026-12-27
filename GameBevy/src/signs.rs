@@ -1,7 +1,7 @@
 //! The signs that stand over places on the map: a flag and a name on a short line. Cities have
 //! them, and so do people. A spinning red triangle is above the name of whoever is under siege.
 
-use bevy::{prelude::*, text::LineBreak};
+use bevy::{ecs::system::SystemParam, prelude::*, text::LineBreak};
 use world_view_bevy::widgets::{BRASS, INK, PAPER, bold};
 
 use crate::{
@@ -162,6 +162,42 @@ pub fn spawn_sign(
         ));
         anchor.spawn((Gap, gap, Pickable::IGNORE));
     });
+}
+
+/// The parts of signs, for whoever puts them where they belong.
+#[derive(SystemParam)]
+pub struct SignParts<'w, 's> {
+    plates: Query<'w, 's, &'static ComputedNode, With<Plate>>,
+    stems: Query<'w, 's, &'static mut Node, With<Stem>>,
+}
+
+impl SignParts<'_, '_> {
+    /// How large the box of a sign with these parts is. In the first frame, nobody knows that.
+    pub fn size(&self, parts: &Children) -> Option<Vec2> {
+        let plate = parts.iter().find_map(|it| self.plates.get(it).ok())?;
+        let size = plate.size() * plate.inverse_scale_factor();
+        (size.min_element() > 0.0).then_some(size)
+    }
+
+    /// Lifts the box so far above the place of the sign in the window that it is in front of none
+    /// of what is `taken`. The result is where it is then.
+    pub fn stand(&mut self, parts: &Children, foot: Vec2, size: Vec2, taken: &[Rect]) -> Rect {
+        let bottom = free_bottom(taken, foot.x, foot.y - STEM, size);
+        for part in parts {
+            if let Ok(mut stem) = self.stems.get_mut(*part)
+                && stem.height != px(foot.y - bottom)
+            {
+                stem.height = px(foot.y - bottom);
+            }
+        }
+        let corner = Vec2::new(foot.x - size.x / 2.0, bottom - size.y);
+        Rect::from_corners(corner, corner + size)
+    }
+}
+
+/// What moves an anchor to a place in the window.
+pub fn at(place: Vec2) -> UiTransform {
+    UiTransform::from_translation(Val2::px(place.x, place.y))
 }
 
 /// How low the bottom of a sign can be in the window, so that it is in front of none of what is

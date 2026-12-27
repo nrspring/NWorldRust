@@ -1,17 +1,17 @@
 //! Everything around the map: the open sea and the sky above it. It fills the whole window,
-//! behind the map.
+//! behind the map. Around a single region, there is mist instead of the sea.
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::view_transformations::position_ndc_to_world;
-import package::air::{Air, sky, through_air, mirror, toned};
+import package::air::{Air, sky, through_air, mirror, mist, toned};
 import package::noise::waves;
 
 struct Surroundings {
     air: Air,
     sun: vec3<f32>,
-    /// What there is around a map that lies on a table.
-    backdrop: vec3<f32>,
     sea: vec3<f32>,
+    /// 1 if there is mist instead of the sea, and 0 otherwise.
+    mist: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> around: Surroundings;
@@ -37,11 +37,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let position = (view.world_position + way).xz;
     let footprint = max(length(dpdx(position)), length(dpdy(position)));
     var color = sky(direction, around.sun, around.air);
+    if direction.y < 0.0 && around.mist > 0.0 {
+        return vec4(mist(direction, around.sun, around.air), 1.0);
+    }
     if direction.y < 0.0 {
         let up = waves(position, footprint, globals.time);
         let sea = mirror(around.sea, way, up, around.sun, around.air);
         color = through_air(sea, way, around.sun, around.air);
     }
-    let shown = mix(around.backdrop, color, around.air.amount);
+    let shown = mix(around.air.backdrop, color, around.air.amount);
     return vec4(toned(shown, around.air), 1.0);
 }

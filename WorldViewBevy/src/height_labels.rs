@@ -15,7 +15,6 @@ use crate::{
     contours::{Line, Place, Places, REACH, SMALLEST, ground_at, is_water, line_near},
     map::{ELEVATIONS_PER_PIXEL, MapChanged, WorldMap},
     markers::Markers,
-    picture::snow_line,
     sight::{height_at, meet_between},
     topography::{Topography, tone},
     widgets::WithTheMap,
@@ -141,7 +140,7 @@ fn find_places(
         return;
     }
     let start = Instant::now();
-    let interval = topography.contours(map.size());
+    let interval = topography.contours(map.snow_line());
     let places = labels
         .places
         .get_or_insert_with(|| Places::new(&map, interval));
@@ -417,7 +416,7 @@ impl View<'_> {
         Some(Spot {
             cursor,
             angle: along.to_angle(),
-            tone: tone(ground.height, ground.slope, snow_line(self.map.size())),
+            tone: tone(ground.height, ground.slope, self.map.snow_line()),
             is_good: largest <= place.clear
                 && average <= place.spaced
                 && is_straight

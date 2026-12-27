@@ -132,15 +132,28 @@ pub struct Shot {
 struct Flight {
     from: Shot,
     to: Shot,
+    /// How far the view is tilted at both ends of the flight, if that changes on the way.
+    tilts: Option<(f32, f32)>,
     /// Goes from 0 to 1, always at the same speed.
     way: f32,
 }
 
 impl Flight {
+    /// How much of it is over, from 0 to 1. It begins and ends slowly.
+    fn share(&self) -> f32 {
+        smooth_step(0.0, 1.0, self.way)
+    }
+
+    /// How far the view is tilted at the moment, if that has something to do with the flight.
+    fn tilt(&self) -> Option<f32> {
+        let (from, to) = self.tilts?;
+        Some(from.lerp(to, self.share()))
+    }
+
     /// What the view shows at the moment.
     fn shot(&self) -> Shot {
-        let Self { from, to, way } = self;
-        let share = smooth_step(0.0, 1.0, *way);
+        let Self { from, to, .. } = self;
+        let share = self.share();
         // Seen in the window, it gets closer at a speed that has nothing to do with the zoom.
         let height = from.height * (to.height / from.height).powf(share);
         let center = if to.height < from.height {
@@ -280,8 +293,19 @@ impl Viewpoint {
         self.flight = Some(Flight {
             from: self.shot(),
             to: shot,
+            tilts: None,
             way: 0.0,
         });
+    }
+
+    /// The same, but the view has this tilt when it gets there, as an angle from straight down.
+    pub fn fly_and_tilt_to(&mut self, shot: Shot, tilt: f32) {
+        self.fly_to(shot);
+        self.settling = false;
+        let tilts = (self.tilt(), tilt);
+        if let Some(flight) = &mut self.flight {
+            flight.tilts = Some(tilts);
+        }
     }
 
     pub fn stop_flying(&mut self) {
@@ -330,12 +354,15 @@ impl Viewpoint {
 
         if let Some(flight) = &mut self.flight {
             flight.way = (flight.way + seconds / FLIGHT).min(1.0);
-            let shot = flight.shot();
+            let (shot, tilt) = (flight.shot(), flight.tilt());
             if flight.way == 1.0 {
                 self.flight = None;
             }
             let zoom = self.window.y / shot.height / self.fit_scale();
             self.zoom = zoom.clamp(1.0, self.max_zoom());
+            if let Some(tilt) = tilt {
+                self.extra_tilt = tilt - self.tilts * self.usual_tilt();
+            }
             self.look_at(shot.center);
         }
 
@@ -753,6 +780,28 @@ mod tests {
         assert_near(view.center, start.center);
         assert!((view.shot().height - start.height).abs() < 0.1);
         assert_eq!(view.zoom, 1.0);
+    }
+
+    #[test]
+    fn flights_can_tilt_the_view() {
+        let mut view = Viewpoint::new(MAP, WINDOW);
+        let shot = Shot {
+            center: Vec2::new(300.0, 500.0),
+            height: 200.0,
+        };
+        view.turn(0.5, 0.0);
+        view.fly_and_tilt_to(shot, 1.1);
+        view.finish(&TILTED, &sea());
+        assert!((view.tilt() - 1.1).abs() < 1e-3);
+        assert!((view.heading - 0.5).abs() < 1e-3);
+        assert!((view.shot().height - 200.0).abs() < 0.1);
+        // Without that, it tilts as usual.
+        view.fly_to(Shot {
+            height: 40.0,
+            ..shot
+        });
+        view.finish(&TILTED, &sea());
+        assert!(view.tilt() > 1.2);
     }
 
     #[test]

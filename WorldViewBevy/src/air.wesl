@@ -13,6 +13,8 @@ struct Air {
     sight: f32,
     /// 1 if everything is gray, as on a topographic map, and 0 otherwise.
     gray: f32,
+    /// What there is around a map that lies on a table.
+    backdrop: vec3<f32>,
 }
 
 /// How bright red, green and blue are for the eye.
@@ -40,6 +42,12 @@ fn through_air(color: vec3<f32>, way: vec3<f32>, sun: vec3<f32>, air: Air) -> ve
     let share = 1.0 - exp(-pow(distance / air.sight, 1.5));
     let flat = normalize(vec3(way.x, 0.0, way.z) + vec3(1e-5));
     return toned(mix(color, sky(flat, sun, air), share * air.amount), air);
+}
+
+/// The color where there is nothing to see but mist. `way` goes there from the eye.
+fn mist(way: vec3<f32>, sun: vec3<f32>, air: Air) -> vec3<f32> {
+    let flat = normalize(vec3(way.x, 0.0, way.z) + vec3(1e-5));
+    return toned(mix(air.backdrop, sky(flat, sun, air), air.amount), air);
 }
 
 /// The color of water that mirrors the sky. The flatter one looks at it, the more it does.

@@ -7,7 +7,7 @@
 import bevy_pbr::render::mesh_functions::get_world_from_local;
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::air::{through_air, mirror};
+import package::air::{through_air, mirror, mist};
 import package::brush::under_brush;
 import package::land::{
     look, colors, colors_sampler, HEIGHT_BITS, code_at, height_at, slope_at, inside_fresh,
@@ -15,7 +15,7 @@ import package::land::{
 };
 import package::noise::{noise, detail, visible, waves};
 import package::range::{reached_at, with_range};
-import package::regions::with_regions;
+import package::regions::{clearness, with_regions};
 import package::sunlight::sunlight_at;
 import package::topography::{is_topographic, on_topographic_map};
 
@@ -243,6 +243,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let way = in.world - view.world_position;
     let steps = mat2x2(dpdx(position), dpdy(position));
     let there = reached_at(position);
+    let clear = clearness(position);
 
     if is_topographic() {
         let ground = on_topographic_map(position, footprint, steps);
@@ -250,6 +251,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         color = with_regions(color, position, footprint, steps);
         color = with_range(color, there);
         color = through_air(color, way, look.sun, look.air);
+        color = mix(mist(way, look.sun, look.air), color, clear);
         return vec4(under_brush(color, position), 1.0);
     }
 
@@ -274,5 +276,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     color = with_regions(color, position, footprint, steps);
     color = with_range(color, there);
     color = through_air(color, way, look.sun, look.air);
+    color = mix(mist(way, look.sun, look.air), color, clear);
     return vec4(under_brush(color, position), 1.0);
 }

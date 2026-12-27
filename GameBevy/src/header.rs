@@ -1,11 +1,13 @@
 //! The bar along the top of the window. It has the player's country on the left, the day in the
 //! middle, and the newsreel on the right. If there is something wrong, it says so next to that. A
-//! click on the country says more about it, and about the others.
+//! click on the country says more about it, and about the others. During a battle, there is
+//! something else in it (`battle.rs`).
 
 use bevy::{prelude::*, text::LineBreak};
 use world_view_bevy::widgets::{PAPER, WARNING, bold, header, text};
 
 use crate::{
+    battle::NotInBattle,
     colors::CountryColor,
     country_dialog::{CountryDialogPlugin, spawn_opener},
     day_menu::{DayMenuPlugin, spawn_day_menu},
@@ -88,7 +90,8 @@ fn spawn_header(mut commands: Commands) {
         (whole, TextLayout::linebreak(LineBreak::NoWrap))
     };
     commands.spawn(header(HEIGHT)).with_children(|header| {
-        header.spawn((Nation, nation)).with_children(|nation| {
+        let nation = (Nation, NotInBattle, nation);
+        header.spawn(nation).with_children(|nation| {
             spawn_opener(nation, |pill| {
                 pill.spawn((NationFlag, small_flag(CountryColor::numbered(0), 13.0)));
                 let name = (NationName, bold("", 13.0, PAPER), line());
@@ -97,9 +100,9 @@ fn spawn_header(mut commands: Commands) {
         });
         // In a narrow window, the calendar is in front of the news.
         header
-            .spawn((middle, Pickable::IGNORE, ZIndex(1)))
+            .spawn((NotInBattle, middle, Pickable::IGNORE, ZIndex(1)))
             .with_children(spawn_day_menu);
-        header.spawn(end).with_children(|end| {
+        header.spawn((NotInBattle, end)).with_children(|end| {
             end.spawn(cut)
                 .with_child((Warning, text("", 13.0, WARNING), line()));
             spawn_newsreel(end);

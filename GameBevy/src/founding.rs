@@ -592,6 +592,7 @@ pub mod tests {
 
     use super::*;
     use crate::{
+        battle::BattlePlugin,
         building_signs::BuildingSignsPlugin,
         claims::ClaimsPlugin,
         country_areas::CountryAreasPlugin,
@@ -651,7 +652,7 @@ pub mod tests {
             .add_plugins((MapPlugin, TownsPlugin, CountryAreasPlugin))
             .add_plugins((PeoplePlugin, ClaimsPlugin, BuildingSignsPlugin))
             .add_plugins((FoundingPlugin, DialogsPlugin, PalettePlugin))
-            .add_plugins((RadialPlugin, DraggingPlugin));
+            .add_plugins((RadialPlugin, DraggingPlugin, BattlePlugin));
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut()
             .spawn((Minimap, RelativeCursorPosition::default(), Node::default()));

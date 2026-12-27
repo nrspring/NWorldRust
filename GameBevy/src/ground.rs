@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use world_view_bevy::{
     map::{Landform, SHORE, Terrain, WorldMap},
-    region::RegionKind,
+    region::{RegionId, RegionKind},
 };
 
 /// How many map pixels with trees a region has at least that has woods. A few trees somewhere don't
@@ -124,11 +124,14 @@ fn mixed(map: &WorldMap, place: Vec2, number: impl Fn(usize) -> f32) -> f32 {
 
 /// The region there. Only land counts, because nothing else can belong to a country.
 pub fn region_at(map: &WorldMap, place: Vec2) -> Option<u16> {
-    if !is_on_map(map, place) {
-        return None;
-    }
-    let region = map.region_at(index_at(map, place))?;
+    let region = any_region_at(map, place)?;
     (region.kind() == RegionKind::Land).then_some(region.raw())
+}
+
+/// The region there, which can also be a part of the sea.
+pub fn any_region_at(map: &WorldMap, place: Vec2) -> Option<RegionId> {
+    let region = || map.region_at(index_at(map, place));
+    is_on_map(map, place).then(region).flatten()
 }
 
 /// The middle of every region on land, as a map position. That isn't always in the region.

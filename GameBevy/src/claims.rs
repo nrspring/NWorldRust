@@ -14,6 +14,7 @@ use world_view_bevy::{
 };
 
 use crate::{
+    battle::PutAway,
     cards::{spawn_buttons, spawn_low_card, spawn_low_title},
     colors::CountryColor,
     day::{Country, Day},
@@ -55,7 +56,8 @@ impl Plugin for ClaimsPlugin {
                     .run_if(resource_exists::<Game>)
                     .run_if(resource_exists::<WorldMap>),
             )
-            .add_observer(answer);
+            .add_observer(answer)
+            .add_observer(put_away);
     }
 }
 
@@ -175,6 +177,13 @@ fn ask(
     }
     if let (Some(card), Some((_, unit, country))) = (card.filter(|_| !is_there), wanted) {
         spawn_question(&mut commands, card, unit.name, country);
+    }
+}
+
+/// The questions are asked again after the battle.
+fn put_away(_: On<PutAway>, cards: Query<Entity, With<Card>>, mut commands: Commands) {
+    for card in &cards {
+        commands.entity(card).despawn();
     }
 }
 

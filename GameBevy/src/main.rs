@@ -9,6 +9,9 @@ mod aim;
 mod alert;
 mod armies;
 mod army_drop;
+mod battle;
+mod battle_lines;
+mod battle_scene;
 mod blur;
 mod build_dialog;
 mod building_dialog;
@@ -41,6 +44,7 @@ mod ground;
 mod header;
 mod ids;
 mod json;
+mod meetings;
 mod menus;
 mod moves;
 mod mustering;
@@ -82,6 +86,7 @@ mod walks;
 mod wear;
 
 use alert::AlertPlugin;
+use battle::BattlePlugin;
 use bevy::prelude::*;
 use blur::BlurPlugin;
 use building_signs::BuildingSignsPlugin;
@@ -125,7 +130,7 @@ fn main() {
                 FoundingPlugin,
                 DialogsPlugin,
                 PalettePlugin,
-                (RadialPlugin, DraggingPlugin),
+                (RadialPlugin, DraggingPlugin, BattlePlugin),
                 (BlurPlugin, AlertPlugin, PinsPlugin),
             ),
             OpeningPlugin {

@@ -22,6 +22,10 @@ pub const SEA_LEVEL: Elevation = 0;
 /// The elevation of the lowest land.
 pub const LOWEST_LAND: Elevation = 1;
 
+/// How high the lowest snow usually is, as a share of the square root of the map's area. That makes
+/// it the same mountains that have snow on them on small and on large maps.
+const SNOW_LINE: f32 = 0.0155;
+
 /// What `Relief::fresh` says about a pixel that is far from any lake or river.
 pub const DRY: u8 = 0;
 
@@ -419,6 +423,8 @@ pub struct WorldMap {
     /// Up to which distance from land water is shallow, for each width.
     reaches: [u16; 256],
     regions: Arc<RegionMap>,
+    /// From which height on there is snow, in map pixels.
+    snow_line: f32,
 }
 
 impl WorldMap {
@@ -449,6 +455,7 @@ impl WorldMap {
             widths_seed: None,
             reaches: [0; 256],
             regions: Arc::default(),
+            snow_line: SNOW_LINE * (pixels as f32).sqrt(),
         }
     }
 
@@ -682,6 +689,16 @@ impl WorldMap {
     pub fn set_regions(&mut self, regions: Arc<RegionMap>) {
         assert!(regions.is_empty() || regions.ids().len() == self.elevations.len());
         self.regions = regions;
+    }
+
+    /// From which height on there is snow in the mountains, in map pixels.
+    pub fn snow_line(&self) -> f32 {
+        self.snow_line
+    }
+
+    /// Changes that for a map whose land isn't as high as usual for its size.
+    pub fn set_snow_line(&mut self, height: f32) {
+        self.snow_line = height;
     }
 
     /// Whether there is land on a pixel, generated or painted. Lakes and rivers are on land.

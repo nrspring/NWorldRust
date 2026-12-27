@@ -51,10 +51,6 @@ pub const SUN: Vec3 = Vec3::new(-0.6, 0.55, -0.58);
 /// How much light there is where the sun doesn't shine, compared to straight below it.
 pub const SHADE: f32 = 0.45;
 
-/// How high the lowest snow is, as a share of the square root of the map's area. That makes it
-/// the same mountains that have snow on them on small and on large maps.
-const SNOW_LINE: f32 = 0.0155;
-
 /// How steep the ground is where snow begins to slide off, and where there isn't any left.
 const BARE: (f32, f32) = (1.2, 2.0);
 
@@ -239,11 +235,6 @@ pub fn step_height() -> f32 {
 /// How high a pixel is according to its ground code, in map pixels. The sea is at 0.
 pub fn drawn_height(elevation: Elevation) -> f32 {
     f32::from(elevation.max(0) / ELEVATIONS_PER_STEP) * step_height()
-}
-
-/// From which height on there is snow, in map pixels.
-pub fn snow_line(map: Vec2) -> f32 {
-    SNOW_LINE * map.element_product().sqrt()
 }
 
 fn draw_map(
@@ -720,7 +711,7 @@ impl<'a> Ground<'a> {
             row: row(y),
             north: row(y.saturating_sub(1)),
             south: row((y + 1).min(map.height() - 1)),
-            snow_line: snow_line(map.size()) * ELEVATIONS_PER_PIXEL,
+            snow_line: map.snow_line() * ELEVATIONS_PER_PIXEL,
         }
     }
 

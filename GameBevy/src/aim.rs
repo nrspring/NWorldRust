@@ -15,6 +15,7 @@ use world_view_bevy::{
 
 use crate::{
     army_drop,
+    battle::PutAway,
     buildings::{self, Surroundings},
     day::Day,
     destroying::Destroying,
@@ -47,6 +48,7 @@ pub struct AimPlugin;
 impl Plugin for AimPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Aim>()
+            .add_observer(|_: On<PutAway>, mut mark: ResMut<Mark>| mark.0 = None)
             .configure_sets(
                 Update,
                 (Aiming::Ask, Aiming::Aim, Aiming::Click, Aiming::Show)

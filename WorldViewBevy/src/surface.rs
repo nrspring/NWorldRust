@@ -31,7 +31,7 @@ use crate::{
     picture::{
         self, COLD_FOREST, DEEP_FRESH_WATER, DEEP_FROM, DESERT, DESERT_HILLS, DESERT_ROCK,
         DRY_FOREST, FOREST, MapPictures, SHADE, SNOW, SNOWY_HILLS, STEPPE, SUN, TUNDRA,
-        color_of_mineral, color_of_region, snow_line, step_height,
+        color_of_mineral, color_of_region, step_height,
     },
     range_view::RangePicture,
     region::{RegionKind, RegionMap},
@@ -128,6 +128,7 @@ struct Look {
     contours: f32,
     range_corner: Vec2,
     range_size: Vec2,
+    only_region: u32,
 }
 
 impl Look {
@@ -135,6 +136,7 @@ impl Look {
         viewpoint: &Viewpoint,
         mark: Mark,
         window_scale: f32,
+        snow_line: f32,
         (regions, view): (&RegionMap, &RegionView),
         topography: &Topography,
         range: Rect,
@@ -156,7 +158,7 @@ impl Look {
             shade: SHADE,
             size: map,
             step_height: step_height(),
-            snow_line: snow_line(map),
+            snow_line,
             brush_center: mark.0.map_or(Vec2::ZERO, |mark| mark.center),
             brush_reach: mark.0.map_or(0.0, |mark| mark.reach),
             brush_square: match mark.0.map(|mark| mark.shape) {
@@ -201,9 +203,10 @@ impl Look {
             }),
             region_widths: RegionKind::ALL.map(|kind| regions.width(kind)).into(),
             region_owners: if has_owners { 1.0 } else { 0.0 },
-            contours: topography.contours(map),
+            contours: topography.contours(snow_line),
             range_corner: range.min,
             range_size: range.size(),
+            only_region: view.only.map_or(0, |region| region.raw().into()),
         }
     }
 }
@@ -335,6 +338,7 @@ fn tile_mesh() -> Mesh {
 
 /// Keeps the material for something up to date with the pictures, the air and the brush.
 pub fn show_look<T: OnMap>(
+    map: Res<WorldMap>,
     pictures: Res<MapPictures>,
     viewpoint: Res<Viewpoint>,
     window: Single<&Window, With<PrimaryWindow>>,
@@ -349,6 +353,7 @@ pub fn show_look<T: OnMap>(
         &viewpoint,
         *mark,
         window.scale_factor(),
+        map.snow_line(),
         regions,
         &topography,
         range.area,

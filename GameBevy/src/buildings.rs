@@ -173,6 +173,16 @@ pub fn color_in(day: &Day, region: Option<u16>) -> TeamColor {
     TeamColor(owner.map_or(NOBODY, |it| it.color.into()))
 }
 
+/// A building on the map, as it stands there. It can be larger than usual, by this factor.
+pub fn standing(building: &Building, day: &Day, growth: f32) -> impl Bundle {
+    let mut model = model_of(building);
+    model.size *= growth;
+    let mut ground = footprint(building.kind, building.place());
+    ground.reach *= growth;
+    let color = color_in(day, Some(building.region));
+    (model, color, ground, MakesRoom)
+}
+
 /// The ground that one at a place needs, even while it isn't that large yet.
 fn footprint(kind: BuildingKind, center: Vec2) -> Footprint {
     Footprint {
@@ -201,13 +211,7 @@ fn show_structures(
     }
     let missing = day.buildings.iter().filter(|it| !there.contains(&it.id));
     for building in missing {
-        commands.spawn((
-            Structure(building.id),
-            model_of(building),
-            color_in(day, Some(building.region)),
-            footprint(building.kind, building.place()),
-            MakesRoom,
-        ));
+        commands.spawn((Structure(building.id), standing(building, day, 1.0)));
     }
 }
 
@@ -449,7 +453,7 @@ pub fn can_stay(map: &WorldMap, building: &Building) -> bool {
 }
 
 /// Whether one takes something from a deposit.
-fn stands_on(building: &Building, deposit: &Deposit) -> bool {
+pub fn stands_on(building: &Building, deposit: &Deposit) -> bool {
     // Places are rounded.
     const TOLERANCE: f32 = 0.1;
 

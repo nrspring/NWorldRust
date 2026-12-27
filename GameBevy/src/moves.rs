@@ -16,6 +16,7 @@ use world_view_bevy::{
 
 use crate::{
     aim::Ring,
+    battle::PutAway,
     buildings::Structure,
     day::Day,
     game::Game,
@@ -44,6 +45,7 @@ impl Plugin for MovesPlugin {
             resource_changed::<Selected>.or_eager(resource_exists_and_changed::<Game>);
         app.add_plugins(WalksPlugin)
             .init_resource::<Travel>()
+            .add_observer(put_away)
             .add_systems(
                 Update,
                 find_reach
@@ -116,6 +118,11 @@ impl Built<'_, '_> {
                 .collect(),
         }
     }
+}
+
+fn put_away(_: On<PutAway>, mut travel: ResMut<Travel>, mut view: ResMut<RangeView>) {
+    *travel = Travel::default();
+    view.0 = None;
 }
 
 fn find_reach(

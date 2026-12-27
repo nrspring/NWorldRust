@@ -1,5 +1,6 @@
 //! The small map in the lower right corner, with a red outline around the visible area. That is
-//! wider at the far end while the view is tilted.
+//! wider at the far end while the view is tilted. It isn't there while the map is about a single
+//! region, because that is small enough without it.
 
 use bevy::{prelude::*, ui::RelativeCursorPosition};
 
@@ -8,6 +9,7 @@ use crate::{
     camera::Viewpoint,
     map::WorldMap,
     picture::MapPictures,
+    region_view::RegionView,
     topography::{self, Topography},
     widgets::{Footer, bar_height},
 };
@@ -104,6 +106,7 @@ fn show_map(
     map: Res<WorldMap>,
     pictures: Res<MapPictures>,
     topography: Res<Topography>,
+    regions: Res<RegionView>,
     mut images: ResMut<Assets<Image>>,
     mut frame: Single<&mut Node, (With<Frame>, Without<Minimap>)>,
     minimap: Single<(&mut Node, &mut ImageNode), With<Minimap>>,
@@ -117,7 +120,10 @@ fn show_map(
         true => images.add(topography::small_picture(&map, (2.0 * size).as_uvec2())),
         false => pictures.colors.clone(),
     };
-    frame.display = Display::Flex;
+    frame.display = match regions.only {
+        None => Display::Flex,
+        Some(_) => Display::None,
+    };
 }
 
 /// The size of the minimap in window pixels.

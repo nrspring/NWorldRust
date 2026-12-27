@@ -63,21 +63,11 @@ impl Crossing {
     /// The bridge that goes in some direction over the water at a place. There is none if the
     /// water is too wide there, or if there is no solid ground behind it.
     pub fn straight(land: &RoadLand, water: Vec2, ahead: Vec2) -> Option<Self> {
-        let there = shore(land, water, ahead)?;
-        let back = shore(land, water, -ahead)?;
-        let width = there + back;
-        if !(0.1..LONGEST).contains(&width) {
-            return None;
-        }
-        let crossing = Self {
-            middle: water + (there - back) / 2.0 * ahead,
-            ahead,
-            width,
-            reach: arches_over(width).iter().map(|it| it.length()).sum::<f32>() / 2.0,
-        };
+        let crossing = Self::over(land, water, ahead, LONGEST)?;
+        let width = crossing.width;
         let sides = [ahead.perp(), -ahead.perp()];
         let is_bay = |side: Vec2| {
-            let on = shore(land, crossing.middle, side);
+            let on = shore(land, crossing.middle, side, LONGEST);
             on.is_some_and(|on| on < GOES_ON * width)
         };
         if sides.into_iter().any(is_bay) {
@@ -94,6 +84,21 @@ impl Crossing {
         let [from, to] = [from, to].map(|end| land.height_at(end));
         let is_even = (from - to).abs() < UNEVEN && from.max(to) - water < HIGHEST;
         is_even.then_some(crossing)
+    }
+
+    /// The same without asking whether anybody would build one there. The water only has to be less
+    /// wide than this, in map pixels.
+    pub fn over(land: &RoadLand, water: Vec2, ahead: Vec2, longest: f32) -> Option<Self> {
+        let there = shore(land, water, ahead, longest)?;
+        let back = shore(land, water, -ahead, longest)?;
+        let width = there + back;
+        let crossing = Self {
+            middle: water + (there - back) / 2.0 * ahead,
+            ahead,
+            width,
+            reach: arches_over(width).iter().map(|it| it.length()).sum::<f32>() / 2.0,
+        };
+        (0.1..longest).contains(&width).then_some(crossing)
     }
 
     /// The best bridge in about this direction and close to a place. `is_fine` says whether there
@@ -250,7 +255,7 @@ fn arches_over(width: f32) -> Vec<Arch> {
 pub fn is_too_wide(land: &RoadLand, water: Vec2) -> bool {
     let mut directions = (0..DIRECTIONS).map(direction);
     directions.all(|ahead| {
-        let ways = [ahead, -ahead].map(|ahead| shore(land, water, ahead));
+        let ways = [ahead, -ahead].map(|ahead| shore(land, water, ahead, LONGEST));
         let [Some(there), Some(back)] = ways else {
             return true;
         };
@@ -263,9 +268,9 @@ fn direction(number: usize) -> Vec2 {
 }
 
 /// How far it is from a place in the water to the shore, unless that is too far.
-fn shore(land: &RoadLand, water: Vec2, ahead: Vec2) -> Option<f32> {
+fn shore(land: &RoadLand, water: Vec2, ahead: Vec2, longest: f32) -> Option<f32> {
     let mut way = 0.0;
-    while way < LONGEST {
+    while way < longest {
         // The shore can't be closer than that in any direction, or not by much.
         let inside = land.inside_fresh(water + way * ahead);
         if inside < 0.02 {

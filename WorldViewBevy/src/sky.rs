@@ -1,5 +1,6 @@
 //! The open sea around the map and the sky above it. From straight above, neither shows, and
-//! the map lies on a plain backdrop.
+//! the map lies on a plain backdrop. A map that is about a single region has mist around it instead
+//! of the sea.
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
@@ -17,6 +18,7 @@ use crate::{
     grid::smooth_step,
     map::Terrain,
     picture::{SUN, color},
+    region_view::RegionView,
     topography::Topography,
 };
 
@@ -64,6 +66,7 @@ pub struct Air {
     clear: f32,
     sight: f32,
     gray: f32,
+    backdrop: Vec3,
 }
 
 impl Air {
@@ -77,6 +80,7 @@ impl Air {
             clear: distance,
             sight: SIGHT * map.element_product().sqrt(),
             gray: 0.0,
+            backdrop: linear(BACKDROP),
         }
     }
 
@@ -91,8 +95,8 @@ impl Air {
 struct Surroundings {
     air: Air,
     sun: Vec3,
-    backdrop: Vec3,
     sea: Vec3,
+    mist: f32,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -155,8 +159,8 @@ fn spawn_sky(
             around: Surroundings {
                 air: Air::new(Vec2::ONE, 0.0, 1.0),
                 sun: SUN,
-                backdrop: linear(BACKDROP),
                 sea: linear_color(Terrain::DeepWater) * SEA_AROUND,
+                mist: 0.0,
             },
         })),
         NoFrustumCulling,
@@ -166,17 +170,19 @@ fn spawn_sky(
 fn show_air(
     viewpoint: Res<Viewpoint>,
     topography: Res<Topography>,
+    regions: Res<RegionView>,
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
     let air = topography.air(&viewpoint);
+    let mist = if regions.only.is_some() { 1.0 } else { 0.0 };
     let outdated: Vec<_> = materials
         .iter()
-        .filter(|(_, material)| material.around.air != air)
+        .filter(|(_, it)| (it.around.air, it.around.mist) != (air, mist))
         .map(|(id, _)| id)
         .collect();
     for id in outdated {
         if let Some(mut material) = materials.get_mut(id) {
-            material.around.air = air;
+            (material.around.air, material.around.mist) = (air, mist);
         }
     }
 }

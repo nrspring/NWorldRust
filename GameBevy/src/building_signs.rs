@@ -16,6 +16,7 @@ use world_view_bevy::{
 
 use crate::{
     alert::{self, Alert},
+    battle::PutAway,
     buildings::{Structure, color_in},
     cards::column,
     day::{Building, BuildingKind, BuildingSize, Day},
@@ -47,6 +48,7 @@ pub struct BuildingSignsPlugin;
 impl Plugin for BuildingSignsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Signs>()
+            .add_observer(|_: On<PutAway>, mut signs: ResMut<Signs>| signs.0.clear())
             .add_systems(Startup, spawn_layer)
             .add_systems(
                 Update,
