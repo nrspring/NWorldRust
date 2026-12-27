@@ -484,6 +484,7 @@ fn color_buttons(
                 LINE.with_alpha(0.06),
                 MUTED.with_alpha(0.5),
             ),
+            Look::Quiet if lit => (MUTED.with_alpha(0.22), BRASS, PAPER),
             Look::Quiet if pressed => (MUTED.with_alpha(0.05), LINE, PAPER),
             Look::Quiet if hovered => (MUTED.with_alpha(0.22), LINE, PAPER),
             Look::Quiet => (MUTED.with_alpha(0.12), LINE, PAPER),

@@ -30,6 +30,14 @@ macro_rules! ids {
 #[serde(transparent)]
 pub struct SomeId(Uuid);
 
+impl SomeId {
+    /// The beginning of it, which is enough to tell a few things apart.
+    pub fn short(self) -> String {
+        let id = self.0.simple().to_string();
+        id.chars().take(8).collect()
+    }
+}
+
 ids!(
     CountryId,
     TitleTypeId,
@@ -37,6 +45,8 @@ ids!(
     CityId,
     BridgeId,
     BuildingId,
+    TroopId,
+    ShipId,
 );
 
 /// A number that is different every time.

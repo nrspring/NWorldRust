@@ -1,5 +1,5 @@
-//! Shows people on their way. In the saved game, they are at their goal at once. On the map, their
-//! figure walks there, over bridges as well.
+//! Shows units on their way. In the saved game, they are at their goal at once. On the map, their
+//! figure walks or sails there, over bridges as well.
 
 use std::f32::consts::{PI, TAU};
 

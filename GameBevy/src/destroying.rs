@@ -1,9 +1,11 @@
-//! Destroying what is on the map: roads, paths, bridges, buildings and cities. `build_dialog.rs`
-//! begins with it. What the cursor is on turns red, or gets a red ring around it, and a click
-//! destroys that. It goes on until the player ends it.
+//! Destroying what is on the map: roads, paths, bridges, buildings and cities. Troops are disbanded
+//! in the same way, and ships are scrapped. `build_dialog.rs` begins with it. What the cursor is on
+//! turns red, or gets a red ring around it, and a click destroys that. It goes on until the player
+//! ends it.
 //!
-//! Roads and bridges are gone at once, together with the roads that need the bridge. Buildings are
-//! harder to replace, so a dialog asks about them first. `day.rs` says who can destroy what.
+//! Roads and bridges are gone at once, together with the roads that need the bridge. Everything
+//! else is harder to replace, so a dialog asks about it first. `day.rs` says who can destroy what,
+//! and `units.rs` who can disband troops.
 
 use bevy::{ecs::system::SystemParam, prelude::*, ui_widgets::Activate};
 use world_view_bevy::{
@@ -27,10 +29,12 @@ use crate::{
     founding::{Founding, Step},
     game::Game,
     ids::{BridgeId, BuildingId, CityId},
+    production::Order,
     radial::Subjects,
     roads::{SavedBridge, SavedRoads},
     subject::Subject,
     towns::Town,
+    units::Unit,
 };
 
 /// How far the ring around a city is from its buildings, in map pixels, and how small a ring can be
@@ -62,6 +66,8 @@ impl Plugin for DestroyingPlugin {
 enum Target {
     City(CityId),
     Building(BuildingId),
+    /// A troop or a ship.
+    Unit(Unit),
     Bridge(BridgeId),
     Road(day::Road),
 }
@@ -71,12 +77,13 @@ impl Target {
         match subject {
             Subject::City(id) => Some(Self::City(id)),
             Subject::Building(id) => Some(Self::Building(id)),
-            Subject::Person(_) => None,
+            Subject::Unit(Unit::Person(_)) => None,
+            Subject::Unit(unit) => Some(Self::Unit(unit)),
         }
     }
 
     fn is_asked_about(self) -> bool {
-        matches!(self, Self::City(_) | Self::Building(_))
+        matches!(self, Self::City(_) | Self::Building(_) | Self::Unit(_))
     }
 }
 
@@ -88,7 +95,7 @@ struct Doomed {
     entity: Option<Entity>,
     /// The roads that there is no way for without this bridge.
     lost: Vec<day::Road>,
-    /// The middle of the building and how far it reaches.
+    /// The middle of the building or the unit, and how far it reaches.
     ring: Option<(Vec2, Ring)>,
 }
 
@@ -97,6 +104,7 @@ impl Doomed {
         match self.target {
             Target::City(id) => day.destroy_city(id),
             Target::Building(id) => day.destroy_building(id),
+            Target::Unit(unit) => day.dismiss(unit),
             Target::Bridge(id) => day.destroy_bridge(id, &self.lost),
             Target::Road(road) => day.destroy_road(road),
         }
@@ -108,6 +116,10 @@ impl Doomed {
             Target::City(id) => format!("Destroys {}", day.city(id)?.name),
             Target::Building(id) => {
                 format!("Destroys this {}", day.building(id)?.kind.noun())
+            }
+            Target::Unit(unit) => {
+                let verb = if is_ship(unit) { "Scraps" } else { "Disbands" };
+                format!("{verb} {}", day.unit(unit)?.name)
             }
             Target::Road(road) => format!("Destroys this {}", noun(&[road])),
             Target::Bridge(_) => match self.lost.len() {
@@ -145,13 +157,13 @@ impl Destroying {
         self.doomed.as_ref().filter(|_| self.trouble.is_none())
     }
 
-    /// The place of the building that a click would destroy.
+    /// The place of the building or the unit that a click would destroy.
     pub fn ring(&self) -> Option<(Vec2, Ring)> {
         self.possible()?.ring
     }
 }
 
-/// Marks the dialog that asks whether the player really wants to destroy a building.
+/// Marks the dialog that asks whether the player really wants to destroy something.
 #[derive(Component)]
 struct Question;
 
@@ -169,9 +181,10 @@ struct Built<'w, 's> {
 impl Built<'_, '_> {
     /// What the cursor is on, and the road or bridge on the map for that.
     fn target_at(&self, cursor: Vec2, plans: &RoadPlans) -> Option<(Target, Option<Entity>)> {
-        let building = self.subjects.built_at(cursor).and_then(Target::from);
-        if let Some(building) = building {
-            return Some((building, None));
+        let unit = self.subjects.unit_at(cursor).and_then(Target::from);
+        let building = || self.subjects.built_at(cursor).and_then(Target::from);
+        if let Some(target) = unit.or_else(building) {
+            return Some((target, None));
         }
         let bridges = self.bridges.iter().map(|it| (it.0, it.1));
         let bridge = bridge_building::nearest(bridges, cursor, &self.viewpoint, &self.map);
@@ -215,9 +228,17 @@ impl Built<'_, '_> {
                 let reach = buildings::reach(building.kind);
                 Some((building.place(), ring(reach)))
             }
+            Target::Unit(unit) => {
+                let reach = if is_ship(unit) { 1.2 } else { 0.42 };
+                Some((day.unit(unit)?.place?, ring(reach)))
+            }
             Target::Bridge(_) | Target::Road(_) => None,
         }
     }
+}
+
+fn is_ship(unit: Unit) -> bool {
+    matches!(unit, Unit::Ship(_))
 }
 
 /// Finds out what the cursor is on. While the dialog asks about something, that stays the same.
@@ -312,7 +333,7 @@ fn mark(
     }
 }
 
-/// What the dialog asks about a building, what there is to know before that, and the color of the
+/// What the dialog asks about something, what there is to know before that, and the color of the
 /// flag on it.
 fn question_about(target: Target, day: &Day) -> Option<(String, String, Option<CountryColor>)> {
     match target {
@@ -341,10 +362,36 @@ fn question_about(target: Target, day: &Day) -> Option<(String, String, Option<C
                     format!("It is a {now} one. Another one would be {first} again.")
                 }
             };
+            let words = match building.work.map(|it| it.order) {
+                Some(Order::Training { .. }) => {
+                    format!("The militia in it won't get any further training. {words}")
+                }
+                Some(Order::Ship { kind, .. }) => {
+                    format!("The {} in it will be lost. {words}", kind.noun())
+                }
+                None => words,
+            };
             let owner = day.owner_of(building.region);
             let color = owner.map(|it| it.color);
             let question = format!("Destroy this {}?", building.kind.noun());
             Some((question, words, color))
+        }
+        Target::Unit(unit) => {
+            let info = day.unit(unit)?;
+            let color = day.country_by(info.country).map(|it| it.color);
+            let (name, what) = (info.name, &info.what);
+            Some(match is_ship(unit) {
+                true => (
+                    format!("Scrap {name}?"),
+                    format!("This {} will be gone.", what.to_lowercase()),
+                    color,
+                ),
+                false => (
+                    format!("Disband {name}?"),
+                    format!("Its {what} will be gone. They don't go back to their city."),
+                    color,
+                ),
+            })
         }
         Target::Bridge(_) | Target::Road(_) => None,
     }
@@ -371,8 +418,13 @@ fn ask(commands: &mut Commands, target: Target, day: &Day) {
             row.spawn(button(Look::Quiet))
                 .with_child(text("Keep it", 14.0, PAPER))
                 .observe(|_: On<Activate>, mut commands: Commands| commands.trigger(Close));
+            let caption = match target {
+                Target::Unit(unit) if is_ship(unit) => "Scrap it",
+                Target::Unit(_) => "Disband it",
+                _ => "Destroy it",
+            };
             row.spawn(button(Look::Danger))
-                .with_child(bold("Destroy it", 14.0, INK))
+                .with_child(bold(caption, 14.0, INK))
                 .observe(destroy);
         });
     });
@@ -696,6 +748,9 @@ mod tests {
         app.update();
         click_at(&mut app, place);
         assert_eq!(said(&app), (String::new(), String::new()));
-        assert_eq!(Target::from(Subject::Person(day(&app).people[0].id)), None);
+        assert_eq!(
+            Target::from(Subject::Unit(Unit::Person(day(&app).people[0].id))),
+            None
+        );
     }
 }

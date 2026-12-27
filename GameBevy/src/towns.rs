@@ -77,12 +77,12 @@ pub struct NameSign {
 fn spawn_towns(
     game: Res<Game>,
     map: Res<WorldMap>,
-    mut towns: Query<(Entity, &Town, &mut NameSign)>,
+    mut towns: Query<(Entity, &Town, &mut cities::City, &mut NameSign)>,
     mut homeless: ResMut<Homeless>,
     mut commands: Commands,
 ) {
     let day = game.day();
-    for (entity, Town(id), _) in &towns {
+    for (entity, Town(id), ..) in &towns {
         if day.city(*id).is_none() {
             commands.entity(entity).despawn();
         }
@@ -94,8 +94,12 @@ fn spawn_towns(
             name: city.name.clone(),
             color: owner.map_or(CountryColor::numbered(9), |it| it.color),
         };
-        if let Some((.., mut before)) = towns.iter_mut().find(|it| it.1.0 == city.id) {
+        if let Some((_, _, mut on_map, mut before)) = towns.iter_mut().find(|it| it.1.0 == city.id)
+        {
             before.set_if_neq(sign);
+            if on_map.population != city.population {
+                on_map.population = city.population;
+            }
             continue;
         }
         let Some(on_map) = cities::City::new(&map, city.place(), city.seed, city.population) else {

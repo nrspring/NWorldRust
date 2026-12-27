@@ -51,6 +51,21 @@ impl Date {
         }
     }
 
+    /// The day that comes this many days after it.
+    pub fn later(self, days: u32) -> Self {
+        (0..days).fold(self, |date, _| date.next())
+    }
+
+    /// How many days it is until another one. That is 0 if it isn't after this one.
+    pub fn days_until(self, other: Self) -> u32 {
+        let number = |date: Self| {
+            let months = u64::from(date.year) * u64::from(MONTHS_PER_YEAR) + u64::from(date.month);
+            months * u64::from(DAYS_PER_MONTH) + u64::from(date.day)
+        };
+        let days = number(other).saturating_sub(number(self));
+        days.try_into().unwrap_or(u32::MAX)
+    }
+
     /// What the file of this day is called. In the order of their names, files are in the order of
     /// their days.
     pub fn file_name(self) -> String {

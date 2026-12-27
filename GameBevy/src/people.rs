@@ -1,7 +1,6 @@
-//! The people of the saved game on the map, with their names over them while they are near
-//! enough. When the cursor is on somebody's figure, it says who that is and what they are.
-
-use std::f32::consts::PI;
+//! The units of the saved game on the map: individuals, troops and ships. While they are near
+//! enough, their names are over them. When the cursor is on one of the figures, it says who that is
+//! and what they are.
 
 use bevy::{prelude::*, text::LineBreak};
 use world_view_bevy::widgets::WithTheMap;
@@ -19,21 +18,15 @@ use world_view_bevy::{
 use crate::{
     aim::Aiming,
     colors::CountryColor,
-    day::{Day, Person},
+    day::Day,
     flag::{Cloth, small_flag},
     game::Game,
-    ids::PersonId,
     radial::{Selected, Taken},
     signs::{self, Plate, STEM, Stem, Words, free_bottom},
     subject::Subject,
+    units::{Info, Look, Unit},
     walks::Walk,
 };
-
-/// The model for all of them.
-const MODEL: &str = "individual";
-
-/// Where they look, as an angle clockwise from north. That is almost toward the player.
-const HEADING: f32 = PI + 0.4;
 
 /// How far the box with somebody's name is from their head, and from the edges of the window at
 /// least, in window pixels.
@@ -76,26 +69,26 @@ impl Plugin for PeoplePlugin {
     }
 }
 
-/// Marks the figure of somebody who is in the saved game.
+/// Marks the figure of a unit that is in the saved game.
 #[derive(Component)]
 #[require(MakesRoom)]
-pub struct Somebody(pub PersonId);
+pub struct Somebody(pub Unit);
 
-/// Somebody's figure, in the color of their country.
-pub fn figure_of(place: Vec2, color: CountryColor) -> impl Bundle {
+/// The figure of a unit, in the color of its country.
+pub fn figure_of(look: Look, place: Vec2, color: CountryColor) -> impl Bundle {
     let model = Model {
-        name: MODEL.into(),
+        name: look.model.into(),
         place,
-        heading: HEADING,
-        size: 1.0,
+        heading: look.heading,
+        size: look.size,
         lift: 0.0,
     };
     (Figure, model, TeamColor(color.into()))
 }
 
-/// The color of somebody's country.
-fn color_of(day: &Day, person: &Person) -> CountryColor {
-    let country = day.country_by(person.country);
+/// The color of a unit's country.
+pub fn color_of(day: &Day, unit: &Info) -> CountryColor {
+    let country = day.country_by(unit.country);
     country.map_or(CountryColor::numbered(9), |it| it.color)
 }
 
@@ -107,11 +100,13 @@ fn show_people(
     let day = game.day();
     let mut there = Vec::new();
     for (figure, Somebody(id), mut model, color, walk) in &mut figures {
-        let person = day.person(*id);
-        let place = person.and_then(|it| it.place).map(Vec2::from);
-        // A figure keeps the color that it begins with, so another country needs another one.
-        let has_color = person.is_some_and(|it| color.0 == color_of(day, it).into());
-        let Some(place) = place.filter(|_| has_color) else {
+        let unit = day.unit(*id);
+        let place = unit.as_ref().and_then(|it| it.place);
+        // A figure keeps the model and the color that it begins with, so there has to be another
+        // one when a militia becomes something else, or gets another country.
+        let is_same = unit
+            .is_some_and(|it| model.name == it.look.model && color.0 == color_of(day, &it).into());
+        let Some(place) = place.filter(|_| is_same) else {
             commands.entity(figure).despawn();
             continue;
         };
@@ -127,30 +122,29 @@ fn show_people(
             (model.place, model.lift) = (place, 0.0);
         }
     }
-    for person in &day.people {
-        let is_there = there.contains(&person.id);
-        if let Some(place) = person.place.filter(|_| !is_there) {
-            let figure = figure_of(place.into(), color_of(day, person));
-            commands.spawn((Somebody(person.id), figure));
+    for unit in day.units().filter(|it| !there.contains(&it.unit)) {
+        if let Some(place) = unit.place {
+            let figure = figure_of(unit.look, place, color_of(day, &unit));
+            commands.spawn((Somebody(unit.unit), figure));
         }
     }
 }
 
-/// Where the names over people are in the window, and the labels around whatever is selected.
+/// Where the names over units are in the window, and the labels around whatever is selected.
 #[derive(Resource, Default)]
 pub struct PeopleSigns(pub Vec<Rect>);
 
 /// Who the box that says what somebody is, is about at the moment.
 #[derive(Resource, Default)]
-struct Pointed(Option<PersonId>);
+struct Pointed(Option<Unit>);
 
-/// What all names of people are in. They are in front of the names of cities.
+/// What all names of units are in. They are in front of the names of cities.
 #[derive(Component)]
 struct Layer;
 
 /// The place of a name in the window, with whose it is.
 #[derive(Component)]
-pub struct Anchor(pub PersonId);
+pub struct Anchor(pub Unit);
 
 /// The place in the window over somebody's head. What it says about them is centered above it.
 #[derive(Component)]
@@ -249,23 +243,23 @@ fn show_label(
             .map(|(who, model, shape)| (who.0, model, shape));
         let (id, pose) = figure_at(figures, cursor, &viewpoint, &map)?;
         // Those with labels around them don't need it.
-        let is_selected = selected.0 == Some(Subject::Person(id));
-        let person = game.day().person(id).filter(|_| !is_selected)?;
-        Some((person, pose))
+        let is_selected = selected.0 == Some(Subject::Unit(id));
+        let unit = game.day().unit(id).filter(|_| !is_selected)?;
+        Some((unit, pose))
     });
-    let id = found.map(|(person, _)| person.id);
+    let id = found.as_ref().map(|it| it.0.unit);
     if pointed.0 != id {
         pointed.0 = id;
     }
-    let Some((person, pose)) = found else {
+    let Some((unit, pose)) = found else {
         visibility.set_if_neq(Visibility::Hidden);
         return;
     };
-    let country = game.day().country_by(person.country);
-    name.set_if_neq(Text(person.name.clone()));
+    let country = game.day().country_by(unit.country);
+    name.set_if_neq(Text(unit.name.into()));
     title.set_if_neq(Text(match country {
-        Some(country) => format!("{}  \u{b7}  {}", person.title, country.name),
-        None => person.title.clone(),
+        Some(country) => format!("{}  \u{b7}  {}", unit.what, country.name),
+        None => unit.what,
     }));
     if let Some(country) = country {
         flag.set_if_neq(Cloth(country.color));
@@ -281,7 +275,7 @@ fn show_label(
 
 fn spawn_layer(mut commands: Commands) {
     let layer = signs::layer(2);
-    commands.spawn((Name::new("Names of people"), Layer, WithTheMap, layer));
+    commands.spawn((Name::new("Names of units"), Layer, WithTheMap, layer));
 }
 
 /// Puts everybody's name over their head, those of the ones behind above those in front, so that
@@ -312,7 +306,7 @@ fn show_signs(
     let day = game.day();
     let eye = viewpoint.eye();
     // Everybody who can be seen and isn't far away, the nearest first.
-    let mut seen: Vec<(PersonId, [Vec2; 2])> = figures
+    let mut seen: Vec<(Unit, [Vec2; 2], f32)> = figures
         .iter()
         .filter_map(|(who, model, shape)| {
             let pose = Pose::new(model, shape, &viewpoint, &map);
@@ -320,15 +314,16 @@ fn show_signs(
                 && viewpoint.is_ahead(pose.feet)
                 && !is_behind_land(&map, eye, pose.head);
             let ends = [pose.feet, pose.head].map(|it| viewpoint.cursor_at(it));
-            is_seen.then_some((who.0, ends))
+            let breadth = pose.breadth * viewpoint.scale_at(pose.feet);
+            is_seen.then_some((who.0, ends, breadth))
         })
         .collect();
-    seen.sort_by(|(_, [a, _]), (_, [b, _])| b.y.total_cmp(&a.y));
+    seen.sort_by(|(_, [a, _], _), (_, [b, _], _)| b.y.total_cmp(&a.y));
     // No name is in front of anybody.
     let mut covered: Vec<Rect> = seen
         .iter()
-        .map(|(_, [feet, head])| {
-            let half = 0.2 * feet.distance(*head);
+        .map(|(_, [feet, head], breadth)| {
+            let half = 0.7 * breadth;
             Rect::new(head.x - half, head.y, head.x + half, feet.y)
         })
         .collect();
@@ -336,17 +331,17 @@ fn show_signs(
     let mut names = Vec::new();
 
     for (anchor, Anchor(id), parts, _, mut visibility) in &mut anchors {
-        let person = day.person(*id);
-        let Some(person) = person.filter(|_| figures.iter().any(|it| it.0.0 == *id)) else {
+        let unit = day.unit(*id);
+        let Some(unit) = unit.filter(|_| figures.iter().any(|it| it.0.0 == *id)) else {
             commands.entity(anchor).despawn();
             continue;
         };
-        let color = color_of(day, person);
+        let color = color_of(day, &unit);
         for part in children.iter_descendants(anchor) {
             if let Ok(mut words) = words.get_mut(part)
-                && words.0 != person.name
+                && words.0 != unit.name
             {
-                words.0.clone_from(&person.name);
+                words.0 = unit.name.into();
             }
             if let Ok(mut cloth) = cloths.get_mut(part) {
                 cloth.set_if_neq(Cloth(color));
@@ -363,7 +358,7 @@ fn show_signs(
         ));
     }
 
-    for (id, [_, head]) in &seen {
+    for (id, [_, head], _) in &seen {
         let Some((_, anchor, Some(size))) = names.iter().find(|it| it.0 == *id) else {
             continue;
         };
@@ -371,7 +366,7 @@ fn show_signs(
             continue;
         };
         // The labels around them have their name too.
-        if selected.0 == Some(Subject::Person(*id)) {
+        if selected.0 == Some(Subject::Unit(*id)) {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         }
@@ -405,12 +400,12 @@ fn show_signs(
         if names.iter().any(|it| it.0 == who.0) {
             continue;
         }
-        let Some(person) = day.person(who.0) else {
+        let Some(unit) = day.unit(who.0) else {
             continue;
         };
-        let color = color_of(day, person);
+        let color = color_of(day, &unit);
         commands.entity(*layer).with_children(|layer| {
-            signs::spawn_sign(layer, Anchor(person.id), &person.name, color);
+            signs::spawn_sign(layer, Anchor(unit.unit), unit.name, color);
         });
     }
 }

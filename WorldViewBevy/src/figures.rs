@@ -1,8 +1,8 @@
-//! Figures of people and others who stand on the map one by one.
+//! Figures of people and others who are on the map one by one, such as ships.
 //!
 //! From any height above a few houses, they would be too small to see. So they get somewhat larger
-//! the further away they are, up to a few times their size, and they lean back when they are seen
-//! from above.
+//! the further away they are, up to a few times their size. Those that stand upright also lean back
+//! when they are seen from above.
 
 use std::f32::consts::PI;
 
@@ -38,9 +38,10 @@ const ON_GROUND: f32 = 2.0;
 /// How far its head and the camera are apart at least, seen from its feet.
 const STEEPEST: f32 = 55.0 * PI / 180.0;
 
-/// How far beside the middle of a figure the cursor can be and still mean it, compared to how high
-/// it is.
-const BESIDE: f32 = 0.3;
+/// How far a figure reaches from its middle to the sides, compared to how high it is. What is
+/// longer than it is high has the other number, which is compared to how long it is.
+const BREADTH: f32 = 0.3;
+const HALF: f32 = 0.42;
 
 pub struct FiguresPlugin;
 
@@ -65,6 +66,8 @@ pub struct Figure;
 pub struct Pose {
     pub feet: Vec3,
     pub head: Vec3,
+    /// How far it reaches from its middle to the sides, in map pixels.
+    pub breadth: f32,
     /// How large it is, compared to how it was made.
     size: f32,
     /// Whether it is so far away that it has stopped growing, and gets smaller like everything
@@ -76,7 +79,12 @@ impl Pose {
     pub fn new(model: &Model, shape: &Shape, viewpoint: &Viewpoint, map: &WorldMap) -> Self {
         let feet = feet_of(model, map);
         let height = model.size * shape.max.y;
-        let lean = (STEEPEST - viewpoint.tilt()).max(0.0);
+        let length = model.size * (shape.max - shape.min).xz().max_element();
+        let is_long = length > height;
+        let lean = match is_long {
+            true => 0.0,
+            false => (STEEPEST - viewpoint.tilt()).max(0.0),
+        };
         let up = lean.cos() * Vec3::Y + lean.sin() * viewpoint.ahead();
         let needed = SMALLEST / viewpoint.scale_at(feet) / height;
         let larger = larger_at(needed);
@@ -92,9 +100,15 @@ impl Pose {
         let share = (nearer / way.length()).min(0.5);
         let larger = larger * (1.0 - share);
         let feet = feet + share * way;
+        let breadth = if is_long {
+            HALF * length
+        } else {
+            BREADTH * height
+        };
         Self {
             feet,
             head: feet + larger * height * up,
+            breadth: larger * breadth,
             size: larger * model.size,
             is_far,
         }
@@ -158,9 +172,10 @@ pub fn figure_at<'a, T>(
         .filter(|(_, pose)| {
             let [feet, head] = [pose.feet, pose.head].map(|it| viewpoint.cursor_at(it));
             let up = head - feet;
-            let share = (cursor - feet).dot(up) / up.length_squared();
+            // From straight above, both can be in the same place.
+            let share = (cursor - feet).dot(up) / up.length_squared().max(1e-3);
             let nearest = feet + share.clamp(0.0, 1.0) * up;
-            let beside = (BESIDE * up.length()).max(EASY);
+            let beside = (pose.breadth * viewpoint.scale_at(pose.feet)).max(EASY);
             nearest.distance(cursor) < beside && !is_behind_land(map, eye, pose.head)
         })
         .min_by(|(_, a), (_, b)| eye.distance(a.feet).total_cmp(&eye.distance(b.feet)))

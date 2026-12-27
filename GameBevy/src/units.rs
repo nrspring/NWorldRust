@@ -1,0 +1,278 @@
+//! What individuals, troops and ships have in common: all of them belong to a country, are
+//! somewhere on the map, and can go somewhere else. Together, they are called units.
+
+use std::{f32::consts::PI, mem};
+
+use bevy::math::Vec2;
+use world_view_bevy::map::WorldMap;
+
+use crate::{
+    day::{Day, MOVES, Person},
+    dialogs::grouped,
+    ground,
+    ids::{CountryId, PersonId, ShipId, SomeId, TroopId},
+    news::{Event, News},
+    ships::{Ship, ShipKind},
+    troops::Troop,
+};
+
+/// Where people look, as an angle clockwise from north. That is almost toward the player.
+const HEADING: f32 = PI + 0.4;
+
+/// One of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unit {
+    Person(PersonId),
+    Troop(TroopId),
+    Ship(ShipId),
+}
+
+impl From<Unit> for SomeId {
+    fn from(unit: Unit) -> Self {
+        match unit {
+            Unit::Person(id) => id.into(),
+            Unit::Troop(id) => id.into(),
+            Unit::Ship(id) => id.into(),
+        }
+    }
+}
+
+/// How somebody gets from one place to another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Means {
+    Land,
+    Water(ShipKind),
+}
+
+impl Means {
+    /// Whether somebody can be at a place who travels like that.
+    pub fn can_be_at(self, map: &WorldMap, place: Vec2) -> bool {
+        match self {
+            Self::Land => ground::check(map, place).is_ok(),
+            Self::Water(ship) => ship.can_float(map, place),
+        }
+    }
+}
+
+/// What stands for a unit on the map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub model: &'static str,
+    /// 1 is as large as it was made.
+    pub size: f32,
+    /// Where it looks when it has just come to the map.
+    pub heading: f32,
+}
+
+impl Look {
+    pub const PERSON: Self = Self::of_people("individual");
+
+    const fn of_people(model: &'static str) -> Self {
+        Self {
+            model,
+            size: 1.0,
+            heading: HEADING,
+        }
+    }
+}
+
+/// What there is to know about a unit, no matter which kind it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Info<'a> {
+    pub unit: Unit,
+    pub name: &'a str,
+    /// What they are, for example "Queen" or "500 soldiers".
+    pub what: String,
+    pub country: CountryId,
+    /// Where they are on the map, unless they aren't there.
+    pub place: Option<Vec2>,
+    /// How many moves they have left today, and how many they get for each day.
+    pub moves: f32,
+    pub all_moves: f32,
+    pub means: Means,
+    pub look: Look,
+}
+
+impl Info<'_> {
+    /// How many moves they have left today, in words.
+    pub fn moves_left(&self) -> String {
+        format!("{} of {}", self.moves.floor(), self.all_moves)
+    }
+}
+
+impl<'a> From<&'a Person> for Info<'a> {
+    fn from(person: &'a Person) -> Self {
+        Self {
+            unit: Unit::Person(person.id),
+            name: &person.name,
+            what: person.title.clone(),
+            country: person.country,
+            place: person.place.map(Vec2::from),
+            moves: person.moves,
+            all_moves: MOVES,
+            means: Means::Land,
+            look: Look::PERSON,
+        }
+    }
+}
+
+impl<'a> From<&'a Ship> for Info<'a> {
+    fn from(ship: &'a Ship) -> Self {
+        let (model, size) = ship.kind.model();
+        Self {
+            unit: Unit::Ship(ship.id),
+            name: &ship.name,
+            what: ship.kind.name().into(),
+            country: ship.country,
+            place: Some(ship.place.into()),
+            moves: ship.moves,
+            all_moves: MOVES,
+            means: Means::Water(ship.kind),
+            look: Look {
+                model,
+                size,
+                heading: ship.heading,
+            },
+        }
+    }
+}
+
+impl Day {
+    fn info_of<'a>(&self, troop: &'a Troop) -> Info<'a> {
+        let is_inside = self.training_of(troop.id).is_some();
+        Info {
+            unit: Unit::Troop(troop.id),
+            name: &troop.name,
+            what: format!("{} {}", grouped(troop.members.into()), troop.kind.noun()),
+            country: troop.country,
+            place: (!is_inside).then(|| troop.place.into()),
+            moves: troop.moves,
+            all_moves: troop.kind.moves(),
+            means: Means::Land,
+            look: Look::of_people(troop.kind.model()),
+        }
+    }
+
+    /// Everybody and everything that could be on the map.
+    pub fn units(&self) -> impl Iterator<Item = Info<'_>> {
+        let people = self.people.iter().map(Info::from);
+        let troops = self.troops.iter().map(|it| self.info_of(it));
+        people
+            .chain(troops)
+            .chain(self.ships.iter().map(Info::from))
+    }
+
+    pub fn unit(&self, unit: Unit) -> Option<Info<'_>> {
+        match unit {
+            Unit::Person(id) => self.person(id).map(Info::from),
+            Unit::Troop(id) => self.troop(id).map(|it| self.info_of(it)),
+            Unit::Ship(id) => self.ships.iter().find(|it| it.id == id).map(Info::from),
+        }
+    }
+
+    /// Says why the player can't send a unit anywhere, if that is so.
+    pub fn check_leads(&self, unit: &Info) -> Result<(), String> {
+        let country = self.country_by(unit.country);
+        match country.filter(|it| Some(it.id) != self.player) {
+            Some(country) => Err(format!(
+                "Only {} can send {} somewhere.",
+                country.name, unit.name
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Moves a unit of the player's country to another place, which takes this many of its moves.
+    /// Somebody else has to find out whether there is a way. It can also go to regions of other
+    /// countries. `heading` is where it looks when it gets there.
+    pub fn move_unit(
+        &mut self,
+        unit: Unit,
+        place: Vec2,
+        heading: f32,
+        region: Option<u16>,
+        cost: f32,
+    ) -> Result<(), String> {
+        let info = self.unit(unit).filter(|it| it.place.is_some());
+        let info = info.ok_or("There is nobody to send anywhere.")?;
+        self.check_leads(&info)?;
+        if cost > info.moves {
+            return Err(format!("{} can't get that far today.", info.name));
+        }
+        let tenths = |moves: f32| (moves * 10.0).round() / 10.0;
+        let (name, moves) = (info.name.to_owned(), tenths(cost));
+        let event = match unit {
+            Unit::Person(_) => Event::PersonMoved { name, moves },
+            Unit::Troop(_) => Event::TroopMoved { name, moves },
+            Unit::Ship(_) => Event::ShipMoved { name, moves },
+        };
+        let news = News::new(Some(info.country), event);
+        let left = tenths(info.moves - cost);
+        match unit {
+            Unit::Person(id) => {
+                for person in self.people.iter_mut().filter(|it| it.id == id) {
+                    (person.place, person.moves) = (Some(place.into()), left);
+                }
+            }
+            Unit::Troop(id) => {
+                for troop in self.troops.iter_mut().filter(|it| it.id == id) {
+                    (troop.place, troop.moves) = (place.into(), left);
+                }
+            }
+            Unit::Ship(id) => {
+                for ship in self.ships.iter_mut().filter(|it| it.id == id) {
+                    (ship.place, ship.moves) = (place.into(), left);
+                    ship.heading = (heading * 100.0).round() / 100.0;
+                }
+            }
+        }
+        self.newsreel.push(news.about(unit).in_region(region));
+        Ok(())
+    }
+
+    /// Gives a unit to another country.
+    pub fn assign_unit(&mut self, unit: Unit, country: CountryId) -> Result<(), String> {
+        if let Unit::Person(id) = unit {
+            return self.assign_person(id, country);
+        }
+        self.country_by(country)
+            .ok_or("There is no such country.")?;
+        let name = self.unit(unit).map(|it| it.name.to_owned());
+        let name = name.ok_or("There is no such unit.")?;
+        let troops = self.troops.iter_mut();
+        let troops = troops.map(|it| (Unit::Troop(it.id), &mut it.country));
+        let ships = self.ships.iter_mut();
+        let ships = ships.map(|it| (Unit::Ship(it.id), &mut it.country));
+        for (_, owner) in troops.chain(ships).filter(|it| it.0 == unit) {
+            let from = mem::replace(owner, country);
+            if from != country {
+                let name = name.clone();
+                let news = News::new(Some(country), Event::UnitChangedCountry { name, from });
+                self.newsreel.push(news.about(unit));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends a troop home or scraps a ship, which has to be the player's. Nothing comes back from
+    /// that, neither people nor coins.
+    pub fn dismiss(&mut self, unit: Unit) -> Result<(), String> {
+        let info = self.unit(unit).ok_or("There is no such unit.")?;
+        if let Some(owner) = self.country_by(info.country)
+            && Some(owner.id) != self.player
+        {
+            return Err(format!("{} belongs to {}.", info.name, owner.name));
+        }
+        let (name, what) = (info.name.to_owned(), info.what.clone());
+        let event = match unit {
+            Unit::Person(_) => return Err(format!("{name} can't be sent away.")),
+            Unit::Troop(_) => Event::TroopDisbanded { name, what },
+            Unit::Ship(_) => Event::ShipScrapped { name },
+        };
+        let news = News::new(Some(info.country), event);
+        self.newsreel.push(news.about(unit));
+        self.troops.retain(|it| Unit::Troop(it.id) != unit);
+        self.ships.retain(|it| Unit::Ship(it.id) != unit);
+        Ok(())
+    }
+}

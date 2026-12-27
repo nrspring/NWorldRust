@@ -61,14 +61,9 @@ pub fn tile() -> Node {
     }
 }
 
-/// What is on it: a picture, a name, and what there is to say about that. The tags are for whoever
-/// wants to change the picture or the words later.
-pub fn fill(
-    tile: &mut ChildSpawnerCommands,
-    (picture, picture_tag): (Handle<Image>, impl Bundle),
-    name: &str,
-    (about, about_tag): (&str, impl Bundle),
-) {
+/// What is on it: a picture, a name, and what there is to say about that. The picture is an
+/// `ImageNode`, and the last one a text. `about` makes that one.
+pub fn fill(tile: &mut ChildSpawnerCommands, picture: impl Bundle, name: &str, about: impl Bundle) {
     let image = Node {
         width: percent(100),
         aspect_ratio: Some(SHAPE),
@@ -79,9 +74,14 @@ pub fn fill(
         padding: UiRect::axes(px(11), px(9)),
         ..column(2.0)
     };
-    tile.spawn((ImageNode::new(picture), image, picture_tag));
+    tile.spawn((picture, image));
     tile.spawn(words).with_children(|words| {
         words.spawn(bold(name, 15.0, PAPER));
-        words.spawn((text(about, 12.0, MUTED), about_tag));
+        words.spawn(about);
     });
+}
+
+/// Words below the name on a tile.
+pub fn about(words: impl Into<String>) -> impl Bundle {
+    text(words, 12.0, MUTED)
 }

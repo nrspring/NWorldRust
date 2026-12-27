@@ -1,5 +1,6 @@
 //! What there is to know about a building that isn't in a city, such as a mine or a barracks. It
-//! shows all sizes, and this is where the player upgrades it to the next one.
+//! shows all sizes, and this is where the player upgrades it to the next one. `orders.rs` has the
+//! part about the military units that some of them make.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -17,6 +18,7 @@ use crate::{
     dialogs::{Close, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
     game::Game,
     ids::BuildingId,
+    orders::{self, OrdersPlugin},
     supply, tiles,
 };
 
@@ -27,6 +29,10 @@ const NARROWEST: f32 = 160.0;
 const GAP: f32 = 12.0;
 const PADDING: f32 = 24.0;
 
+/// How many tiles are next to each other in the dialog of a shipyard, and how wide those are.
+const SHIPS: usize = 3;
+const SHIP_TILE: f32 = 206.0;
+
 /// How much one can see of the pictures of other sizes, from 0 to 1.
 const FAINT: f32 = 0.5;
 
@@ -34,12 +40,14 @@ pub struct BuildingDialogPlugin;
 
 impl Plugin for BuildingDialogPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Pictures>().add_systems(
-            Update,
-            show_state
-                .run_if(any_with_component::<BuildingDialog>)
-                .run_if(resource_exists::<Game>),
-        );
+        app.init_resource::<Pictures>()
+            .add_plugins(OrdersPlugin)
+            .add_systems(
+                Update,
+                show_state
+                    .run_if(any_with_component::<BuildingDialog>)
+                    .run_if(resource_exists::<Game>),
+            );
     }
 }
 
@@ -112,9 +120,15 @@ pub fn open(
     };
     let owner = day.owner_of(building.region);
     let pictures = pictures.0.iter().filter(|it| it.0 == building.kind);
-    let count = building.kind.sizes().len() as f32;
+    let is_yard = building.kind == BuildingKind::Shipyard;
+    let sizes = building.kind.sizes().len();
+    // There are a lot of ships.
+    let (count, tile) = match is_yard {
+        true => (SHIPS, SHIP_TILE),
+        false => (sizes, TILE),
+    };
     let size = Node {
-        width: px(2.0 * PADDING + count * (TILE + GAP) - GAP),
+        width: px(2.0 * PADDING + count as f32 * (tile + GAP) - GAP),
         max_height: percent(86),
         padding: UiRect::all(px(PADDING)),
         ..column(0.0)
@@ -145,6 +159,15 @@ pub fn open(
         card.spawn(scrolling(0.0))
             .insert(list)
             .with_children(|list| {
+                if building.kind.is_military() {
+                    orders::spawn_orders(list, id);
+                    let below = Node {
+                        flex_shrink: 0.0,
+                        margin: UiRect::bottom(px(9)),
+                        ..default()
+                    };
+                    list.spawn((bold("Size", 15.0, PAPER), below));
+                }
                 list.spawn(tiles::grid(NARROWEST, GAP))
                     .with_children(|grid| {
                         for (_, size, picture) in pictures {
@@ -154,9 +177,17 @@ pub fn open(
             });
         spawn_end(card, |row| {
             spawn_close_button(row);
-            row.spawn((UpgradeButton, button(Look::Primary)))
-                .with_child((Caption, bold("", 14.0, INK)))
+            // In a shipyard, building a ship is what matters most.
+            let (look, color) = match is_yard {
+                true => (Look::Quiet, PAPER),
+                false => (Look::Primary, INK),
+            };
+            row.spawn((UpgradeButton, button(look)))
+                .with_child((Caption, bold("", 14.0, color)))
                 .observe(upgrade);
+            if is_yard {
+                orders::spawn_order_button(row);
+            }
         });
     });
 }
@@ -176,8 +207,9 @@ fn spawn_tile(grid: &mut ChildSpawnerCommands, size: BuildingSize, picture: Hand
     );
     grid.spawn((Tile(size), tiles::tile(), look))
         .with_children(|tile| {
-            let picture = (picture, Picture(size));
-            tiles::fill(tile, picture, size.name(), ("", State(size)));
+            let picture = (ImageNode::new(picture), Picture(size));
+            let about = (tiles::about(""), State(size));
+            tiles::fill(tile, picture, size.name(), about);
         });
 }
 
@@ -248,6 +280,7 @@ fn show_state(
         return;
     }
     match day.check_region(Some(building.region)) {
+        Ok(()) if building.kind == BuildingKind::Shipyard => {}
         Ok(()) => focus.set(button, FocusCause::Navigated),
         Err(why) => {
             notice.0 = why;
@@ -330,14 +363,28 @@ mod tests {
             day.choose_country(aldoria).unwrap();
         });
         let button = find::<UpgradeButton>(&mut app);
+        let sizes = 3..8;
+        assert!(words(&mut app)[2].starts_with("Drag a militia in this region onto the barracks"));
         assert_eq!(
-            words(&mut app)[2..6],
-            ["Medium", "What it is now", "Large", "The next upgrade"]
+            words(&mut app)[sizes.clone()],
+            [
+                "Size",
+                "Medium",
+                "What it is now",
+                "Large",
+                "The next upgrade"
+            ]
         );
         click(&mut app, button);
         assert_eq!(
-            words(&mut app)[2..6],
-            ["Medium", "What it was before", "Large", "What it is now"]
+            words(&mut app)[sizes],
+            [
+                "Size",
+                "Medium",
+                "What it was before",
+                "Large",
+                "What it is now"
+            ]
         );
         let node = app.world().get::<Node>(button).unwrap();
         assert_eq!(node.display, Display::None);

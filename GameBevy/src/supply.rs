@@ -5,66 +5,15 @@
 //! city itself, and in the region of a city there is no need for a road.
 //!
 //! Buildings for military units don't take anything from the land, so they are never offline.
-//!
-//! What is offline has a spinning red triangle over it, as long as it isn't too far away.
+//! `building_signs.rs` shows on the map what is.
 
 use std::collections::{HashMap, HashSet};
 
-use bevy::prelude::*;
-use world_view_bevy::{
-    Step,
-    camera::Viewpoint,
-    map::WorldMap,
-    models::{Model, Shape},
-    sight::{height_at, is_behind_land},
-    widgets::WithTheMap,
-};
-
 use crate::{
-    alert::{self, Alert},
-    buildings::Structure,
     day::{Building, BuildingKind, Day, Road, RoadEnd},
-    game::Game,
     ids::{BridgeId, BuildingId, CountryId},
     news::{Event, News},
-    people::PeopleSigns,
-    radial::Selected,
-    signs::{self, Plate, Stem, free_bottom},
-    subject::Subject,
-    towns::Names,
 };
-
-/// How large a map pixel is in the window at least while there are signs, in window pixels. The
-/// names of people are gone from about there on too.
-const FAR: f32 = 3.5;
-
-/// How far above the ground a sign is until the model below it is there, in map pixels.
-const TOP: f32 = 1.0;
-
-/// How far above the model the triangle is, in window pixels.
-const ABOVE: f32 = 7.0;
-
-pub struct SupplyPlugin;
-
-impl Plugin for SupplyPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<Offline>()
-            .add_systems(Startup, spawn_layer)
-            .add_systems(
-                Update,
-                (
-                    find_offline
-                        .run_if(resource_exists_and_changed::<Game>)
-                        .before(Step::Show),
-                    show_signs
-                        .run_if(resource_exists::<Viewpoint>)
-                        .run_if(resource_exists::<WorldMap>)
-                        .in_set(Names)
-                        .in_set(Step::Show),
-                ),
-            );
-    }
-}
 
 /// A place where pieces of roads meet. `RoadEnd` has it for a single region.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -159,7 +108,7 @@ fn check(day: &Day, region: u16) -> Result<(), String> {
 }
 
 /// All buildings that are offline.
-fn cut_off(day: &Day) -> Vec<BuildingId> {
+pub fn cut_off(day: &Day) -> Vec<BuildingId> {
     let buildings = day.buildings.iter();
     let cut_off = buildings.filter(|it| check_building(day, it.kind, it.region).is_err());
     cut_off.map(|it| it.id).collect()
@@ -189,133 +138,17 @@ pub fn report(before: &Day, day: &mut Day) {
     }
 }
 
-/// The buildings that are offline at the moment.
-#[derive(Resource, Default)]
-struct Offline(Vec<BuildingId>);
-
-fn find_offline(game: Res<Game>, mut offline: ResMut<Offline>) {
-    offline.0 = cut_off(game.day());
-}
-
-/// What all of these signs are in, with the way that they are drawn.
-#[derive(Component)]
-struct Layer(Handle<Alert>);
-
-/// The place of a sign in the window, with the building that it is for.
-#[derive(Component)]
-pub struct Anchor(pub BuildingId);
-
-/// In tests, nothing is drawn.
-fn spawn_layer(alerts: Option<ResMut<Assets<Alert>>>, mut commands: Commands) {
-    let alert = alerts.map(|mut it| it.add(Alert::default()));
-    let layer = Layer(alert.unwrap_or_default());
-    let name = Name::new("What is offline");
-    commands.spawn((name, layer, WithTheMap, signs::layer(1)));
-}
-
-fn spawn_sign(layer: &mut ChildSpawnerCommands, id: BuildingId, alert: Handle<Alert>) {
-    let stem = Node {
-        flex_shrink: 0.0,
-        width: px(1.5),
-        // Up to the triangle itself.
-        margin: UiRect::top(px(-alert::BELOW)),
-        ..default()
-    };
-    let color = BackgroundColor(alert::RED.with_alpha(0.7));
-    let anchor = (Anchor(id), signs::anchor());
-    layer.spawn(anchor).with_children(|anchor| {
-        anchor.spawn((Plate, alert::icon(alert)));
-        anchor.spawn((Stem, stem, color, Pickable::IGNORE));
-    });
-}
-
-/// Puts the signs over what is offline, and takes away the others.
-fn show_signs(
-    offline: Res<Offline>,
-    viewpoint: Res<Viewpoint>,
-    map: Res<WorldMap>,
-    selected: Res<Selected>,
-    people: Res<PeopleSigns>,
-    structures: Query<(&Structure, &Model, Option<&Shape>)>,
-    layer: Single<(Entity, &Layer)>,
-    mut anchors: Query<
-        (
-            Entity,
-            &Anchor,
-            &Children,
-            &mut UiTransform,
-            &mut Visibility,
-        ),
-        Without<Stem>,
-    >,
-    mut stems: Query<(&mut Node, &mut Visibility), With<Stem>>,
-    mut commands: Commands,
-) {
-    for (anchor, Anchor(id), parts, mut transform, mut visibility) in &mut anchors {
-        if !offline.0.contains(id) {
-            commands.entity(anchor).despawn();
-            continue;
-        }
-        // The labels around it say so too.
-        let is_selected = selected.0 == Some(Subject::Building(*id));
-        let model = structures.iter().find(|it| it.0.0 == *id && !is_selected);
-        let place = model.and_then(|(_, model, shape)| {
-            let top = shape.map_or(TOP, |it| it.max.y);
-            let height = height_at(&map, model.place) + top;
-            place_in_window(&viewpoint, &map, model.place.extend(height).xzy())
-        });
-        let Some(place) = place else {
-            visibility.set_if_neq(Visibility::Hidden);
-            continue;
-        };
-        let lowest = place.y - ABOVE;
-        let bottom = free_bottom(&people.0, place.x, lowest, alert::TRIANGLE);
-        for part in parts {
-            if let Ok((mut stem, mut visibility)) = stems.get_mut(*part) {
-                if stem.height != px(place.y - bottom) {
-                    stem.height = px(place.y - bottom);
-                }
-                // Right above the model, it is clear enough what it is for.
-                visibility.set_if_neq(match bottom < lowest {
-                    true => Visibility::Inherited,
-                    false => Visibility::Hidden,
-                });
-            }
-        }
-        transform.set_if_neq(UiTransform::from_translation(Val2::px(place.x, place.y)));
-        visibility.set_if_neq(Visibility::Inherited);
-    }
-    let (layer, Layer(alert)) = *layer;
-    for id in &offline.0 {
-        if !anchors.iter().any(|it| it.1.0 == *id) {
-            let mut layer = commands.entity(layer);
-            layer.with_children(|layer| spawn_sign(layer, *id, alert.clone()));
-        }
-    }
-}
-
-/// Where something is in the window, if it can be seen and isn't too far away for a sign.
-fn place_in_window(viewpoint: &Viewpoint, map: &WorldMap, place: Vec3) -> Option<Vec2> {
-    let is_seen = viewpoint.is_ahead(place)
-        && viewpoint.scale_at(place) > FAR
-        && !is_behind_land(map, viewpoint.eye(), place);
-    is_seen.then(|| viewpoint.cursor_at(place))
-}
-
 #[cfg(test)]
 mod tests {
     use world_view_bevy::roads::RoadKind;
 
     use super::*;
     use crate::{
-        buildings::tests::building_app,
         colors::CountryColor,
-        data_folder::tests::Folder,
         day::{
-            Bridge, BuildingKind, Ground,
+            Bridge, Ground,
             tests::{GROUND, SPOT, founded},
         },
-        founding::tests::day,
     };
 
     const NO_WAY: &str = "No road or path leads from this region to a city of Aldoria.";
@@ -438,53 +271,5 @@ mod tests {
         };
         day.found_city("Aldhaven", ground).unwrap();
         assert_eq!(check(&day, 5), Ok(()));
-    }
-
-    #[test]
-    fn signs_say_what_is_offline() {
-        let folder = Folder::new("offline");
-        let mut app = building_app(&folder);
-        let home = day(&app).cities[0].region.unwrap();
-        let there = home + 1;
-        let mut signs_after = |change: &dyn Fn(&mut Day) -> Result<(), String>| -> Vec<u16> {
-            app.world_mut()
-                .resource_mut::<Game>()
-                .change(change)
-                .unwrap();
-            for _ in 0..3 {
-                app.update();
-            }
-            let world = app.world_mut();
-            let mut anchors = world.query::<&Anchor>();
-            let signs: Vec<_> = anchors.iter(world).map(|it| it.0).collect();
-            let day = world.resource::<Game>().day();
-            let regions = signs.into_iter().filter_map(|it| day.building(it));
-            regions.map(|it| it.region).collect()
-        };
-        let signs = signs_after(&|day| {
-            // The player leads another country.
-            day.choose_country(day.countries[0].id)?;
-            day.build(BuildingKind::Sawmill, Vec2::new(30.0, 100.0), 3.0, home)?;
-            day.build(BuildingKind::Quarry, Vec2::new(75.0, 100.0), 3.0, there)?;
-            Ok(())
-        });
-        assert_eq!(signs, [there]);
-        let signs = signs_after(&|day| {
-            day.claim_region(there)?;
-            build(day, home, [RoadEnd::Middle, RoadEnd::Border(there)]);
-            build(day, there, [RoadEnd::Middle, RoadEnd::Border(home)]);
-            // This one doesn't need any of that.
-            day.build(BuildingKind::Barracks, Vec2::new(75.0, 40.0), 3.0, there)?;
-            Ok(())
-        });
-        assert!(signs.is_empty());
-        let signs = signs_after(&|day| day.block_road(day.roads[0], Some(SPOT)));
-        assert_eq!(signs, [there]);
-        let signs = signs_after(&|day| {
-            let mut buildings = day.buildings.iter();
-            let quarry = buildings.find(|it| it.kind == BuildingKind::Quarry);
-            day.destroy_building(quarry.unwrap().id)
-        });
-        assert!(signs.is_empty());
     }
 }

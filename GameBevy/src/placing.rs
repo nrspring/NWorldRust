@@ -14,6 +14,7 @@ use crate::{
     game::Game,
     ground::{self, Obstacle},
     people::{Somebody, figure_of},
+    units::{Look, Unit},
 };
 
 /// The ring around somebody's feet.
@@ -73,7 +74,7 @@ fn spawn_prompt(founding: Res<Founding>, game: Res<Game>, mut commands: Commands
         ForStep,
         Preview,
         Visibility::Hidden,
-        figure_of(Vec2::ZERO, country.color),
+        figure_of(Look::PERSON, Vec2::ZERO, country.color),
     ));
 }
 
@@ -106,7 +107,11 @@ fn use_click(
         commands
             .entity(preview)
             .remove::<(ForStep, Preview)>()
-            .insert((Somebody(id), Visited::default(), Visibility::Inherited));
+            .insert((
+                Somebody(Unit::Person(id)),
+                Visited::default(),
+                Visibility::Inherited,
+            ));
     }
     founding.step = Step::after(game.day());
     *aim = Aim::default();

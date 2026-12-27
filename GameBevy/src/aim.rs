@@ -17,6 +17,7 @@ use crate::{
     buildings::{self, Surroundings},
     day::Day,
     destroying::Destroying,
+    dragging::Dragging,
     founding::{Founding, Step},
     game::Game,
     ground,
@@ -191,6 +192,7 @@ fn show_ring(
     map: Res<WorldMap>,
     travel: Res<Travel>,
     (destroying, blocking): (Res<Destroying>, Res<Blocking>),
+    dragging: Res<Dragging>,
     mut mark: ResMut<Mark>,
 ) {
     let ring = |center: Vec2, Ring { reach, smallest }, color| Marked {
@@ -209,13 +211,19 @@ fn show_ring(
         (Some(Err(_)), Some(cursor)) if ground::is_on_map(&map, cursor) => {
             Some(ring(cursor, BAD_RING, BAD))
         }
-        // What the next click destroys, where it puts a roadblock or takes one away, or where it
-        // sends somebody.
+        // What the next click destroys, where it puts a roadblock or takes one away, where a
+        // militia would be trained, or where the next click sends somebody.
         _ => match (destroying.ring(), blocking.spot()) {
             (Some((center, reach)), _) => Some(ring(center, reach, BAD)),
             (_, Some((place, false))) => Some(ring(place, roadblocks::RING, BAD)),
             (_, Some((place, true))) => Some(ring(place, roadblocks::RING, GOOD)),
-            _ => travel.goal.map(|goal| ring(goal, placing::RING, GOOD)),
+            _ => match dragging.ring() {
+                Some((place, reach, is_good)) => {
+                    let color = if is_good { GOOD } else { BAD };
+                    Some(ring(place, reach, color))
+                }
+                None => travel.ring().map(|(goal, reach)| ring(goal, reach, GOOD)),
+            },
         },
     }));
 }

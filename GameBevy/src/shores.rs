@@ -97,7 +97,7 @@ fn is_sea(map: &WorldMap, place: Vec2) -> bool {
 pub mod tests {
     use std::f32::consts::PI;
 
-    use world_view_bevy::map::Relief;
+    use world_view_bevy::map::{Depth, Paint, Relief};
 
     use super::*;
     use crate::founding::tests::SIZE;
@@ -118,6 +118,16 @@ pub mod tests {
             }
         }
         map.set_land((0..pixels).map(is_land).collect(), relief);
+        map
+    }
+
+    /// The same, but nowhere is the water deep.
+    pub fn shallow_coast() -> WorldMap {
+        let mut map = coast_map();
+        for index in 0..map.elevations().len() {
+            let depth = Depth::Shallow;
+            map.set_paint(index, Paint { depth, ..default() });
+        }
         map
     }
 

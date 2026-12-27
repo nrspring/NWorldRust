@@ -1,5 +1,5 @@
-//! What there is to know about a city or a person. This is where the player gives them to another
-//! country. `building_dialog.rs` is for buildings such as mines.
+//! What there is to know about a city or a unit. This is where the player gives them to another
+//! country, and a city raises a militia. `building_dialog.rs` is for buildings such as mines.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -16,7 +16,9 @@ use crate::{
         spawn_heading,
     },
     game::Game,
+    raising::{self, RaisingPlugin},
     subject::Subject,
+    units::Unit,
 };
 
 /// How wide the dialog is, and how high the list of countries is at most, in window pixels.
@@ -27,7 +29,7 @@ pub struct SubjectDialogPlugin;
 
 impl Plugin for SubjectDialogPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.add_plugins(RaisingPlugin).add_systems(
             Update,
             show_subject
                 .run_if(any_with_component::<SubjectDialog>)
@@ -62,6 +64,9 @@ pub fn open(commands: &mut Commands, day: &Day, subject: Subject) {
             ..column(18.0)
         };
         card.spawn((Details, details));
+        if let Subject::City(city) = subject {
+            raising::spawn_raising(card, city);
+        }
         card.spawn((bold("Country", 15.0, PAPER), below(22.0)));
         let hint = text(hint(subject, day.countries.len()), 13.0, MUTED);
         let mut around = below(3.0);
@@ -83,7 +88,8 @@ fn hint(subject: Subject, countries: usize) -> &'static str {
             "There is no other one yet. A click on your country in the header lets you add one."
         }
         Subject::City(_) => "Choose who it belongs to. The region around it goes with it.",
-        Subject::Person(_) => "Choose who they belong to.",
+        Subject::Unit(Unit::Ship(_)) => "Choose who it belongs to.",
+        Subject::Unit(_) => "Choose who they belong to.",
         Subject::Building(_) => "It belongs to whoever owns the region around it.",
     }
 }
@@ -194,7 +200,7 @@ mod tests {
     #[test]
     fn a_person_can_get_another_country() {
         let folder = Folder::new("person-dialog");
-        let mut app = dialog_app(&folder, |day| Subject::Person(day.people[0].id));
+        let mut app = dialog_app(&folder, |day| Subject::Unit(Unit::Person(day.people[0].id)));
         let expected = [
             "Mara Voss",
             "Title",

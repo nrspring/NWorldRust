@@ -1,4 +1,4 @@
-//! Labels around a city, a person or a building that the player has clicked on. They say what
+//! Labels around a city, a unit or a building that the player has clicked on. They say what
 //! matters most about it, and one of them opens a dialog with the rest. A click elsewhere on the
 //! map closes them, and so does the Escape key. When somebody can go to where that click is, it
 //! sends them there.
@@ -26,6 +26,7 @@ use crate::{
     aim::Aiming,
     blur::Disc,
     building_dialog::{self, BuildingDialogPlugin},
+    building_signs,
     buildings::Structure,
     dialogs::DialogKeys,
     flag::small_flag,
@@ -39,8 +40,8 @@ use crate::{
     signs::{self, Plate},
     subject::{About, Subject},
     subject_dialog::{self, SubjectDialogPlugin},
-    supply,
     towns::{self, Town},
+    units::Unit,
 };
 
 /// How far it is at least from the middle of something to its edge, and at most, in window pixels.
@@ -164,27 +165,38 @@ pub struct Subjects<'w, 's> {
         ),
         With<Plate>,
     >,
-    people_names: Query<'w, 's, &'static people::Anchor>,
+    unit_names: Query<'w, 's, &'static people::Anchor>,
     city_names: Query<'w, 's, &'static towns::Anchor>,
-    alerts: Query<'w, 's, &'static supply::Anchor>,
+    building_signs: Query<'w, 's, &'static building_signs::Anchor>,
 }
 
 impl Subjects<'_, '_> {
-    /// Somebody, a building, or whoever has their name there.
+    /// A unit, a building, or whatever has its name there.
     fn right_at(&self, cursor: Vec2) -> Option<Subject> {
-        let figures = self.figures.iter();
-        let figures = figures.map(|(who, model, shape)| (who.0, model, shape));
-        let person = figure_at(figures, cursor, &self.viewpoint, &self.map);
-        person
-            .map(|(id, _)| Subject::Person(id))
+        self.figure_at(cursor)
+            .map(Subject::Unit)
             .or_else(|| self.named_at(cursor))
             .or_else(|| self.building_at(cursor))
+    }
+
+    /// The unit whose figure is under the cursor.
+    pub fn figure_at(&self, cursor: Vec2) -> Option<Unit> {
+        let figures = self.figures.iter();
+        let figures = figures.map(|(who, model, shape)| (who.0, model, shape));
+        figure_at(figures, cursor, &self.viewpoint, &self.map).map(|it| it.0)
+    }
+
+    /// The same, or the unit that has its name there.
+    pub fn unit_at(&self, cursor: Vec2) -> Option<Subject> {
+        let named = || self.named_at(cursor);
+        let named = || named().filter(|it| matches!(it, Subject::Unit(_)));
+        self.figure_at(cursor).map(Subject::Unit).or_else(named)
     }
 
     /// A city or a building such as a mine, if the cursor is on it or on the sign over it.
     pub fn built_at(&self, cursor: Vec2) -> Option<Subject> {
         let named = self.named_at(cursor);
-        let named = named.filter(|it| !matches!(it, Subject::Person(_)));
+        let named = named.filter(|it| !matches!(it, Subject::Unit(_)));
         named.or_else(|| self.building_at(cursor)).or_else(|| {
             let place = meet(&self.map, self.viewpoint.sight(cursor))?.xz();
             let mut cities = self.cities.iter();
@@ -202,7 +214,7 @@ impl Subjects<'_, '_> {
     }
 
     /// The building outside of a city that is right under the cursor.
-    fn building_at(&self, cursor: Vec2) -> Option<Subject> {
+    pub fn building_at(&self, cursor: Vec2) -> Option<Subject> {
         let structures = self.structures.iter();
         let models = structures.filter_map(|(it, model, _, shape)| Some((it.0, model, shape?)));
         let sight = self.viewpoint.sight(cursor);
@@ -217,20 +229,18 @@ impl Subjects<'_, '_> {
                 anchors.push(parent.parent());
             }
         }
-        // The names of people are in front.
+        // The names of units are in front.
         let mut anchors = anchors.iter();
-        let person = anchors
-            .clone()
-            .find_map(|it| self.people_names.get(*it).ok());
-        if let Some(person) = person {
-            return Some(Subject::Person(person.0));
+        let unit = anchors.clone().find_map(|it| self.unit_names.get(*it).ok());
+        if let Some(unit) = unit {
+            return Some(Subject::Unit(unit.0));
         }
         let city = anchors.clone().find_map(|it| self.city_names.get(*it).ok());
         if let Some((town, _)) = city.and_then(|it| self.cities.get(it.0).ok()) {
             return Some(Subject::City(town.0));
         }
-        let alert = anchors.find_map(|it| self.alerts.get(*it).ok())?;
-        Some(Subject::Building(alert.0))
+        let sign = anchors.find_map(|it| self.building_signs.get(*it).ok())?;
+        Some(Subject::Building(sign.0))
     }
 
     /// The city or the building that is on the ground there, or close enough to it.
@@ -280,14 +290,15 @@ impl Subjects<'_, '_> {
                 let (_, _, ground, _) = self.structures.iter().find(|it| it.0.0 == id)?;
                 around(ground.center, ground.reach)
             }
-            Subject::Person(id) => {
+            Subject::Unit(id) => {
                 let (_, model, shape) = self.figures.iter().find(|it| it.0.0 == id)?;
                 let pose = Pose::new(model, shape, viewpoint, map);
                 let head = Some(pose.head).filter(is_seen)?;
                 let [feet, head] = [pose.feet, head].map(|it| viewpoint.cursor_at(it));
+                let breadth = pose.breadth * viewpoint.scale_at(pose.feet);
                 Some(Outline {
                     middle: feet.midpoint(head),
-                    reach: Vec2::new(0.25, 0.5) * feet.distance(head),
+                    reach: Vec2::new(0.8 * breadth, 0.5 * feet.distance(head)),
                 })
             }
         }
@@ -717,7 +728,7 @@ mod tests {
         assert!(shown(&mut app).is_empty());
 
         click_at(&mut app, SPOT);
-        let leader = Subject::Person(day(&app).people[0].id);
+        let leader = Subject::Unit(Unit::Person(day(&app).people[0].id));
         assert_eq!(selected(&app), Some(leader));
         let expected = [
             vec!["Mara Voss"],

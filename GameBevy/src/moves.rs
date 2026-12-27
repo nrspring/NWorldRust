@@ -1,6 +1,8 @@
-//! Sending people somewhere. While somebody is selected who belongs to the player's country, the
-//! ground that they can still get to today is lit up, and a click there sends them off. `reach.rs`
-//! has the rules for that, `radial.rs` the clicks, and `walks.rs` shows them on their way.
+//! Sending units somewhere. While one is selected that belongs to the player's country, everything
+//! that it can still get to today is lit up, and a click there sends it off. `reach.rs` has the
+//! rules for that, `radial.rs` the clicks, and `walks.rs` shows it on its way.
+
+use std::f32::consts::TAU;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use world_view_bevy::{
@@ -13,17 +15,25 @@ use world_view_bevy::{
 };
 
 use crate::{
+    aim::Ring,
     buildings::Structure,
     day::Day,
     game::Game,
     ground,
-    ids::PersonId,
     people::Somebody,
+    placing,
     radial::Selected,
-    reach::{Goal, Reach, Works},
+    reach::{Goal, Reach, Traveler, Works},
     roads::SavedRoad,
     subject::Subject,
+    units::Unit,
     walks::{Walk, WalksPlugin},
+};
+
+/// The ring where a ship would go.
+const SHIP_RING: Ring = Ring {
+    reach: 1.2,
+    smallest: 13.0,
 };
 
 pub struct MovesPlugin;
@@ -51,17 +61,28 @@ impl Plugin for MovesPlugin {
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Travels;
 
-/// Where the person who is selected can go.
+/// Where the unit that is selected can go.
 #[derive(Resource, Default)]
 pub struct Travel {
-    /// Who that is, and how far they get. There is nothing if they can't go anywhere.
-    pub reach: Option<(PersonId, Reach)>,
-    /// Where a click would send them, as a map position.
+    /// Which one that is, and how far it gets. There is nothing if it can't go anywhere.
+    pub reach: Option<(Unit, Reach)>,
+    /// Where a click would send it, as a map position.
     pub goal: Option<Vec2>,
-    /// Why they can't go anywhere.
+    /// Why it can't go anywhere.
     pub note: Option<String>,
     /// Why the last click didn't do anything.
     pub trouble: Option<String>,
+}
+
+impl Travel {
+    /// The ring around the place where a click would send it.
+    pub fn ring(&self) -> Option<(Vec2, Ring)> {
+        let ring = match self.reach.as_ref()?.0 {
+            Unit::Person(_) | Unit::Troop(_) => placing::RING,
+            Unit::Ship(_) => SHIP_RING,
+        };
+        Some((self.goal?, ring))
+    }
 }
 
 /// What has been built on the map.
@@ -106,7 +127,7 @@ fn find_reach(
     mut view: ResMut<RangeView>,
 ) {
     let found = match selected.0 {
-        Some(Subject::Person(id)) => reach_of(game.day(), id, &map, &built),
+        Some(Subject::Unit(unit)) => reach_of(game.day(), unit, &map, &built),
         _ => None,
     };
     let (reach, note) = match found {
@@ -127,27 +148,40 @@ fn find_reach(
     };
 }
 
-/// How far somebody on the map can go, or why they can't.
+/// How far a unit on the map can go, or why it can't.
 fn reach_of(
     day: &Day,
-    id: PersonId,
+    unit: Unit,
     map: &WorldMap,
     built: &Built,
-) -> Option<Result<(PersonId, Reach), String>> {
-    let person = day.person(id)?;
-    let place = person.place?.into();
-    if let Err(why) = day.check_leads(person) {
+) -> Option<Result<(Unit, Reach), String>> {
+    let info = day.unit(unit)?;
+    let from = info.place?;
+    if let Err(why) = day.check_leads(&info) {
         return Some(Err(why));
     }
-    let reach = Reach::new(map, &built.works(), place, person.moves);
+    let traveler = Traveler {
+        from,
+        moves: info.moves,
+        all_moves: info.all_moves,
+        means: info.means,
+    };
+    let reach = Reach::new(map, &built.works(), traveler);
     Some(match reach.is_empty() {
-        true => Err(format!("{} can't go any further today.", person.name)),
-        false => Ok((id, reach)),
+        true => Err(format!("{} can't go any further today.", info.name)),
+        false => Ok((unit, reach)),
     })
 }
 
-/// Sends whoever is selected to a place that they can get to. The labels around them and the light
-/// on the ground go away.
+/// Where somebody looks at the end of a way, as an angle clockwise from north.
+fn last_heading(route: &[Vec2]) -> Option<f32> {
+    let steps = route.windows(2).rev().map(|it| it[1] - it[0]);
+    let way = steps.into_iter().find(|it| it.length() > 1e-3)?;
+    Some(way.x.atan2(-way.y).rem_euclid(TAU))
+}
+
+/// Sends the unit that is selected to a place that it can get to. The labels around it and the
+/// light on the ground go away.
 pub fn send(
     In(goal): In<Goal>,
     map: Res<WorldMap>,
@@ -162,8 +196,10 @@ pub fn send(
         return;
     };
     let (id, route) = (*id, reach.route(&goal));
-    let region = ground::region_at(&map, goal.place);
-    if let Err(why) = game.change(|day| day.move_person(id, goal.place, region, goal.cost)) {
+    let heading = last_heading(&route).unwrap_or_default();
+    let Goal { place, cost, .. } = goal;
+    let region = ground::region_at(&map, place);
+    if let Err(why) = game.change(|day| day.move_unit(id, place, heading, region, cost)) {
         travel.trouble = Some(why);
         return;
     }

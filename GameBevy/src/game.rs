@@ -19,10 +19,12 @@ use crate::{
     buildings,
     calendar::Date,
     data_folder,
-    day::{self, Bridge, Day, RoadEnd},
+    day::{self, Bridge, Day, Place, RoadEnd},
     ground, json,
     news::{Event, News, place_name},
+    production::Order,
     supply,
+    units::Means,
 };
 
 /// The file with the current day, and the folder with the files of all days.
@@ -134,27 +136,33 @@ impl Game {
         let mut day = self.day.clone();
         let result = change(&mut day)?;
         supply::report(&self.day, &mut day);
-        for news in day.newsreel.iter_mut().skip(self.day.newsreel.len()) {
-            let region = news.region.filter(|it| self.middles.contains_key(it));
-            news.place = region.and_then(|it| place_name(&day.cities, it, self.middles[&it]));
-        }
+        self.name_places(&mut day, self.day.newsreel.len());
         json::write(&day_file(&self.folder, day.date), &day).map_err(not_saved)?;
         self.day = day;
         Ok(result)
+    }
+
+    /// Says in the newsreel where things have happened. The first items know that already.
+    fn name_places(&self, day: &mut Day, known: usize) {
+        for news in day.newsreel.iter_mut().skip(known) {
+            let region = news.region.filter(|it| self.middles.contains_key(it));
+            news.place = region.and_then(|it| place_name(&day.cities, it, self.middles[&it]));
+        }
     }
 
     /// Finds out which regions the cities and other buildings are in on this map. Somebody may have
     /// replaced it since the last time, and regions have other numbers on every map. Those who
     /// would be in the sea now have to be placed again, and nobody can say anymore where the roads
     /// were, or which regions somebody has claimed. Buildings such as mines are gone where there
-    /// can't be any now.
+    /// can't be any now, and so are troops in the water and ships on land.
     pub fn survey(&mut self, map: &WorldMap) -> Result<(), String> {
         self.middles = ground::middles(map);
         let division = Some(ground::division(map));
         let find_places = |day: &mut Day| {
             let count = |day: &Day| {
                 let [buildings, bridges] = [day.buildings.len(), day.bridges.len()];
-                [buildings, bridges, day.roads.len(), day.claims.len()]
+                let units = day.troops.len() + day.ships.len();
+                [buildings, bridges, day.roads.len(), day.claims.len(), units]
             };
             let before = count(day);
             for city in &mut day.cities {
@@ -163,6 +171,17 @@ impl Game {
             for person in &mut day.people {
                 let can_stand = |place| ground::check(map, place).is_ok();
                 person.place = person.place.filter(|it| can_stand((*it).into()));
+            }
+            let can_be = |means: Means, place: Place| means.can_be_at(map, place.into());
+            day.troops.retain(|it| can_be(Means::Land, it.place));
+            day.ships
+                .retain(|it| can_be(Means::Water(it.kind), it.place));
+            let troops: HashSet<_> = day.troops.iter().map(|it| it.id).collect();
+            for building in &mut day.buildings {
+                building.work = building.work.filter(|work| match work.order {
+                    Order::Training { troop } => troops.contains(&troop),
+                    Order::Ship { kind, place, .. } => can_be(Means::Water(kind), place),
+                });
             }
             let mut taken = HashSet::new();
             day.buildings.retain_mut(|building| {
@@ -191,13 +210,15 @@ impl Game {
             };
             day.roads.retain(|road| road.ends.iter().all(has_bridge));
             let after = count(day);
-            let [buildings, bridges, roads, claims] = array::from_fn(|it| before[it] - after[it]);
+            let [buildings, bridges, roads, claims, units] =
+                array::from_fn(|it| before[it] - after[it]);
             if before != after {
                 let event = Event::LandChanged {
                     buildings,
                     bridges,
                     roads,
                     claims,
+                    units,
                 };
                 day.newsreel.push(News::new(None, event));
             }
@@ -215,7 +236,8 @@ impl Game {
 
     /// Goes on to the next day. The file of this one stays as it is from now on.
     pub fn end_day(&mut self) -> Result<(), String> {
-        let next = self.day.next();
+        let mut next = self.day.next();
+        self.name_places(&mut next, 0);
         // In this order, the game can always go on, wherever this ends.
         json::write(&day_file(&self.folder, self.day.date), &self.day)
             .and_then(|()| json::write(&day_file(&self.folder, next.date), &next))

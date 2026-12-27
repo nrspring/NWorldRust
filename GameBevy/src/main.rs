@@ -10,8 +10,10 @@ mod alert;
 mod blur;
 mod build_dialog;
 mod building_dialog;
+mod building_signs;
 mod buildings;
 mod calendar;
+mod camps;
 mod cards;
 mod claims;
 mod colors;
@@ -22,6 +24,7 @@ mod day;
 mod day_menu;
 mod destroying;
 mod dialogs;
+mod dragging;
 mod flag;
 mod footer;
 mod founding;
@@ -36,31 +39,41 @@ mod names;
 mod news;
 mod newsreel;
 mod opening;
+mod orders;
 mod overlays;
 mod palette;
 mod people;
 mod placing;
+mod production;
+mod progress;
 mod radial;
+mod raising;
 mod reach;
 mod roadblocks;
 mod roads;
 mod settings;
+mod ships;
 mod shores;
 mod signs;
 mod site;
+mod stock;
 mod subject;
 mod subject_dialog;
 mod supply;
 mod tiles;
 mod towns;
+mod troops;
+mod units;
 mod walks;
 
 use alert::AlertPlugin;
 use bevy::prelude::*;
 use blur::BlurPlugin;
+use building_signs::BuildingSignsPlugin;
 use claims::ClaimsPlugin;
 use country_areas::CountryAreasPlugin;
 use dialogs::DialogsPlugin;
+use dragging::DraggingPlugin;
 use flag::FlagPlugin;
 use footer::FooterPlugin;
 use founding::FoundingPlugin;
@@ -70,7 +83,6 @@ use opening::OpeningPlugin;
 use palette::PalettePlugin;
 use people::PeoplePlugin;
 use radial::RadialPlugin;
-use supply::SupplyPlugin;
 use towns::TownsPlugin;
 use world_view_bevy::{WorldViewPlugin, model_files::ModelFilesPlugin};
 
@@ -91,12 +103,12 @@ fn main() {
             WorldViewPlugin,
             (MenusPlugin, HeaderPlugin, FooterPlugin),
             (FlagPlugin, TownsPlugin, CountryAreasPlugin),
-            (PeoplePlugin, ClaimsPlugin, SupplyPlugin),
+            (PeoplePlugin, ClaimsPlugin, BuildingSignsPlugin),
             (
                 FoundingPlugin,
                 DialogsPlugin,
                 PalettePlugin,
-                RadialPlugin,
+                (RadialPlugin, DraggingPlugin),
                 (BlurPlugin, AlertPlugin),
             ),
             OpeningPlugin {

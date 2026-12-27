@@ -426,7 +426,10 @@ fn spawn_tile(tiles: &mut ChildSpawnerCommands, item: Item, picture: Handle<Imag
     tiles
         .spawn((item, button(Look::Quiet)))
         .insert(tiles::tile())
-        .with_children(|tile| tiles::fill(tile, (picture, ()), item.name(), (item.about(), ())))
+        .with_children(|tile| {
+            let about = tiles::about(item.about());
+            tiles::fill(tile, ImageNode::new(picture), item.name(), about);
+        })
         .observe(choose);
 }
 

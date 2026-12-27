@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 use world_view_bevy::{
-    map::{Landform, SHORE, WorldMap},
+    map::{Landform, SHORE, Terrain, WorldMap},
     region::RegionKind,
 };
 
@@ -59,6 +59,32 @@ pub fn is_wet(map: &WorldMap, place: Vec2) -> bool {
 /// Whether that is the sea. Lakes and rivers are on land.
 pub fn is_sea(map: &WorldMap, place: Vec2) -> bool {
     mixed(map, place, |index| share(map.is_land(index))) < 0.5
+}
+
+/// The kinds of water that make a difference for ships.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Water {
+    /// A lake or a river.
+    Fresh,
+    Shallow,
+    Deep,
+}
+
+/// The water at a place, if there is any. It begins at the shores as they are on the map.
+pub fn water_at(map: &WorldMap, place: Vec2) -> Option<Water> {
+    if !is_on_map(map, place) || !is_wet(map, place) {
+        return None;
+    }
+    if !is_sea(map, place) {
+        return Some(Water::Fresh);
+    }
+    let pixel = place.as_uvec2().min(map.area().max - 1);
+    let terrain = map.terrain(URect::from_corners(pixel, pixel + 1)).next();
+    Some(match terrain {
+        Some(Terrain::DeepWater) => Water::Deep,
+        // Right at the shore, it can also be a pixel with land.
+        _ => Water::Shallow,
+    })
 }
 
 /// How hard it is to walk at a place, from 0 on open land to 1 in hills or in woods, and to 2 where

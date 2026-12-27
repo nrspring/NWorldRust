@@ -1,16 +1,17 @@
 //! Something on the map that the player can click on and ask about.
 
 use crate::{
-    day::{Country, Day, MOVES},
+    day::{Building, Country, Day},
     dialogs::{Fact, grouped},
-    ids::{BuildingId, CityId, CountryId, PersonId},
+    ids::{BuildingId, CityId, CountryId},
     supply,
+    units::Unit,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
     City(CityId),
-    Person(PersonId),
+    Unit(Unit),
     /// A building that isn't in a city, such as a mine.
     Building(BuildingId),
 }
@@ -38,21 +39,13 @@ impl Subject {
                     trouble: None,
                 }
             }
-            Self::Person(id) => {
-                let person = day.person(id)?;
-                let mut title_types = day.title_types.iter();
-                let title_type = title_types.find(|it| it.id == person.title_type);
-                let title_type = title_type.map(|it| ("Type of title", it.name.clone()));
-                let title = ("Title", person.title.clone());
-                let moves = format!("{} of {MOVES}", person.moves.floor());
+            Self::Unit(unit) => {
+                let info = day.unit(unit)?;
+                let moves = ("Moves left today", info.moves_left());
                 About {
-                    name: &person.name,
-                    country: day.country_by(person.country),
-                    facts: [title]
-                        .into_iter()
-                        .chain(title_type)
-                        .chain([("Moves left today", moves)])
-                        .collect(),
+                    name: info.name,
+                    country: day.country_by(info.country),
+                    facts: facts_about(day, unit, moves)?,
                     trouble: None,
                 }
             }
@@ -63,7 +56,10 @@ impl Subject {
                 About {
                     name: building.kind.name(),
                     country: day.owner_of(building.region),
-                    facts: vec![("Size", building.size.name().into())],
+                    facts: work_facts(day, building)
+                        .into_iter()
+                        .chain([("Size", building.size.name().into())])
+                        .collect(),
                     trouble: is_offline.then_some("Offline"),
                 }
             }
@@ -74,7 +70,7 @@ impl Subject {
     pub fn has_place(self, day: &Day) -> bool {
         match self {
             Self::City(id) => day.city(id).is_some(),
-            Self::Person(id) => day.person(id).is_some_and(|it| it.place.is_some()),
+            Self::Unit(unit) => day.unit(unit).is_some_and(|it| it.place.is_some()),
             Self::Building(id) => day.building(id).is_some(),
         }
     }
@@ -83,8 +79,41 @@ impl Subject {
     pub fn assign(self, day: &mut Day, country: CountryId) -> Result<(), String> {
         match self {
             Self::City(id) => day.assign_city(id, country),
-            Self::Person(id) => day.assign_person(id, country),
+            Self::Unit(unit) => day.assign_unit(unit, country),
             Self::Building(_) => Err("It belongs to whoever owns the region.".into()),
         }
     }
+}
+
+/// What is special about a unit. How many moves it has left is part of that.
+fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
+    Some(match unit {
+        Unit::Person(id) => {
+            let person = day.person(id)?;
+            let mut title_types = day.title_types.iter();
+            let title_type = title_types.find(|it| it.id == person.title_type);
+            let title_type = title_type.map(|it| ("Type of title", it.name.clone()));
+            let title = ("Title", person.title.clone());
+            let facts = [title].into_iter().chain(title_type);
+            facts.chain([moves]).collect()
+        }
+        Unit::Troop(id) => {
+            let troop = day.troop(id)?;
+            let members = (troop.kind.name(), grouped(troop.members.into()));
+            let city = day.city(troop.city);
+            let city = city.map(|it| ("Raised in", it.name.clone()));
+            [members, moves].into_iter().chain(city).collect()
+        }
+        Unit::Ship(id) => {
+            let ship = day.ships.iter().find(|it| it.id == id)?;
+            let kind = ("Type of ship", ship.kind.name().into());
+            vec![moves, kind]
+        }
+    })
+}
+
+/// What a building is making at the moment, and how long that takes.
+fn work_facts(day: &Day, building: &Building) -> Option<Fact> {
+    let left = building.work?.time_left(day.date);
+    Some((day.product_of(building)?, format!("Ready in {left}")))
 }

@@ -5,6 +5,9 @@
 //! or the streets of a city, and those take more than a road. Hills and woods slow people down,
 //! unless there is a path or a road through them. Nobody gets over water without a bridge, and
 //! nobody gets up into the mountains.
+//!
+//! Ships only go over water, and that takes them further than a path takes people, but not as far
+//! as a road. They don't fit under bridges.
 
 use std::{cmp::Reverse, collections::BinaryHeap};
 
@@ -16,9 +19,9 @@ use world_view_bevy::{
     roads::{Crossing, RoadKind},
 };
 
-use crate::{day::MOVES, ground};
+use crate::{ground, units::Means};
 
-/// How many moves it takes to get one map pixel further.
+/// How many moves it takes to get one map pixel further. `ships.rs` has the same for water.
 const LAND: f32 = 20.0;
 const PATH: f32 = 12.0;
 const ROAD: f32 = 6.0;
@@ -78,6 +81,17 @@ pub struct Works {
     pub buildings: Vec<(Vec2, f32)>,
 }
 
+/// Somebody who wants to go somewhere.
+#[derive(Clone, Copy, Debug)]
+pub struct Traveler {
+    /// Where they are, as a map position.
+    pub from: Vec2,
+    /// How many moves they have left, and how many they get for each day.
+    pub moves: f32,
+    pub all_moves: f32,
+    pub means: Means,
+}
+
 /// What is on a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Built {
@@ -95,7 +109,7 @@ pub struct Reach {
     corner: Vec2,
     /// How many cells there are along each side.
     side: i32,
-    moves: f32,
+    traveler: Traveler,
     /// How much each cell takes for every map pixel, or infinity where there is no way through.
     /// Only those are known that they can get close to.
     prices: Vec<Option<f32>>,
@@ -119,15 +133,19 @@ pub struct Goal {
 }
 
 impl Reach {
-    pub fn new(map: &WorldMap, works: &Works, from: Vec2, moves: f32) -> Self {
+    pub fn new(map: &WorldMap, works: &Works, traveler: Traveler) -> Self {
+        let lowest = match traveler.means {
+            Means::Land => ROAD,
+            Means::Water(ship) => ship.price(),
+        };
         // There is some space around the farthest that anybody could get.
-        let around = ((moves / ROAD + 1.0) / CELL).ceil() as i32;
+        let around = ((traveler.moves / lowest + 1.0) / CELL).ceil() as i32;
         let side = 2 * around + 1;
         let cells = (side * side) as usize;
         let mut reach = Self {
-            corner: from - CELL * side as f32 / 2.0,
+            corner: traveler.from - CELL * side as f32 / 2.0,
             side,
-            moves,
+            traveler,
             prices: vec![None; cells],
             costs: vec![f32::INFINITY; cells],
             before: vec![0; cells],
@@ -151,6 +169,11 @@ impl Reach {
                     false => LAND * (1.0 + ROUGH * ground::roughness(map, place)),
                 })
             }
+        };
+        let price = |place: Vec2, built: Built| match (traveler.means, built) {
+            (Means::Land, _) => price(place, built),
+            (Means::Water(_), Built::Bridge | Built::Building) => None,
+            (Means::Water(ship), _) => ship.can_float(map, place).then(|| ship.price()),
         };
         let price_of = |reach: &Self, cell: usize| {
             price(reach.middle_of(cell), built[cell]).unwrap_or(f32::INFINITY)
@@ -238,7 +261,7 @@ impl Reach {
                 let [from, one, other, to] =
                     [index, one, other, next].map(|cell| price(self, cell));
                 let cost = cost + (from + one + other + to) / 4.0 * CELL * step.as_vec2().length();
-                if cost <= self.moves && cost < self.costs[next] {
+                if cost <= self.traveler.moves && cost < self.costs[next] {
                     self.costs[next] = cost;
                     self.before[next] = index;
                     queue.push(Reverse((cost.to_bits(), next)));
@@ -263,7 +286,7 @@ impl Reach {
             (cell, LAND * way)
         });
         let nearest = ways.min_by(|a, b| a.1.total_cmp(&b.1));
-        nearest.filter(|(_, cost)| *cost <= self.moves)
+        nearest.filter(|(_, cost)| *cost <= self.traveler.moves)
     }
 
     /// Whether they can't go anywhere.
@@ -275,12 +298,15 @@ impl Reach {
     /// The same as it is shown on the map.
     pub fn range(&self) -> Range {
         let left = self.on_ground.iter().zip(&self.costs);
+        let Traveler {
+            moves, all_moves, ..
+        } = self.traveler;
         Range {
             corner: self.corner,
             cell: CELL,
             columns: self.side as usize,
             left: left
-                .map(|(is_there, cost)| is_there.then(|| (self.moves - cost) / MOVES))
+                .map(|(is_there, cost)| is_there.then(|| (moves - cost) / all_moves))
                 .collect(),
         }
     }
@@ -291,7 +317,7 @@ impl Reach {
         let goal = |cell: usize, place: Vec2| {
             let place = ground::rounded(place);
             // Right next to the water, the pixel can be one of those that belong to it.
-            let is_fine = self.on_ground[cell] && ground::check(map, place).is_ok();
+            let is_fine = self.on_ground[cell] && self.traveler.means.can_be_at(map, place);
             is_fine.then(|| Goal {
                 place,
                 cost: self.costs[cell],
@@ -408,14 +434,26 @@ fn rounded(corners: &[Vec2]) -> Vec<Vec2> {
 mod tests {
     use std::f32::consts::TAU;
 
-    use world_view_bevy::map::{Cover, FRESH_PER_PIXEL, Landform, Relief, SHORE};
+    use world_view_bevy::map::{Cover, Depth, FRESH_PER_PIXEL, Landform, Paint, Relief, SHORE};
 
     use super::*;
+    use crate::{day::MOVES, ships::ShipKind};
 
     const SIZE: UVec2 = UVec2::new(80, 60);
     const START: Vec2 = Vec2::new(40.3, 30.2);
     /// How many moves somebody has left in most of these tests.
     const MANY: f32 = 100.0;
+
+    /// How far somebody gets on foot who has this many moves left.
+    fn walk(map: &WorldMap, works: &Works, from: Vec2, moves: f32) -> Reach {
+        let traveler = Traveler {
+            from,
+            moves,
+            all_moves: MOVES,
+            means: Means::Land,
+        };
+        Reach::new(map, works, traveler)
+    }
 
     /// A map with a kind of land for each place, a river where that is above 0, and woods.
     fn map(
@@ -466,7 +504,7 @@ mod tests {
     fn everybody_gets_as_far_in_all_directions() {
         let map = plain();
         for (moves, expected) in [(MANY, 5.0), (0.5 * MANY, 2.5)] {
-            let reach = Reach::new(&map, &Works::default(), START, moves);
+            let reach = walk(&map, &Works::default(), START, moves);
             assert!(!reach.is_empty());
             for number in 0..24 {
                 let ahead = Vec2::from_angle(TAU * number as f32 / 24.0);
@@ -474,10 +512,10 @@ mod tests {
                 assert!((farthest - expected).abs() < 0.3, "{ahead}: {farthest}");
             }
         }
-        assert!(Reach::new(&map, &Works::default(), START, 0.0).is_empty());
-        assert!(Reach::new(&map, &Works::default(), START, 3.0).is_empty());
+        assert!(walk(&map, &Works::default(), START, 0.0).is_empty());
+        assert!(walk(&map, &Works::default(), START, 3.0).is_empty());
 
-        let reach = Reach::new(&map, &Works::default(), START, MANY);
+        let reach = walk(&map, &Works::default(), START, MANY);
         let goal = reach.goal_near(&map, START + 2.0 * Vec2::X, 0.0).unwrap();
         assert!(goal.place.distance(START + 2.0 * Vec2::X) < 0.01);
         assert!((goal.cost - 40.0).abs() < 3.0, "{}", goal.cost);
@@ -502,7 +540,7 @@ mod tests {
         let woods = map(|_| Landform::Lowland, |_| -9.0, is_east);
         let both = map(|_| Landform::Hills, |_| -9.0, |_| true);
         for (map, expected) in [(&hills, 3.33), (&woods, 3.33), (&both, 2.5)] {
-            let reach = Reach::new(map, &Works::default(), START, MANY);
+            let reach = walk(map, &Works::default(), START, MANY);
             let there = farthest(&reach, map, Vec2::X);
             assert!(
                 (there - expected).abs() < 0.3,
@@ -510,7 +548,7 @@ mod tests {
             );
         }
         // The ground is better in the west.
-        let reach = Reach::new(&hills, &Works::default(), START, MANY);
+        let reach = walk(&hills, &Works::default(), START, MANY);
         assert!(farthest(&reach, &hills, Vec2::NEG_X) > 3.8);
     }
 
@@ -523,7 +561,7 @@ mod tests {
                 roads: vec![(kind, line.clone())],
                 ..default()
             };
-            let reach = Reach::new(&woods, &works, START, MANY);
+            let reach = walk(&woods, &works, START, MANY);
             let farthest = farthest(&reach, &woods, Vec2::X);
             assert!((farthest - expected).abs() < 0.4, "{farthest}");
             // Next to it, they can go on through the woods.
@@ -547,7 +585,7 @@ mod tests {
             |_| false,
         );
         let start = Vec2::new(41.0, 48.0);
-        let reach = Reach::new(&map, &Works::default(), start, MANY);
+        let reach = walk(&map, &Works::default(), start, MANY);
         let can_go = |reach: &Reach, x: f32, y: f32| {
             let goal = reach.goal_near(&map, Vec2::new(x, y), 0.0);
             goal.is_some()
@@ -568,7 +606,7 @@ mod tests {
             bridges: vec![bridge],
             ..default()
         };
-        let reach = Reach::new(&map, &works, start, MANY);
+        let reach = walk(&map, &works, start, MANY);
         assert!(can_go(&reach, 46.9, 47.0));
         // Nobody stays on it.
         assert!(!can_go(&reach, 44.0, 47.0));
@@ -586,9 +624,9 @@ mod tests {
             buildings: vec![(START + 2.0 * Vec2::X, 0.8)],
             ..default()
         };
-        let reach = Reach::new(&map, &works, START, MANY);
+        let reach = walk(&map, &works, START, MANY);
         let open = Works::default();
-        let open = Reach::new(&map, &open, START, MANY);
+        let open = walk(&map, &open, START, MANY);
         let place = START + 4.0 * Vec2::X;
         let [around, straight] = [&reach, &open].map(|reach| {
             let goal = reach.goal_near(&map, place, 0.0).unwrap();
@@ -611,7 +649,7 @@ mod tests {
         assert!(around.0.iter().all(|it| it.distance(building) > 0.7));
         assert_eq!(reach.goal_near(&map, building, 0.2), None);
         // Somebody who is in there gets out.
-        let inside = Reach::new(&map, &works, building, MANY);
+        let inside = walk(&map, &works, building, MANY);
         assert!(!inside.is_empty());
         let goal = inside.goal_near(&map, place, 0.0).unwrap();
         assert_eq!(inside.route(&goal)[0], building);
@@ -623,7 +661,79 @@ mod tests {
         let map = plain();
         for place in [Vec2::new(40.02, 49.98), Vec2::new(0.02, 0.02)] {
             assert!(ground::check(&map, place).is_ok());
-            assert!(!Reach::new(&map, &Works::default(), place, MANY).is_empty());
+            assert!(!walk(&map, &Works::default(), place, MANY).is_empty());
         }
+    }
+
+    /// The sea is in the south, and gets deep there. A river comes from the north, with a bridge
+    /// over it.
+    fn coast() -> WorldMap {
+        let mut map = map(
+            |_| Landform::Lowland,
+            |place| 2.0 - (place.x - 40.0).abs(),
+            |_| false,
+        );
+        for index in 0..map.elevations().len() {
+            let depth = match index as u32 / SIZE.x < 57 {
+                true => Depth::Shallow,
+                false => Depth::Deep,
+            };
+            map.set_paint(index, Paint { depth, ..default() });
+        }
+        map
+    }
+
+    #[test]
+    fn ships_go_where_the_water_is_right_for_them() {
+        let map = coast();
+        let bridge = Crossing {
+            middle: Vec2::new(40.0, 44.0),
+            ahead: Vec2::X,
+            width: 4.0,
+            reach: 2.25,
+        };
+        let works = Works {
+            bridges: vec![bridge],
+            ..default()
+        };
+        let sail = |ship, from: Vec2, works| {
+            let traveler = Traveler {
+                from,
+                moves: MANY,
+                all_moves: MOVES,
+                means: Means::Water(ship),
+            };
+            Reach::new(&map, works, traveler)
+        };
+        let can_go = |reach: &Reach, x: f32, y: f32| {
+            let goal = reach.goal_near(&map, Vec2::new(x, y), 0.0);
+            goal.is_some()
+        };
+        let start = Vec2::new(40.0, 53.0);
+        let small = sail(ShipKind::Frigate, start, &works);
+        assert!(can_go(&small, 48.0, 53.0) && can_go(&small, 40.0, 46.0));
+        // Under the bridge, on land, right at the shore, on the open sea, and too far away.
+        for (x, y) in [
+            (40.0, 42.0),
+            (45.0, 47.0),
+            (45.0, 50.1),
+            (40.0, 58.5),
+            (52.0, 53.0),
+        ] {
+            assert!(!can_go(&small, x, y), "{x}, {y}");
+        }
+        let open = Works::default();
+        let small = sail(ShipKind::Frigate, start, &open);
+        assert!(can_go(&small, 40.0, 44.0));
+        let large = sail(ShipKind::LargeWarship, start, &works);
+        assert!(can_go(&large, 40.0, 58.5) && can_go(&large, 52.0, 53.0));
+        assert!(!can_go(&large, 40.0, 46.0));
+        // It takes a lot less than on land.
+        let goal = |reach: &Reach| {
+            let place = start + 6.0 * Vec2::X;
+            reach.goal_near(&map, place, 0.0).unwrap().cost
+        };
+        assert!((goal(&small) - 60.0).abs() < 3.0);
+        assert!((goal(&large) - 48.0).abs() < 3.0);
     }
 }

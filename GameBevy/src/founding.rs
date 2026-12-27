@@ -587,15 +587,16 @@ pub mod tests {
 
     use super::*;
     use crate::{
+        building_signs::BuildingSignsPlugin,
         claims::ClaimsPlugin,
         country_areas::CountryAreasPlugin,
         data_folder::tests::Folder,
         day::tests::founded,
         dialogs::DialogsPlugin,
+        dragging::DraggingPlugin,
         palette::{PalettePlugin, tests::click_color},
         people::PeoplePlugin,
         radial::RadialPlugin,
-        supply::SupplyPlugin,
         towns::TownsPlugin,
     };
 
@@ -643,8 +644,9 @@ pub mod tests {
             .insert_resource(Viewpoint::new(SIZE.as_vec2(), SIZE.as_vec2()))
             .insert_resource(RoadPlans::on(&map()))
             .add_plugins((MapPlugin, TownsPlugin, CountryAreasPlugin))
-            .add_plugins((PeoplePlugin, ClaimsPlugin, SupplyPlugin, FoundingPlugin))
-            .add_plugins((DialogsPlugin, PalettePlugin, RadialPlugin));
+            .add_plugins((PeoplePlugin, ClaimsPlugin, BuildingSignsPlugin))
+            .add_plugins((FoundingPlugin, DialogsPlugin, PalettePlugin))
+            .add_plugins((RadialPlugin, DraggingPlugin));
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut()
             .spawn((Minimap, RelativeCursorPosition::default(), Node::default()));

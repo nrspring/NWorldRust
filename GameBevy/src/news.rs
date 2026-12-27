@@ -16,6 +16,8 @@ use crate::{
     day::{BuildingKind, BuildingSize, City, Day},
     dialogs::grouped,
     ids::{CountryId, SomeId},
+    ships::ShipKind,
+    troops::TroopKind,
 };
 
 /// Something that has happened.
@@ -69,6 +71,60 @@ pub enum Event {
     PersonChangedCountry {
         name: String,
         from: CountryId,
+    },
+    /// A city has raised one.
+    MilitiaRaised {
+        city: String,
+        members: u32,
+    },
+    TrainingBegan {
+        name: String,
+        members: u32,
+        /// What they are going to be.
+        kind: TroopKind,
+        days: u32,
+    },
+    TrainingEnded {
+        name: String,
+        members: u32,
+        kind: TroopKind,
+    },
+    /// The building where they were trained is gone.
+    TrainingStopped {
+        name: String,
+    },
+    ShipBegan {
+        kind: ShipKind,
+        days: u32,
+    },
+    ShipLaunched {
+        name: String,
+        kind: ShipKind,
+    },
+    /// The shipyard is gone before the ship was done.
+    ShipLost {
+        kind: ShipKind,
+    },
+    TroopMoved {
+        name: String,
+        moves: f32,
+    },
+    ShipMoved {
+        name: String,
+        moves: f32,
+    },
+    /// A troop or a ship.
+    UnitChangedCountry {
+        name: String,
+        from: CountryId,
+    },
+    TroopDisbanded {
+        name: String,
+        /// For example "500 soldiers".
+        what: String,
+    },
+    ShipScrapped {
+        name: String,
     },
     CityFounded {
         name: String,
@@ -128,6 +184,9 @@ pub enum Event {
         bridges: usize,
         roads: usize,
         claims: usize,
+        /// Troops and ships.
+        #[serde(default)]
+        units: usize,
     },
 }
 
@@ -174,16 +233,52 @@ impl News {
             Event::TitleTypeAdded { name } => format!("{name} is a new type of title"),
             Event::PersonJoined { name, title } => format!("{title} {name} joins {country}"),
             Event::PersonPlaced { name } => format!("{name} arrives{place}"),
-            Event::PersonMoved { name, moves } => {
-                let moves = counted(moves.ceil() as usize, "move");
-                match place.is_empty() {
-                    true => format!("{name} travels, using {moves}"),
-                    false => format!("{name} travels to a place{place}, using {moves}"),
-                }
-            }
+            Event::PersonMoved { name, moves } => moved(name, "travels", &place, *moves),
+            Event::TroopMoved { name, moves } => moved(name, "marches", &place, *moves),
+            Event::ShipMoved { name, moves } => moved(name, "sails", &place, *moves),
             Event::PersonChangedCountry { name, from } => {
                 format!("{name} leaves {} for {country}", name_of(Some(*from)))
             }
+            Event::MilitiaRaised { city, members } => {
+                let people = people(*members);
+                format!("{country} raises a militia of {people} in {city}")
+            }
+            Event::TrainingBegan {
+                name,
+                members,
+                kind,
+                days,
+            } => {
+                let (members, kind) = (grouped((*members).into()), kind.noun());
+                let days = counted(*days as usize, "day");
+                format!("{name} begins {days} of training{place}, to become {members} {kind}")
+            }
+            Event::TrainingEnded {
+                name,
+                members,
+                kind,
+            } => {
+                let (members, kind) = (grouped((*members).into()), kind.noun());
+                format!("The training of {name}{place} is over: {members} {kind} are ready")
+            }
+            Event::TrainingStopped { name } => format!("The training of {name}{place} ends early"),
+            Event::ShipBegan { kind, days } => {
+                let (kind, days) = (kind.noun(), counted(*days as usize, "day"));
+                format!("{country} begins to build a {kind}{place}, which takes {days}")
+            }
+            Event::ShipLaunched { kind, .. } => {
+                format!("{country} launches a {}{place}", kind.noun())
+            }
+            Event::ShipLost { kind } => {
+                format!("An unfinished {}{place} is lost", kind.noun())
+            }
+            Event::UnitChangedCountry { name, from } => {
+                format!("{name} passes from {} to {country}", name_of(Some(*from)))
+            }
+            Event::TroopDisbanded { name, what } => {
+                format!("{country} disbands {name}, with {what}")
+            }
+            Event::ShipScrapped { name } => format!("{country} scraps {name}"),
             Event::CityFounded { name, population } => {
                 format!("{country} founds {name}, {}", city_of(*population))
             }
@@ -222,18 +317,29 @@ impl News {
                 bridges,
                 roads,
                 claims,
+                units,
             } => {
                 let gone = [
                     (*buildings, "building"),
                     (*bridges, "bridge"),
                     (*roads, "road"),
                     (*claims, "claimed region"),
+                    (*units, "unit"),
                 ];
                 let gone = gone.into_iter().filter(|it| it.0 > 0);
                 let gone: Vec<_> = gone.map(|(count, noun)| counted(count, noun)).collect();
                 format!("The land isn't the same anymore. Lost: {}", gone.join(", "))
             }
         }
+    }
+}
+
+/// Says that a unit has gone somewhere. There is no `place` if it is out on the water.
+fn moved(name: &str, goes: &str, place: &str, moves: f32) -> String {
+    let moves = counted(moves.ceil() as usize, "move");
+    match place.is_empty() {
+        true => format!("{name} {goes}, using {moves}"),
+        false => format!("{name} {goes} to a place{place}, using {moves}"),
     }
 }
 
@@ -247,7 +353,7 @@ fn new_day(Date { year, month, day }: Date) -> String {
 }
 
 fn city_of(population: u32) -> String {
-    format!("a city of {} people", grouped(population.into()))
+    format!("a city of {}", people(population))
 }
 
 fn noun(kind: RoadKind) -> &'static str {
@@ -257,7 +363,16 @@ fn noun(kind: RoadKind) -> &'static str {
     }
 }
 
-fn counted(count: usize, noun: &str) -> String {
+/// How many people there are, in words.
+pub fn people(count: u32) -> String {
+    match count {
+        1 => "1 person".into(),
+        _ => format!("{} people", grouped(count.into())),
+    }
+}
+
+/// How many there are of something, for example "1 day" or "3 days".
+pub fn counted(count: usize, noun: &str) -> String {
     match count {
         1 => format!("1 {noun}"),
         _ => format!("{count} {noun}s"),
@@ -393,8 +508,42 @@ mod tests {
                     bridges: 0,
                     roads: 1,
                     claims: 0,
+                    units: 3,
                 },
-                "The land isn't the same anymore. Lost: 2 buildings, 1 road",
+                "The land isn't the same anymore. Lost: 2 buildings, 1 road, 3 units",
+            ),
+            (
+                Event::TrainingBegan {
+                    name: name("Szohod 3f9a2b1c"),
+                    members: 1_000,
+                    kind: TroopKind::Cavalry,
+                    days: 10,
+                },
+                "Szohod 3f9a2b1c begins 10 days of training west of Port Aldor, to become 1,000 \
+                 cavalry",
+            ),
+            (
+                Event::TrainingEnded {
+                    name: name("Szohod 3f9a2b1c"),
+                    members: 1_000,
+                    kind: TroopKind::Archers,
+                },
+                "The training of Szohod 3f9a2b1c west of Port Aldor is over: 1,000 archers are \
+                 ready",
+            ),
+            (
+                Event::ShipBegan {
+                    kind: ShipKind::SmallTransport,
+                    days: 5,
+                },
+                "Borduria begins to build a small transport west of Port Aldor, which takes 5 days",
+            ),
+            (
+                Event::TroopMoved {
+                    name: name("Szohod 3f9a2b1c"),
+                    moves: 1.0,
+                },
+                "Szohod 3f9a2b1c marches to a place west of Port Aldor, using 1 move",
             ),
         ] {
             let news = News {

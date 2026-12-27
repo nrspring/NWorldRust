@@ -22,10 +22,10 @@ use crate::{
     founding::Founding,
     game::Game,
     ground,
-    ids::PersonId,
     menus::{Menu, ShowMenus},
     people::{Figures, Somebody},
     radial::Selected,
+    units::Unit,
     walks::Walk,
 };
 
@@ -68,14 +68,14 @@ pub struct Visited(Vec<u16>);
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Question {
     region: u16,
-    who: PersonId,
+    who: Unit,
 }
 
 impl Question {
     /// Whether it still makes sense to ask that. Somebody else can have the region now, and the
     /// player can lead another country.
     fn is_open(&self, day: &Day) -> bool {
-        let country = day.person(self.who).map(|it| it.country);
+        let country = day.unit(self.who).map(|it| it.country);
         country.is_some() && country == day.player && day.owner_of(self.region).is_none()
     }
 }
@@ -153,9 +153,9 @@ fn ask(
         questions.0.retain(|it| it.is_open(day));
     }
     let question = questions.0.first().filter(|_| founding.step.is_none());
-    let wanted = question.and_then(|it| Some((*it, day.person(it.who)?, day.country()?)));
+    let wanted = question.and_then(|it| Some((*it, day.unit(it.who)?, day.country()?)));
 
-    let offered = wanted.and_then(|(question, _, country)| {
+    let offered = wanted.as_ref().and_then(|(question, _, country)| {
         let region = RegionId::from_raw(question.region)?;
         Some((region, country.color.into()))
     });
@@ -163,7 +163,8 @@ fn ask(
         view.offered = offered;
     }
 
-    let card = wanted.map(|(question, _, country)| Card(question, country.color));
+    let card = wanted.as_ref();
+    let card = card.map(|(question, _, country)| Card(*question, country.color));
     let mut is_there = false;
     for (entity, shown) in &cards {
         if Some(shown) == card.as_ref() {
@@ -172,12 +173,12 @@ fn ask(
             commands.entity(entity).despawn();
         }
     }
-    if let (Some(card), Some((_, person, country))) = (card.filter(|_| !is_there), wanted) {
-        spawn_question(&mut commands, card, &person.name, country);
+    if let (Some(card), Some((_, unit, country))) = (card.filter(|_| !is_there), wanted) {
+        spawn_question(&mut commands, card, unit.name, country);
     }
 }
 
-fn spawn_question(commands: &mut Commands, card: Card, person: &str, country: &Country) {
+fn spawn_question(commands: &mut Commands, card: Card, unit: &str, country: &Country) {
     let row = Node {
         margin: UiRect::top(px(7)),
         align_items: AlignItems::Center,
@@ -192,7 +193,7 @@ fn spawn_question(commands: &mut Commands, card: Card, person: &str, country: &C
         ..default()
     };
     let question = format!(
-        "{person} has come to a region that belongs to nobody. Should it belong to {}?",
+        "{unit} has come to a region that belongs to nobody. Should it belong to {}?",
         country.name
     );
     spawn_low_card(commands, card, (), |card| {
@@ -384,7 +385,7 @@ mod tests {
 
         // The key closes the labels first.
         let mara = day(&app).people[0].id;
-        let labels = Some(crate::subject::Subject::Person(mara));
+        let labels = Some(crate::subject::Subject::Unit(Unit::Person(mara)));
         app.world_mut().resource_mut::<Selected>().0 = labels;
         press_on_map(&mut app, KeyCode::Escape);
         assert_eq!(app.world().resource::<Selected>().0, None);

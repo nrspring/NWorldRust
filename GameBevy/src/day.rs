@@ -13,6 +13,10 @@ use crate::{
     ids::{BridgeId, BuildingId, CityId, CountryId, PersonId, TitleTypeId},
     names::{self, LONG, SHORT},
     news::{Event, News},
+    production::Work,
+    ships::Ship,
+    stock::Stock,
+    troops::Troop,
 };
 
 /// The version of these files. The game before this one had the first two.
@@ -25,7 +29,7 @@ pub const SETTLERS: u32 = 10_000;
 /// How much a new country has of each resource.
 const START: u64 = 100_000;
 
-/// How many moves an individual gets for each day. `reach.rs` says how far that is.
+/// How many moves everybody gets for each day, except for cavalry. `reach.rs` says how far that is.
 pub const MOVES: f32 = 150.0;
 
 const NO_COUNTRY: &str = "There is no such country.";
@@ -47,6 +51,11 @@ pub struct Day {
     pub people: Vec<Person>,
     #[serde(default)]
     pub cities: Vec<City>,
+    /// Files from before there were troops and ships don't have these two.
+    #[serde(default)]
+    pub troops: Vec<Troop>,
+    #[serde(default)]
+    pub ships: Vec<Ship>,
     /// The regions that countries have without a city there.
     #[serde(default)]
     pub claims: Vec<Claim>,
@@ -77,45 +86,6 @@ pub struct Country {
     /// Files from before there were resources don't have this.
     #[serde(default)]
     pub stock: Stock,
-}
-
-/// How much a country has of each resource, in whole units.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Stock {
-    pub coin: u64,
-    /// From the forests.
-    pub wood: u64,
-    pub stone: u64,
-    pub iron: u64,
-    pub oil: u64,
-    pub sulphur: u64,
-}
-
-impl Stock {
-    /// The same amount of everything.
-    fn filled(amount: u64) -> Self {
-        Self {
-            coin: amount,
-            wood: amount,
-            stone: amount,
-            iron: amount,
-            oil: amount,
-            sulphur: amount,
-        }
-    }
-
-    /// All of them, with what they are called.
-    pub fn amounts(&self) -> [(&'static str, u64); 6] {
-        [
-            ("Coin", self.coin),
-            ("Wood", self.wood),
-            ("Stone", self.stone),
-            ("Iron", self.iron),
-            ("Oil", self.oil),
-            ("Sulphur", self.sulphur),
-        ]
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -206,6 +176,9 @@ pub struct Building {
     pub heading: f32,
     /// The region there, as the map has it. There is never more than one of each kind in it.
     pub region: u16,
+    /// What it is making at the moment. Only those for military units do that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
 }
 
 impl Building {
@@ -454,6 +427,8 @@ impl Day {
             title_types: Vec::new(),
             people: Vec::new(),
             cities: Vec::new(),
+            troops: Vec::new(),
+            ships: Vec::new(),
             claims: Vec::new(),
             buildings: Vec::new(),
             bridges: Vec::new(),
@@ -463,15 +438,23 @@ impl Day {
         }
     }
 
-    /// How the day after this one begins. Everything goes on as it is, and everybody has all of
-    /// their moves again. Only the newsreel begins anew.
+    /// How the day after this one begins. Everybody has all of their moves again, and some
+    /// buildings are done with what they were busy with. Everything else goes on as it is, except
+    /// for the newsreel, which begins anew.
     pub fn next(&self) -> Self {
         let mut next = self.clone();
         next.date = self.date.next();
         for person in &mut next.people {
             person.moves = MOVES;
         }
+        for troop in &mut next.troops {
+            troop.moves = troop.kind.moves();
+        }
+        for ship in &mut next.ships {
+            ship.moves = MOVES;
+        }
         next.newsreel = vec![News::new(None, Event::DayBegan)];
+        next.finish_work();
         next
     }
 
@@ -714,48 +697,6 @@ impl Day {
         Ok(())
     }
 
-    /// Says why the player can't send somebody anywhere, if that is so.
-    pub fn check_leads(&self, person: &Person) -> Result<(), String> {
-        let country = self.country_by(person.country);
-        match country.filter(|it| Some(it.id) != self.player) {
-            Some(country) => Err(format!(
-                "Only {} can send {} somewhere.",
-                country.name, person.name
-            )),
-            None => Ok(()),
-        }
-    }
-
-    /// Moves somebody of the player's country to another place, which takes this many of their
-    /// moves. Somebody else has to find out whether there is a way. They can also go to regions of
-    /// other countries.
-    pub fn move_person(
-        &mut self,
-        id: PersonId,
-        place: Vec2,
-        region: Option<u16>,
-        cost: f32,
-    ) -> Result<(), String> {
-        let person = self.person(id).filter(|it| it.place.is_some());
-        let person = person.ok_or("There is nobody to send anywhere.")?;
-        self.check_leads(person)?;
-        if cost > person.moves {
-            return Err(format!("{} can't get that far today.", person.name));
-        }
-        let tenths = |moves: f32| (moves * 10.0).round() / 10.0;
-        let event = Event::PersonMoved {
-            name: person.name.clone(),
-            moves: tenths(cost),
-        };
-        let news = News::new(Some(person.country), event);
-        for person in self.people.iter_mut().filter(|it| it.id == id) {
-            person.place = Some(place.into());
-            person.moves = tenths(person.moves - cost);
-        }
-        self.newsreel.push(news.about(id).in_region(region));
-        Ok(())
-    }
-
     /// The title type with this name. Capital letters make no difference.
     fn title_type(&mut self, name: String) -> TitleTypeId {
         let is_same = |it: &&TitleType| it.name.to_lowercase() == name.to_lowercase();
@@ -830,6 +771,7 @@ impl Day {
             y: place.y,
             heading,
             region,
+            work: None,
         });
         Ok(id)
     }
@@ -903,15 +845,17 @@ impl Day {
         Ok(())
     }
 
-    /// Destroys a building, unless it belongs to another country.
+    /// Destroys a building, unless it belongs to another country. What it was busy with is lost.
     pub fn destroy_building(&mut self, id: BuildingId) -> Result<(), String> {
+        let building = *self.building(id).ok_or(NO_BUILDING)?;
         let Building {
             kind, size, region, ..
-        } = *self.building(id).ok_or(NO_BUILDING)?;
+        } = building;
         self.check_region(Some(region))?;
         self.buildings.retain(|it| it.id != id);
         let news = News::new(self.player, Event::BuildingDestroyed { kind, size });
         self.newsreel.push(news.about(id).in_region(Some(region)));
+        self.report_unfinished(&building);
         Ok(())
     }
 
@@ -968,6 +912,7 @@ impl Day {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::units::Unit;
 
     pub const GROUND: Ground = Ground {
         place: Vec2::new(12.34, 56.78),
@@ -1477,21 +1422,31 @@ pub mod tests {
         let mut day = founded();
         let (aldoria, mara) = (day.player.unwrap(), day.people[0].id);
         let there = Vec2::new(24.0, 61.0);
-        day.move_person(mara, there, Some(8), MOVES - 29.98)
+        day.move_unit(Unit::Person(mara), there, 0.0, Some(8), MOVES - 29.98)
             .unwrap();
         let person = day.person(mara).unwrap();
         assert_eq!((person.place, person.moves), (Some(there.into()), 30.0));
 
         let before = day.clone();
-        let error = day.move_person(mara, SPOT, None, 30.5).unwrap_err();
+        let error = day
+            .move_unit(Unit::Person(mara), SPOT, 0.0, None, 30.5)
+            .unwrap_err();
         assert_eq!(error, "Mara Voss can't get that far today.");
         let tom = day.add_person("Tom Hale", "King", "Monarch").unwrap();
         // They aren't anywhere yet.
-        assert!(day.move_person(tom, SPOT, None, 1.0).is_err());
+        assert!(
+            day.move_unit(Unit::Person(tom), SPOT, 0.0, None, 1.0)
+                .is_err()
+        );
         let nobody = PersonId::new();
-        assert!(day.move_person(nobody, SPOT, None, 1.0).is_err());
+        assert!(
+            day.move_unit(Unit::Person(nobody), SPOT, 0.0, None, 1.0)
+                .is_err()
+        );
         day.found_country("Borduria", CountryColor::ALL[0]).unwrap();
-        let error = day.move_person(mara, SPOT, None, 1.0).unwrap_err();
+        let error = day
+            .move_unit(Unit::Person(mara), SPOT, 0.0, None, 1.0)
+            .unwrap_err();
         assert_eq!(error, "Only Aldoria can send Mara Voss somewhere.");
         assert_eq!(day.people[0], before.people[0]);
 
@@ -1499,7 +1454,8 @@ pub mod tests {
         day.choose_country(aldoria).unwrap();
         let mut next = day.next();
         assert_eq!(next.person(mara).unwrap().moves, MOVES);
-        next.move_person(mara, SPOT, None, MOVES).unwrap();
+        next.move_unit(Unit::Person(mara), SPOT, 0.0, None, MOVES)
+            .unwrap();
         assert_eq!(next.person(mara).unwrap().moves, 0.0);
 
         // In older files, everybody has all of them.
@@ -1570,7 +1526,8 @@ pub mod tests {
                 "Aldoria destroys the medium oil well",
             ],
         );
-        day.move_person(mara, SPOT, Some(5), 12.34).unwrap();
+        day.move_unit(Unit::Person(mara), SPOT, 0.0, Some(5), 12.34)
+            .unwrap();
         expect(&day, &["Mara Voss travels, using 13 moves"]);
 
         let bridge = Bridge {

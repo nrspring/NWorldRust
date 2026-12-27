@@ -84,6 +84,9 @@ impl Plugin for ControlsPlugin {
 pub struct LeftButton {
     /// Whether it does something else than moving the map, such as painting.
     pub is_taken: bool,
+    /// Whether it drags something that is on the map, and not the map itself. That is only for a
+    /// moment, so nothing else is different.
+    pub is_dragging: bool,
 }
 
 /// The mouse cursor and what is under it.
@@ -299,7 +302,8 @@ pub(crate) fn control_viewpoint(
     }
 
     for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
-        let is_taken = left_button.is_taken && button == MouseButton::Left;
+        let is_taken = left_button.is_taken || left_button.is_dragging;
+        let is_taken = is_taken && button == MouseButton::Left;
         if is_taken && cursor_on_map.is_some() || !buttons.just_pressed(button) {
             continue;
         }
@@ -446,20 +450,25 @@ mod tests {
     #[test]
     fn only_the_right_button_pans_while_the_left_one_is_taken() {
         let mut app = app();
-        app.insert_resource(LeftButton { is_taken: true });
         let start = center(&app);
-        for (button, pans) in [
-            (MouseButton::Left, false),
-            (MouseButton::Right, true),
-            (MouseButton::Middle, false),
-        ] {
-            app.insert_resource(zoomed_in());
-            mouse(&mut app).press(button);
-            frame(&mut app, Vec2::new(600.0, 300.0), None);
-            frame(&mut app, Vec2::new(500.0, 340.0), None);
-            mouse(&mut app).release(button);
-            frame(&mut app, Vec2::new(500.0, 340.0), None);
-            assert_eq!(center(&app) != start, pans, "{button:?}");
+        for (is_taken, is_dragging) in [(true, false), (false, true)] {
+            app.insert_resource(LeftButton {
+                is_taken,
+                is_dragging,
+            });
+            for (button, pans) in [
+                (MouseButton::Left, false),
+                (MouseButton::Right, true),
+                (MouseButton::Middle, false),
+            ] {
+                app.insert_resource(zoomed_in());
+                mouse(&mut app).press(button);
+                frame(&mut app, Vec2::new(600.0, 300.0), None);
+                frame(&mut app, Vec2::new(500.0, 340.0), None);
+                mouse(&mut app).release(button);
+                frame(&mut app, Vec2::new(500.0, 340.0), None);
+                assert_eq!(center(&app) != start, pans, "{button:?}");
+            }
         }
     }
 
