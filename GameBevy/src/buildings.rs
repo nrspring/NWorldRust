@@ -168,7 +168,7 @@ fn model_of(building: &Building) -> Model {
 }
 
 /// The color of whoever owns a region.
-fn color_in(day: &Day, region: Option<u16>) -> TeamColor {
+pub fn color_in(day: &Day, region: Option<u16>) -> TeamColor {
     let owner = region.and_then(|it| day.owner_of(it));
     TeamColor(owner.map_or(NOBODY, |it| it.color.into()))
 }
@@ -211,8 +211,8 @@ fn show_structures(
     }
 }
 
-/// From close by, a building says well enough what is in the ground there, so there is no need for
-/// a marker.
+/// A building has its own pin that says what it takes from the ground, so there is no need for a
+/// marker of the deposit.
 fn find_deposits_in_use(game: Res<Game>, map: Res<WorldMap>, mut markers: ResMut<Markers>) {
     let buildings = &game.day().buildings;
     let is_used = |it: &&Deposit| buildings.iter().any(|building| stands_on(building, it));

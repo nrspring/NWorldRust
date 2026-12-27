@@ -25,11 +25,6 @@ const REACH: f32 = 1.35;
 const FARTHEST: f32 = 500.0;
 const FARTHEST_IN_VIEW: f32 = 5.0;
 
-/// From how close by there are no markers for deposits that are in use, as window pixels per map
-/// pixel. `markers.rs` has the second number too.
-const CLOSE_FROM: f32 = 3.0;
-const CLOSE: f32 = 3.5;
-
 const INK: vec3<f32> = vec3(0.012, 0.016, 0.026);
 const PAPER: vec3<f32> = vec3(0.85, 0.81, 0.72);
 
@@ -57,9 +52,7 @@ fn vertex(
     let distance = length(way);
     let farthest = max(FARTHEST, FARTHEST_IN_VIEW * look.air.clear);
 
-    // Those that are in use come after all others.
-    let amount = i32(place.y + 0.5);
-    var size = SIZES[amount % 3] * look.window_scale;
+    var size = SIZES[i32(place.y + 0.5)] * look.window_scale;
     size *= clamp(1.1 * look.air.clear / max(distance, 1e-3), 0.55, 1.0);
     size *= 1.0 - smoothstep(0.7 * farthest, farthest, distance);
     let pin = PIN * tilted;
@@ -68,11 +61,6 @@ fn vertex(
 
     var out: VertexOutput;
     out.position = position_world_to_clip(tip);
-    if amount >= 3 {
-        let half_window = view.viewport.w / 2.0 / look.window_scale;
-        let scale = half_window * view.clip_from_view[1][1] / max(out.position.w, 1e-3);
-        size *= 1.0 - smoothstep(CLOSE_FROM, CLOSE, scale);
-    }
     let in_pixels = (offset + vec2(0.0, pin)) * size;
     out.position += vec4(2.0 * in_pixels / view.viewport.zw * out.position.w, 0.0, 0.0);
     // Mountains hide what is behind them, but the ground around a deposit doesn't.

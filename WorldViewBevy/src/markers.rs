@@ -1,6 +1,6 @@
 //! Shows from far away where the deposits are, with a marker for each of them. They always have
-//! about the same size in the window, however far away they are. Those of deposits that somebody
-//! uses already are gone from close by, because a building says enough about it.
+//! about the same size in the window, however far away they are. Deposits that somebody uses
+//! already have none.
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
@@ -15,7 +15,7 @@ use crate::{
     camera::Viewpoint,
     controls::Keys,
     grid::smooth_step,
-    map::{Amount, Deposit, WorldMap},
+    map::{Deposit, WorldMap},
     sight::height_at,
     surface::{LandMaterial, MaterialFor, OnMap, show_look},
 };
@@ -40,15 +40,12 @@ impl Plugin for MarkersPlugin {
     }
 }
 
-/// From how close by there are no markers for deposits that are in use, as window pixels per map
-/// pixel. `markers.wesl` has the same number.
-const CLOSE: f32 = 3.5;
-
 /// How the user wants to see deposits from far away.
 #[derive(Resource)]
 pub struct Markers {
     pub are_shown: bool,
-    /// The deposits with something on them that takes what is there, such as a mine.
+    /// The deposits with something on them that takes what is there, such as a mine. They don't
+    /// have a marker, so whoever builds something there has to say what it is.
     pub in_use: Vec<Deposit>,
 }
 
@@ -62,6 +59,12 @@ impl Default for Markers {
 }
 
 impl Markers {
+    /// The deposits that have a marker.
+    fn deposits(&self, map: &WorldMap) -> impl Iterator<Item = Deposit> {
+        let deposits = map.deposits().filter(|_| self.are_shown);
+        deposits.filter(|it| !self.in_use.contains(it)).copied()
+    }
+
     /// All deposits that have a marker which isn't behind the camera, with about where its disc is
     /// in the window at the moment.
     pub fn discs(&self, viewpoint: &Viewpoint, map: &WorldMap) -> Vec<(Deposit, Vec2)> {
@@ -70,20 +73,14 @@ impl Markers {
         const ABOVE: f32 = 1.0;
         const PIN: f32 = 18.0;
 
-        if !self.are_shown {
-            return Vec::new();
-        }
         let tilted = smooth_step(0.1, 0.6, viewpoint.tilt().sin());
-        map.deposits()
+        self.deposits(map)
             .map(|deposit| {
                 let center = deposit.center();
                 let height = height_at(map, center) + ABOVE * tilted;
-                (*deposit, Vec3::new(center.x, height, center.y))
+                (deposit, Vec3::new(center.x, height, center.y))
             })
-            .filter(|(deposit, place)| {
-                let is_close = || viewpoint.scale_at(*place) > CLOSE;
-                viewpoint.is_ahead(*place) && !(self.in_use.contains(deposit) && is_close())
-            })
+            .filter(|(_, place)| viewpoint.is_ahead(*place))
             .map(|(deposit, place)| {
                 let disc = viewpoint.cursor_at(place) - Vec2::new(0.0, PIN * tilted);
                 (deposit, disc)
@@ -104,8 +101,7 @@ impl OnMap for Marker {
 /// The markers that there are at the moment. All of them are a single mesh.
 #[derive(Resource, Default)]
 struct Drawn {
-    /// Whether somebody uses them, too.
-    deposits: Vec<(Deposit, bool)>,
+    deposits: Vec<Deposit>,
     entity: Option<Entity>,
 }
 
@@ -123,15 +119,9 @@ fn draw_markers(
     mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    let mut wanted: Vec<(Deposit, bool)> = match markers.are_shown {
-        true => map
-            .deposits()
-            .map(|it| (*it, markers.in_use.contains(it)))
-            .collect(),
-        false => Vec::new(),
-    };
+    let mut wanted: Vec<Deposit> = markers.deposits(&map).collect();
     // Those further south are in front of the others, as long as north is up.
-    wanted.sort_by_key(|(deposit, _)| (deposit.y, deposit.x));
+    wanted.sort_by_key(|deposit| (deposit.y, deposit.x));
     if drawn.deposits == wanted {
         return;
     }
@@ -151,20 +141,19 @@ fn draw_markers(
 }
 
 /// Four corners for each marker, which `markers.wesl` puts where they belong. The position has
-/// the place on the map and the amount, which is higher for those that are in use, and the normal
-/// says which corner it is and what of.
-fn mesh(deposits: &[(Deposit, bool)]) -> Mesh {
+/// the place on the map and the amount, and the normal says which corner it is and what of.
+fn mesh(deposits: &[Deposit]) -> Mesh {
     const CORNERS: [(f32, f32); 4] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
 
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut indices = Vec::new();
-    for (deposit, is_used) in deposits {
+    for deposit in deposits {
         let first = positions.len() as u32;
-        let amount = deposit.amount as usize + Amount::ALL.len() * usize::from(*is_used);
+        let amount = f32::from(deposit.amount as u8);
         let Vec2 { x, y } = deposit.center();
         for (across, up) in CORNERS {
-            positions.push([x, amount as f32, y]);
+            positions.push([x, amount, y]);
             normals.push([across, up, f32::from(deposit.mineral as u8)]);
         }
         indices.extend([0, 1, 2, 0, 2, 3].map(|corner| first + corner));
@@ -183,7 +172,7 @@ mod tests {
     use bevy::mesh::VertexAttributeValues;
 
     use super::*;
-    use crate::map::Mineral;
+    use crate::map::{Amount, Mineral, Relief};
 
     #[test]
     fn every_deposit_has_four_corners_that_can_be_seen() {
@@ -202,17 +191,28 @@ mod tests {
             },
         ];
         let [oil, stone] = deposits;
-        let mesh = mesh(&[(oil, false), (stone, true)]);
+        let mesh = mesh(&[oil, stone]);
         let vectors = |attribute| match mesh.attribute(attribute) {
             Some(VertexAttributeValues::Float32x3(values)) => values.clone(),
             _ => panic!("there should be vectors"),
         };
         let positions = vectors(Mesh::ATTRIBUTE_POSITION);
         assert_eq!(positions[..4], [[7.5, 2.0, 9.5]; 4]);
-        assert_eq!(positions[4..], [[20.5, 3.0, 30.5]; 4]);
+        assert_eq!(positions[4..], [[20.5, 0.0, 30.5]; 4]);
         let corners = vectors(Mesh::ATTRIBUTE_NORMAL);
         assert!(corners[..4].iter().all(|corner| corner[2] == 2.0));
         assert!(corners[4..].iter().all(|corner| corner[2] == 0.0));
+
+        // Those that are in use have no marker.
+        let mut map = WorldMap::new(50, 50);
+        map.set_land(vec![true; 2500], Relief::flat(2500));
+        map.set_deposits(deposits.into());
+        let mut markers = Markers::default();
+        assert_eq!(markers.deposits(&map).collect::<Vec<_>>(), deposits);
+        markers.in_use = vec![oil];
+        assert_eq!(markers.deposits(&map).collect::<Vec<_>>(), [stone]);
+        markers.are_shown = false;
+        assert_eq!(markers.deposits(&map).count(), 0);
 
         // Seen from the front, corners go around to the left.
         let indices: Vec<usize> = mesh.indices().unwrap().iter().collect();

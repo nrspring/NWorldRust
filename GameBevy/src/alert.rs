@@ -16,9 +16,7 @@ pub const RED: Color = Color::srgb(0.93, 0.11, 0.1);
 /// for its shadow.
 pub const SIZE: f32 = 46.0;
 
-/// How wide and high the triangle in the middle of that is when it faces the player, and how much
-/// is below it, in window pixels.
-pub const TRIANGLE: Vec2 = Vec2::new(0.74 * SIZE, 0.66 * SIZE);
+/// How much of that is below the triangle.
 pub const BELOW: f32 = 0.17 * SIZE;
 
 pub struct AlertPlugin;

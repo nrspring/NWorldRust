@@ -50,6 +50,7 @@ mod orders;
 mod overlays;
 mod palette;
 mod people;
+mod pins;
 mod placing;
 mod production;
 mod progress;
@@ -95,6 +96,7 @@ use menus::MenusPlugin;
 use opening::OpeningPlugin;
 use palette::PalettePlugin;
 use people::PeoplePlugin;
+use pins::PinsPlugin;
 use radial::RadialPlugin;
 use towns::TownsPlugin;
 use world_view_bevy::{WorldViewPlugin, model_files::ModelFilesPlugin};
@@ -122,7 +124,7 @@ fn main() {
                 DialogsPlugin,
                 PalettePlugin,
                 (RadialPlugin, DraggingPlugin),
-                (BlurPlugin, AlertPlugin),
+                (BlurPlugin, AlertPlugin, PinsPlugin),
             ),
             OpeningPlugin {
                 settings: settings::file(),

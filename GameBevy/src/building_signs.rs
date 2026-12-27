@@ -1,13 +1,14 @@
-//! The signs over buildings that there is something to say about, as long as they aren't too far
-//! away. What is offline has a spinning red triangle over it, and what is busy says what it is
-//! making and how long that still takes. A fort says how many are inside, and also has a triangle
-//! while it is under siege.
+//! The signs over buildings. All of them have a pin that says what kind of building that is
+//! (`pins.rs`). Above that, there can be something else, as long as it isn't too far away: What is
+//! offline has a spinning red triangle, and what is busy says what it is making and how long that
+//! still takes. A fort says how many are inside, and also has a triangle while it is under siege.
 
-use bevy::{prelude::*, text::LineBreak};
+use bevy::{ecs::system::SystemParam, prelude::*, text::LineBreak};
 use world_view_bevy::{
     Step,
     camera::Viewpoint,
     map::WorldMap,
+    markers::Markers,
     models::{Model, Shape},
     sight::{height_at, is_behind_land},
     widgets::{BRASS, INK, MUTED, PAPER, WithTheMap, bold, text},
@@ -15,13 +16,14 @@ use world_view_bevy::{
 
 use crate::{
     alert::{self, Alert},
-    buildings::Structure,
+    buildings::{Structure, color_in},
     cards::column,
-    day::{BuildingKind, Day},
+    day::{Building, BuildingKind, BuildingSize, Day},
     dialogs::grouped,
     game::Game,
     ids::BuildingId,
     people::PeopleSigns,
+    pins::{self, Pin},
     progress,
     radial::Selected,
     signs::{self, Plate, Stem, free_bottom},
@@ -30,15 +32,15 @@ use crate::{
     towns::Names,
 };
 
-/// How large a map pixel is in the window at least while there are signs, in window pixels. The
-/// names of people are gone from about there on too.
+/// How large a map pixel is in the window at least while signs say something, in window pixels. The
+/// names of people are gone from about there on too. After that, there are only the pins.
 const FAR: f32 = 3.5;
 
 /// How far above the ground a sign is until the model below it is there, in map pixels.
 const TOP: f32 = 1.0;
 
-/// How far above the model a sign is, in window pixels.
-const ABOVE: f32 = 7.0;
+/// How far above the model the tip of a pin is, in window pixels.
+const ABOVE: f32 = 2.0;
 
 pub struct BuildingSignsPlugin;
 
@@ -62,8 +64,18 @@ impl Plugin for BuildingSignsPlugin {
     }
 }
 
-/// What a sign says.
+/// What there is over a building.
 #[derive(Component, Clone, Debug, PartialEq)]
+struct Sign {
+    kind: BuildingKind,
+    size: BuildingSize,
+    /// The color of the country that it belongs to.
+    color: Color,
+    message: Option<Message>,
+}
+
+/// What a sign says.
+#[derive(Clone, Debug, PartialEq)]
 enum Message {
     /// Only the triangle.
     Alert,
@@ -84,19 +96,25 @@ enum Message {
 
 /// All of them that there are at the moment.
 #[derive(Resource, Default)]
-struct Signs(Vec<(BuildingId, Message)>);
+struct Signs(Vec<(BuildingId, Sign)>);
 
 fn find_signs(game: Res<Game>, mut signs: ResMut<Signs>) {
     let day = game.day();
     let offline = supply::cut_off(day);
-    signs.0 = busy(day).chain(garrisons(day)).collect();
-    // What is worn out still ends what it is busy with.
-    let offline = offline.into_iter();
-    let offline: Vec<_> = offline
-        .filter(|id| signs.0.iter().all(|it| it.0 != *id))
-        .map(|it| (it, Message::Alert))
-        .collect();
-    signs.0.extend(offline);
+    let messages: Vec<_> = busy(day).chain(garrisons(day)).collect();
+    let sign = |building: &Building| {
+        let message = messages.iter().find(|it| it.0 == building.id);
+        // What is worn out still ends what it is busy with.
+        let alert = || offline.contains(&building.id).then_some(Message::Alert);
+        let sign = Sign {
+            kind: building.kind,
+            size: building.size,
+            color: color_in(day, Some(building.region)).0,
+            message: message.map(|it| it.1.clone()).or_else(alert),
+        };
+        (building.id, sign)
+    };
+    signs.0 = day.buildings.iter().map(sign).collect();
 }
 
 /// The forts that somebody is in, or that are under siege.
@@ -136,59 +154,75 @@ struct Layer(Handle<Alert>);
 #[derive(Component)]
 pub struct Anchor(pub BuildingId);
 
+/// The part of a sign above the pin.
+#[derive(Component)]
+struct Above;
+
 fn spawn_layer(alerts: Option<ResMut<Assets<Alert>>>, mut commands: Commands) {
     let layer = Layer(alert::material(alerts));
     let name = Name::new("Signs over buildings");
-    commands.spawn((name, layer, WithTheMap, signs::layer(1)));
+    // The names of cities are in front of them.
+    commands.spawn((name, layer, WithTheMap, signs::layer(0)));
 }
 
 fn spawn_sign(
     layer: &mut ChildSpawnerCommands,
     id: BuildingId,
-    message: &Message,
+    sign: &Sign,
+    pin: Handle<Pin>,
     alert: Handle<Alert>,
 ) {
-    // The icon has some space below the triangle.
-    let (color, space) = match message {
-        Message::Alert => (alert::RED, alert::BELOW),
-        Message::Garrison { .. } | Message::Busy { .. } => (BRASS, 0.0),
-    };
     let stem = Node {
         flex_shrink: 0.0,
         width: px(1.5),
-        margin: UiRect::top(px(-space)),
         ..default()
     };
-    let color = BackgroundColor(color.with_alpha(0.7));
-    let anchor = (Anchor(id), message.clone(), signs::anchor());
+    let color = BackgroundColor(BRASS.with_alpha(0.7));
+    let anchor = (Anchor(id), sign.clone(), signs::anchor());
     layer.spawn(anchor).with_children(|anchor| {
-        match message {
-            Message::Alert => _ = anchor.spawn((Plate, alert::icon(alert))),
-            Message::Garrison { inside, is_alert } => {
-                let whole = Node {
-                    flex_shrink: 0.0,
-                    align_items: AlignItems::Center,
-                    ..column(signs::ABOVE - alert::BELOW)
-                };
-                let whole = (Plate, whole, Pickable::IGNORE);
-                anchor.spawn(whole).with_children(|whole| {
-                    if *is_alert {
-                        whole.spawn(alert::icon(alert));
-                    }
-                    let words = ("Garrison", inside.as_str());
-                    whole
-                        .spawn(plate())
-                        .with_children(|it| spawn_words(it, words));
-                });
-            }
-            Message::Busy { what, left, share } => {
-                anchor.spawn((Plate, plate())).with_children(|plate| {
-                    spawn_words(plate, (what, left));
-                    progress::spawn_bar(plate, *share, 3.0);
-                });
-            }
+        if let Some(message) = &sign.message {
+            spawn_message(anchor, message, alert);
         }
+        // It gets its size as soon as it is shown.
+        let node = Node {
+            flex_shrink: 0.0,
+            ..default()
+        };
+        anchor.spawn((Plate, node, MaterialNode(pin), Pickable::IGNORE));
         anchor.spawn((Stem, stem, color, Pickable::IGNORE));
+    });
+}
+
+fn spawn_message(anchor: &mut ChildSpawnerCommands, message: &Message, alert: Handle<Alert>) {
+    // The icon has some space below the triangle.
+    let space = match message {
+        Message::Alert => alert::BELOW,
+        Message::Garrison { .. } | Message::Busy { .. } => 0.0,
+    };
+    let node = Node {
+        flex_shrink: 0.0,
+        align_items: AlignItems::Center,
+        margin: UiRect::bottom(px(signs::ABOVE - space)),
+        ..column(signs::ABOVE - alert::BELOW)
+    };
+    let above = (Above, Plate, node, Pickable::IGNORE);
+    anchor.spawn(above).with_children(|above| match message {
+        Message::Alert => _ = above.spawn(alert::icon(alert)),
+        Message::Garrison { inside, is_alert } => {
+            if *is_alert {
+                above.spawn(alert::icon(alert));
+            }
+            let words = ("Garrison", inside.as_str());
+            above
+                .spawn(plate())
+                .with_children(|it| spawn_words(it, words));
+        }
+        Message::Busy { what, left, share } => {
+            above.spawn(plate()).with_children(|plate| {
+                spawn_words(plate, (what, left));
+                progress::spawn_bar(plate, *share, 3.0);
+            });
+        }
     });
 }
 
@@ -226,12 +260,71 @@ fn spawn_words(plate: &mut ChildSpawnerCommands, (what, value): (&str, &str)) {
     });
 }
 
+/// Everything that a sign consists of.
+#[derive(SystemParam)]
+struct Parts<'w, 's> {
+    nodes: Query<'w, 's, &'static mut Node, Without<Stem>>,
+    computed: Query<'w, 's, (&'static ComputedNode, Has<Above>), With<Plate>>,
+    stems: Query<'w, 's, (&'static mut Node, &'static mut Visibility), With<Stem>>,
+}
+
+impl Parts<'_, '_> {
+    /// Changes the size of the pin, and shows or hides what is above it. The result is how much
+    /// space all of that takes, without the stem.
+    fn arrange(&mut self, parts: &Children, pin: Vec2, is_close: bool) -> Vec2 {
+        let mut size = pin;
+        for part in parts {
+            let Ok((computed, is_above)) = self.computed.get(*part) else {
+                continue;
+            };
+            let Ok(mut node) = self.nodes.get_mut(*part) else {
+                continue;
+            };
+            if !is_above {
+                if (node.width, node.height) != (px(pin.x), px(pin.y)) {
+                    (node.width, node.height) = (px(pin.x), px(pin.y));
+                }
+                continue;
+            }
+            let display = match is_close {
+                true => Display::Flex,
+                false => Display::None,
+            };
+            if node.display != display {
+                node.display = display;
+            }
+            let above = computed.size() * computed.inverse_scale_factor();
+            size = Vec2::new(size.x.max(above.x), size.y + above.y);
+        }
+        size
+    }
+
+    /// Lifts a sign up to this far above its place.
+    fn lift(&mut self, parts: &Children, height: f32, below_tip: f32, is_lifted: bool) {
+        for part in parts {
+            let Ok((mut stem, mut visibility)) = self.stems.get_mut(*part) else {
+                continue;
+            };
+            // It begins right at the tip.
+            let (height, margin) = (px(height + below_tip), UiRect::top(px(-below_tip)));
+            if (stem.height, stem.margin) != (height, margin) {
+                (stem.height, stem.margin) = (height, margin);
+            }
+            // Right above the model, it is clear enough what it is for.
+            visibility.set_if_neq(match is_lifted {
+                true => Visibility::Inherited,
+                false => Visibility::Hidden,
+            });
+        }
+    }
+}
+
 /// Puts the signs over their buildings, and takes away those that aren't right anymore.
 fn show_signs(
     signs: Res<Signs>,
     viewpoint: Res<Viewpoint>,
     map: Res<WorldMap>,
-    selected: Res<Selected>,
+    (selected, markers): (Res<Selected>, Res<Markers>),
     people: Res<PeopleSigns>,
     structures: Query<(&Structure, &Model, Option<&Shape>)>,
     layer: Single<(Entity, &Layer)>,
@@ -239,79 +332,72 @@ fn show_signs(
         (
             Entity,
             &Anchor,
-            &Message,
+            &Sign,
             &Children,
             &mut UiTransform,
             &mut Visibility,
         ),
         Without<Stem>,
     >,
-    plates: Query<&ComputedNode, With<Plate>>,
-    mut stems: Query<(&mut Node, &mut Visibility), With<Stem>>,
+    mut parts: Parts,
+    mut pins: Option<ResMut<Assets<Pin>>>,
     mut commands: Commands,
 ) {
-    let is_right = |id: BuildingId, message: &Message| {
+    let is_right = |id: BuildingId, sign: &Sign| {
         let mut signs = signs.0.iter();
-        signs.any(|it| it.0 == id && it.1 == *message)
+        signs.any(|it| it.0 == id && it.1 == *sign)
     };
-    for (anchor, Anchor(id), message, parts, mut transform, mut visibility) in &mut anchors {
-        if !is_right(*id, message) {
+    for (anchor, Anchor(id), sign, children, mut transform, mut visibility) in &mut anchors {
+        if !is_right(*id, sign) {
             commands.entity(anchor).despawn();
             continue;
         }
         // The labels around it say so too.
         let is_selected = selected.0 == Some(Subject::Building(*id));
         let model = structures.iter().find(|it| it.0.0 == *id && !is_selected);
-        let place = model.and_then(|(_, model, shape)| {
+        let top = model.map(|(_, model, shape)| {
             let top = shape.map_or(TOP, |it| model.size * it.max.y);
             let height = height_at(&map, model.place) + top;
-            place_in_window(&viewpoint, &map, model.place.extend(height).xzy())
+            model.place.extend(height).xzy()
         });
-        let Some(place) = place else {
+        let Some(top) = top.filter(|it| can_be_seen(&viewpoint, &map, *it)) else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
-        let size = match message {
-            Message::Alert => alert::TRIANGLE,
-            Message::Garrison { .. } | Message::Busy { .. } => {
-                let mut plates = parts.iter().filter_map(|it| plates.get(it).ok());
-                let plate = plates.next();
-                plate.map_or(Vec2::ZERO, |it| it.size() * it.inverse_scale_factor())
-            }
+        let place = viewpoint.cursor_at(top);
+        let scale = match markers.are_shown {
+            true => pins::scale_at(&viewpoint, sign.kind, top),
+            false => 0.0,
         };
+        let pin = pins::size_of(sign.size, scale);
+        let is_close = viewpoint.scale_at(top) > FAR;
+        if pin.y == 0.0 && !(is_close && sign.message.is_some()) {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        let size = parts.arrange(children, pin, is_close);
+        let below_tip = pins::below_tip(pin.y);
         let lowest = place.y - ABOVE;
         let bottom = free_bottom(&people.0, place.x, lowest, size);
-        for part in parts {
-            if let Ok((mut stem, mut visibility)) = stems.get_mut(*part) {
-                if stem.height != px(place.y - bottom) {
-                    stem.height = px(place.y - bottom);
-                }
-                // Right above the model, it is clear enough what it is for.
-                visibility.set_if_neq(match bottom < lowest {
-                    true => Visibility::Inherited,
-                    false => Visibility::Hidden,
-                });
-            }
-        }
+        parts.lift(children, place.y - bottom, below_tip, bottom < lowest);
         transform.set_if_neq(UiTransform::from_translation(Val2::px(place.x, place.y)));
         visibility.set_if_neq(Visibility::Inherited);
     }
     let (layer, Layer(alert)) = *layer;
-    for (id, message) in &signs.0 {
-        let is_there = anchors.iter().any(|it| it.1.0 == *id && it.2 == message);
+    for (id, sign) in &signs.0 {
+        let is_there = anchors.iter().any(|it| it.1.0 == *id && it.2 == sign);
         if !is_there {
+            let pin = Pin::new(sign.kind, sign.color);
+            // In tests, nothing is drawn.
+            let pin = pins.as_mut().map(|it| it.add(pin)).unwrap_or_default();
             let mut layer = commands.entity(layer);
-            layer.with_children(|layer| spawn_sign(layer, *id, message, alert.clone()));
+            layer.with_children(|layer| spawn_sign(layer, *id, sign, pin, alert.clone()));
         }
     }
 }
 
-/// Where something is in the window, if it can be seen and isn't too far away for a sign.
-fn place_in_window(viewpoint: &Viewpoint, map: &WorldMap, place: Vec3) -> Option<Vec2> {
-    let is_seen = viewpoint.is_ahead(place)
-        && viewpoint.scale_at(place) > FAR
-        && !is_behind_land(map, viewpoint.eye(), place);
-    is_seen.then(|| viewpoint.cursor_at(place))
+fn can_be_seen(viewpoint: &Viewpoint, map: &WorldMap, place: Vec3) -> bool {
+    viewpoint.is_ahead(place) && !is_behind_land(map, viewpoint.eye(), place)
 }
 
 #[cfg(test)]
@@ -336,13 +422,74 @@ mod tests {
         }
     }
 
-    /// The buildings with signs over them, and what those say.
+    /// The buildings with something to say over them, and what that is.
     fn signs(app: &mut App) -> Vec<(BuildingId, Vec<String>)> {
         let world = app.world_mut();
-        let mut anchors = world.query::<(Entity, &Anchor)>();
-        let signs: Vec<_> = anchors.iter(world).map(|it| (it.1.0, it.0)).collect();
+        let mut anchors = world.query::<(Entity, &Anchor, &Sign)>();
+        let signs = anchors.iter(world).filter(|it| it.2.message.is_some());
+        let signs: Vec<_> = signs.map(|it| (it.1.0, it.0)).collect();
         let signs = signs.into_iter();
         signs.map(|(id, sign)| (id, words_in(app, sign))).collect()
+    }
+
+    #[test]
+    fn every_building_has_a_pin() {
+        let folder = Folder::new("pins");
+        let mut app = building_app(&folder);
+        change(&mut app, &|day| {
+            let home = day.cities[0].region.unwrap();
+            day.build(BuildingKind::Sawmill, Vec2::new(30.0, 100.0), 3.0, home)?;
+            day.build(BuildingKind::Quarry, Vec2::new(75.0, 100.0), 3.0, home + 1)?;
+            Ok(())
+        });
+        let pins = |app: &mut App| -> Vec<(BuildingKind, BuildingSize, Color)> {
+            let world = app.world_mut();
+            let mut signs = world.query::<&Sign>();
+            let signs = signs.iter(world);
+            signs.map(|it| (it.kind, it.size, it.color)).collect()
+        };
+        let owned = |app: &App, index: usize| Color::from(day(app).countries[index].color);
+        let nobody = color_in(day(&app), None).0;
+        let small = BuildingSize::Small;
+        let expected = [
+            (BuildingKind::Sawmill, small, owned(&app, 0)),
+            (BuildingKind::Quarry, small, nobody),
+        ];
+        assert_eq!(pins(&mut app), expected);
+        // They have the size and the color that the building has now.
+        change(&mut app, &|day| {
+            day.claim_region(day.buildings[1].region)?;
+            day.buildings.remove(0);
+            day.upgrade(day.buildings[0].id)
+        });
+        let medium = BuildingSize::Medium;
+        let expected = [(BuildingKind::Quarry, medium, owned(&app, 1))];
+        assert_eq!(pins(&mut app), expected);
+
+        // The pin and the stem below it are in the window, but not while the labels are there.
+        let shown = |app: &mut App| {
+            let world = app.world_mut();
+            let mut anchors = world.query_filtered::<(&Visibility, &Children), With<Sign>>();
+            let (visibility, parts) = anchors.single(world).unwrap();
+            let nodes = parts.iter().map(|it| world.get::<Node>(it).unwrap());
+            let heights: Vec<_> = nodes.map(|it| it.height).collect();
+            (*visibility != Visibility::Hidden, heights)
+        };
+        let pin = pins::size_of(medium, 1.0).y;
+        let stem = ABOVE + pins::below_tip(pin);
+        // There is no way to a city, so there is a triangle above them.
+        let (is_shown, heights) = shown(&mut app);
+        assert!(is_shown);
+        assert_eq!(heights[1..], [px(pin), px(stem)]);
+        // They are hidden together with the markers of the deposits.
+        app.world_mut().resource_mut::<Markers>().are_shown = false;
+        app.update();
+        assert!(!shown(&mut app).0);
+        app.world_mut().resource_mut::<Markers>().are_shown = true;
+        let id = day(&app).buildings[0].id;
+        app.world_mut().resource_mut::<Selected>().0 = Some(Subject::Building(id));
+        app.update();
+        assert!(!shown(&mut app).0);
     }
 
     #[test]
