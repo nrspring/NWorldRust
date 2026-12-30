@@ -33,11 +33,11 @@ use crate::{
     coast::Coast,
     colors::CountryColor,
     day::{Building, BuildingKind, City, Day},
-    ground,
+    ground, header,
     meetings::Meeting,
     people::{self, PeopleSigns, color_of, figure_of},
     roads, shores,
-    signs::{self, SignParts},
+    signs::{self, Plate, SPACE, SignMoves, SignParts, Stem},
     towns::NameSign,
     units::{Info, Look, Means, Unit},
 };
@@ -584,9 +584,11 @@ fn show_names(
             &mut ZIndex,
             &mut Visibility,
         ),
-        Without<Combatant>,
+        (Without<Combatant>, Without<Plate>, Without<Stem>),
     >,
     mut parts: SignParts,
+    mut moves: SignMoves,
+    layer: Single<&ComputedNode, With<Names>>,
     mut taken: ResMut<PeopleSigns>,
 ) {
     let eye = viewpoint.eye();
@@ -601,6 +603,9 @@ fn show_names(
         }
     }
     seen.sort_by(|a, b| b.1.y.total_cmp(&a.1.y));
+    // They have to be below the header.
+    let window = layer.size() * layer.inverse_scale_factor();
+    let room = Rect::from_corners(Vec2::new(SPACE, header::HEIGHT + SPACE), window - SPACE);
     // No name is in front of anybody.
     let covered = seen
         .iter()
@@ -619,7 +624,11 @@ fn show_names(
         {
             // The lines of those further back don't go through the names of the others.
             depth.set_if_neq(ZIndex(-order));
-            covered.push(parts.stand(children, *head, size, &covered));
+            let place = signs::place_in(room, *head, size, &covered);
+            let [side, up] = [place.center().x - head.x, head.y - place.max.y];
+            let length = moves.lean(children, side, up);
+            parts.set_stem(children, length);
+            covered.push(place);
             transform.set_if_neq(signs::at(*head));
             visibility.set_if_neq(Visibility::Inherited);
         }
