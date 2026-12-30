@@ -25,6 +25,7 @@ use world_view_bevy::{
 };
 
 use crate::{
+    battle_earthworks::BattleEarthworksPlugin,
     battle_menu::BattleMenuPlugin,
     battle_replay::{self, BattleReplayPlugin, Film},
     battle_saves::SavedBattle,
@@ -48,7 +49,7 @@ pub struct BattlePlugin;
 impl Plugin for BattlePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((MeetingsPlugin, BattleScenePlugin, BattleTurnsPlugin))
-            .add_plugins((BattleReplayPlugin, BattleMenuPlugin))
+            .add_plugins((BattleReplayPlugin, BattleMenuPlugin, BattleEarthworksPlugin))
             .init_resource::<Next>()
             // Nothing else looks at the map at that time.
             .add_systems(First, change)

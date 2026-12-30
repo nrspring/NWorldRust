@@ -10,6 +10,7 @@ mod alert;
 mod armies;
 mod army_drop;
 mod battle;
+mod battle_earthworks;
 mod battle_lines;
 mod battle_menu;
 mod battle_replay;

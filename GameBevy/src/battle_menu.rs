@@ -152,6 +152,10 @@ mod tests {
         let entrench = button(&mut app, Order::Entrench).unwrap();
         assert!(app.world().get::<InteractionDisabled>(entrench).is_some());
 
+        // Cavalry can't entrench.
+        select(&mut app, "100 light cavalry");
+        assert!(button(&mut app, Order::Fight).is_some());
+        assert!(button(&mut app, Order::Entrench).is_none());
         // Individuals only move.
         select(&mut app, "Mara Voss");
         assert_eq!(words(&mut app), "Mara Voss Movement 10 of 10");

@@ -5,7 +5,7 @@
 //! In a turn, each unit can move as far as its movement lasts. Who can go where is the same as on
 //! the map of the world (`reach.rs`), but nobody leaves the region or walks through others. Instead
 //! of moving, a unit can fight or entrench. Both take a whole turn. A unit stays entrenched until
-//! it moves.
+//! it moves, and `battle_earthworks.rs` shows that. Cavalry can't entrench.
 //!
 //! Nothing comes of fighting yet. `battle.rs` saves all of this after every order, and
 //! `battle_saves.rs` has what is in the saved game.
@@ -274,11 +274,11 @@ pub struct Warrior {
     pub unit: Unit,
     /// Which one of its country it is.
     pub number: usize,
-    country: CountryId,
+    pub country: CountryId,
     /// What the sign over them says.
     pub name: String,
     means: Means,
-    /// Individuals can only move, and ships can't entrench.
+    /// Individuals can only move, and neither ships nor cavalry can entrench.
     pub can_fight: bool,
     pub can_entrench: bool,
     /// Where they are, even while their figure is still on its way there.
@@ -289,7 +289,7 @@ pub struct Warrior {
     /// How far they can shoot, if they can do that.
     pub shot: Option<f32>,
     has_fought: bool,
-    is_entrenched: bool,
+    pub is_entrenched: bool,
     /// Whether they have done anything since the battle began.
     has_acted: bool,
 }
@@ -305,6 +305,7 @@ impl Warrior {
     ) -> Self {
         // Whoever hasn't done anything still has everything, even if that was less in an older file.
         let left = saved.filter(|it| it.has_acted).map(|it| it.movement);
+        let can_entrench = matches!(info.unit, Unit::Troop(_)) && info.means != Means::Horse;
         let all = tenths(pace(kind) * MOVEMENT * info.all_moves / MOVES);
         Self {
             unit: info.unit,
@@ -313,13 +314,14 @@ impl Warrior {
             name: name.to_owned(),
             means: info.means,
             can_fight: !matches!(info.unit, Unit::Person(_)),
-            can_entrench: matches!(info.unit, Unit::Troop(_)),
+            can_entrench,
             place,
             left: left.map_or(all, |it| it.clamp(0.0, all)),
             all,
             shot: shot(kind),
             has_fought: saved.is_some_and(|it| it.has_fought),
-            is_entrenched: saved.is_some_and(|it| it.is_entrenched),
+            // In older files, cavalry can be entrenched.
+            is_entrenched: can_entrench && saved.is_some_and(|it| it.is_entrenched),
             has_acted: saved.is_some_and(|it| it.has_acted),
         }
     }
@@ -329,7 +331,7 @@ impl Warrior {
         self.place = place;
         self.left = saved.movement;
         self.has_fought = saved.has_fought;
-        self.is_entrenched = saved.is_entrenched;
+        self.is_entrenched = self.can_entrench && saved.is_entrenched;
         self.has_acted = saved.has_acted;
     }
 
@@ -912,6 +914,14 @@ pub mod tests {
         press_on_map(&mut app, KeyCode::KeyF);
         assert!(!militia(&mut app).has_fought);
         assert!(turns(&app).trouble.is_some());
+
+        // Cavalry never entrenches, even if it still has the whole turn.
+        select(&mut app, "100 light cavalry");
+        press_on_map(&mut app, KeyCode::KeyE);
+        let riders = find(&mut app, "100 light cavalry").1;
+        assert!(!riders.is_entrenched && riders.left == riders.all);
+        let trouble = turns(&app).trouble.as_deref();
+        assert_eq!(trouble, Some("100 light cavalry can't entrench."));
 
         // Whoever has moved can't do either.
         select(&mut app, "100 light cavalry");
