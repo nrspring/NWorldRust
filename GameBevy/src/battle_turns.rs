@@ -4,12 +4,13 @@
 //!
 //! In a turn, each unit can move as far as its movement lasts. Who can go where is the same as on
 //! the map of the world (`reach.rs`), but nobody leaves the region or walks through others. Instead
-//! of moving, a unit can fight or entrench. Both take a whole turn. A unit stays entrenched until
+//! of moving, a unit can attack or entrench. Both take a whole turn, but cavalry can move and then
+//! attack. Whoever surrenders can't do anything else anymore. A unit stays entrenched until
 //! it moves, and `battle_earthworks.rs` shows that. Cavalry can't entrench.
 //!
 //! The player always sees the battlefield from behind the side whose turn it is.
 //!
-//! Nothing comes of fighting yet. `battle.rs` saves all of this after every order, and
+//! `battle_combat.rs` has what comes of an attack. `battle.rs` saves all of this after every order, and
 //! `battle_saves.rs` has what is in the saved game.
 
 use bevy::{
@@ -36,6 +37,7 @@ use world_view_bevy::{
 use crate::{
     aim::GOOD,
     battle::ForBattle,
+    battle_combat::{self, ARM, Dice, Fighter, fight, forecast},
     battle_lines::ways_out,
     battle_menu,
     battle_replay::{self, Film},
@@ -43,7 +45,9 @@ use crate::{
     battle_scene::{Combatant, NameOf, look_ahead},
     colors::CountryColor,
     day::{Day, MOVES},
+    dialogs::grouped,
     flag::{Cloth, small_flag},
+    ground,
     ids::CountryId,
     meetings::{Meeting, spawn_swords},
     people, placing, radial,
@@ -68,16 +72,6 @@ fn pace(kind: Option<TroopKind>) -> f32 {
     }
 }
 
-/// How far somebody can shoot, in map pixels. When a battle begins, the front rows are about 48 of
-/// them apart.
-fn shot(kind: Option<TroopKind>) -> Option<f32> {
-    match kind {
-        Some(TroopKind::Archers) => Some(20.0),
-        Some(TroopKind::LongArchers) => Some(30.0),
-        _ => None,
-    }
-}
-
 /// How many moves of the rules for travelling that is for each of them.
 const MOVES_EACH: f32 = 20.0;
 
@@ -96,7 +90,14 @@ impl Plugin for BattleTurnsPlugin {
         app.add_systems(
             Update,
             (
-                (use_keys, use_click, turn_around, find_reach, show_goal)
+                (
+                    use_keys,
+                    use_click,
+                    turn_around,
+                    find_reach,
+                    show_goal,
+                    take_away,
+                )
                     .chain()
                     // If the battle is played again, nobody gives orders.
                     .run_if(not(resource_exists::<Film>))
@@ -131,6 +132,12 @@ pub struct Turns {
     pub selected: Option<Entity>,
     /// Why the last order wasn't possible.
     pub trouble: Option<String>,
+    /// What came of the last attack.
+    report: Option<String>,
+    /// What would come of the one that the cursor is on.
+    forecast: Option<String>,
+    /// Who surrenders if the player says so once more.
+    giving_up: Option<Entity>,
     plan: Plan,
 }
 
@@ -193,6 +200,9 @@ impl Turns {
             in_front: in_front.unwrap_or(0),
             selected: None,
             trouble: None,
+            report: None,
+            forecast: None,
+            giving_up: None,
             plan: Plan::default(),
         })
     }
@@ -212,6 +222,8 @@ impl Turns {
             movement: it.left,
             has_fought: it.has_fought,
             is_entrenched: it.is_entrenched,
+            members: it.members,
+            has_surrendered: it.has_surrendered,
             has_acted: it.has_acted,
         });
         SavedBattle {
@@ -282,6 +294,21 @@ impl Turns {
     fn select(&mut self, unit: Option<Entity>) {
         self.selected = unit;
         self.trouble = None;
+        self.report = None;
+        self.giving_up = None;
+    }
+
+    /// Who has won, as soon as at most one country has somebody left who can fight. Maybe nobody
+    /// has.
+    pub fn outcome<'a>(&self, warriors: impl Iterator<Item = &'a Warrior>) -> Option<String> {
+        let left = warriors.filter(|it| it.can_fight && !it.is_out());
+        let left: Vec<_> = left.map(|it| it.country).collect();
+        let mut sides = self.sides.iter().filter(|it| left.contains(&it.country));
+        match (sides.next(), sides.next()) {
+            (Some(_), Some(_)) => None,
+            (Some(side), None) => Some(format!("{} has won the battle", side.name)),
+            _ => Some("Nobody has won the battle".into()),
+        }
     }
 }
 
@@ -292,9 +319,15 @@ pub struct Warrior {
     /// Which one of its country it is.
     pub number: usize,
     pub country: CountryId,
-    /// What the sign over them says.
+    /// What the sign over them says. For troops, that is how many are left.
     pub name: String,
     means: Means,
+    /// Only for troops.
+    kind: Option<TroopKind>,
+    pub members: Option<u32>,
+    pub has_surrendered: bool,
+    /// How many of them were killed in the last attack.
+    lost: u32,
     /// Individuals can only move, and neither ships nor cavalry can entrench.
     pub can_fight: bool,
     pub can_entrench: bool,
@@ -324,23 +357,70 @@ impl Warrior {
         let left = saved.filter(|it| it.has_acted).map(|it| it.movement);
         let can_entrench = matches!(info.unit, Unit::Troop(_)) && info.means != Means::Horse;
         let all = tenths(pace(kind) * MOVEMENT * info.all_moves / MOVES);
-        Self {
+        let mut warrior = Self {
             unit: info.unit,
             number: 0,
             country: info.country,
             name: name.to_owned(),
             means: info.means,
-            can_fight: !matches!(info.unit, Unit::Person(_)),
+            kind,
+            members: kind.map(|_| info.people),
+            has_surrendered: saved.is_some_and(|it| it.has_surrendered),
+            lost: 0,
+            can_fight: kind.is_some(),
             can_entrench,
             place,
             left: left.map_or(all, |it| it.clamp(0.0, all)),
             all,
-            shot: shot(kind),
+            shot: kind.and_then(battle_combat::shot),
             has_fought: saved.is_some_and(|it| it.has_fought),
             // In older files, cavalry can be entrenched.
             is_entrenched: can_entrench && saved.is_some_and(|it| it.is_entrenched),
             has_acted: saved.is_some_and(|it| it.has_acted),
+        };
+        if let Some(members) = saved.and_then(|it| it.members) {
+            warrior.set_members(members);
         }
+        warrior
+    }
+
+    fn set_members(&mut self, members: u32) {
+        if let Some(kind) = self.kind {
+            self.members = Some(members);
+            self.name = kind.count(members);
+        }
+    }
+
+    fn lose(&mut self, killed: u32) {
+        self.lost = killed;
+        self.set_members(self.members.unwrap_or(0).saturating_sub(killed));
+    }
+
+    /// Whether nobody of them can take part anymore.
+    pub fn is_out(&self) -> bool {
+        self.has_surrendered || self.members == Some(0)
+    }
+
+    fn fighter(&self, map: &WorldMap) -> Option<Fighter> {
+        Some(Fighter {
+            kind: self.kind?,
+            members: self.members?,
+            place: self.place,
+            is_entrenched: self.is_entrenched,
+            is_in_woods: ground::is_wooded(map, self.place),
+        })
+    }
+
+    /// Whether an enemy is close enough for an attack.
+    fn reaches(&self, other: &Self) -> bool {
+        let reach = self.shot.unwrap_or(ARM).max(ARM);
+        let is_enemy = other.country != self.country && other.can_fight && !other.is_out();
+        is_enemy && self.place.distance(other.place) <= reach
+    }
+
+    /// Whether they can attack one of these now.
+    fn has_target<'a>(&self, mut others: impl Iterator<Item = &'a Self>) -> bool {
+        self.check(Order::Fight).is_ok() && others.any(|it| self.reaches(it))
     }
 
     /// Takes over everything from how they were in a saved battle.
@@ -350,13 +430,24 @@ impl Warrior {
         self.has_fought = saved.has_fought;
         self.is_entrenched = self.can_entrench && saved.is_entrenched;
         self.has_acted = saved.has_acted;
+        self.has_surrendered = saved.has_surrendered;
+        self.lost = 0;
+        if let Some(members) = saved.members {
+            self.lose(self.members.unwrap_or(0).saturating_sub(members));
+            self.set_members(members);
+        }
     }
 
     /// Says why they can't follow an order, if that is so.
     fn check(&self, order: Order) -> Result<(), String> {
         let name = &self.name;
         match order {
+            _ if self.is_out() => Err(format!("{name} can't do anything anymore.")),
             Order::Fight if !self.can_fight => Err(format!("{name} can't fight.")),
+            Order::Surrender if !self.can_fight => Err(format!("{name} can't surrender.")),
+            Order::Fight if self.has_fought => Err(format!("{name}: they have attacked already.")),
+            // Cavalry can charge.
+            Order::Fight if self.means == Means::Horse => Ok(()),
             Order::Entrench if !self.can_entrench => Err(format!("{name} can't entrench.")),
             Order::Entrench if self.is_entrenched => {
                 Err(format!("{name}: they are entrenched already."))
@@ -373,6 +464,7 @@ impl Warrior {
         match order {
             Order::Fight => self.has_fought = true,
             Order::Entrench => self.is_entrenched = true,
+            Order::Surrender => (self.has_surrendered, self.is_entrenched) = (true, false),
             Order::EndTurn => return Ok(()),
         }
         self.left = 0.0;
@@ -400,7 +492,7 @@ impl Warrior {
             sign += "  \u{b7}  Entrenched";
         }
         if self.has_fought {
-            sign += "  \u{b7}  Fighting";
+            sign += "  \u{b7}  Has attacked";
         }
         sign
     }
@@ -409,8 +501,10 @@ impl Warrior {
 /// What the player can do apart from moving somebody.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
+    /// To attack somebody.
     Fight,
     Entrench,
+    Surrender,
     EndTurn,
 }
 
@@ -437,18 +531,117 @@ pub fn press(
     }
 }
 
-fn give(In(order): In<Order>, mut turns: ResMut<Turns>, mut warriors: Query<&mut Warrior>) {
+fn give(
+    In(order): In<Order>,
+    mut turns: ResMut<Turns>,
+    mut warriors: Query<&mut Warrior>,
+    figures: Query<Entity, With<Warrior>>,
+    mut commands: Commands,
+) {
     if order == Order::EndTurn {
-        turns.go_on();
+        // Nobody waits for those who have nobody left.
+        for _ in 0..turns.sides.len() {
+            turns.go_on();
+            let country = turns.side().country;
+            let mut left = warriors.iter().filter(|it| it.country == country);
+            if left.any(|it| it.can_fight && !it.is_out()) {
+                break;
+            }
+        }
         let country = turns.side().country;
         for mut warrior in warriors.iter_mut().filter(|it| it.country == country) {
             warrior.renew();
         }
+        for mut warrior in warriors.iter_mut().filter(|it| it.lost > 0) {
+            warrior.lost = 0;
+        }
         return;
     }
-    let selected = turns.selected.and_then(|it| warriors.get_mut(it).ok());
-    if let Some(mut warrior) = selected {
+    let Some(figure) = turns.selected else {
+        return;
+    };
+    let Ok(warrior) = warriors.get(figure) else {
+        return;
+    };
+    let checked = warrior.check(order);
+    turns.report = None;
+    if order == Order::Fight && checked.is_ok() {
+        let is_target = |it: &Entity| warriors.get(*it).is_ok_and(|it| warrior.reaches(it));
+        let targets: Vec<_> = figures.iter().filter(is_target).collect();
+        match targets[..] {
+            [] => {
+                turns.trouble = Some(format!("{}: no enemy is close enough.", warrior.name));
+            }
+            [target] => commands.run_system_cached_with(attack, [figure, target]),
+            _ => turns.trouble = Some("Click on the enemy to attack.".into()),
+        }
+        return;
+    }
+    // There is no way back from that, so the player has to say it twice.
+    if order == Order::Surrender && checked.is_ok() && turns.giving_up != Some(figure) {
+        turns.giving_up = Some(figure);
+        let why = "They would be lost for good. Click on Surrender once more to do that.";
+        turns.trouble = Some(format!("{}: {why}", warrior.name));
+        return;
+    }
+    turns.giving_up = None;
+    if let Ok(mut warrior) = warriors.get_mut(figure) {
         turns.trouble = warrior.follow(order).err();
+        if warrior.has_surrendered {
+            let report = format!("{} have surrendered.", warrior.name);
+            turns.select(None);
+            turns.report = Some(report);
+        }
+    }
+}
+
+/// The first unit attacks the other. Whether it can is known already.
+fn attack(
+    In(figures): In<[Entity; 2]>,
+    mut turns: ResMut<Turns>,
+    mut warriors: Query<(&mut Warrior, &mut Model)>,
+    map: Res<WorldMap>,
+) {
+    for (mut warrior, _) in &mut warriors {
+        if warrior.lost > 0 {
+            warrior.lost = 0;
+        }
+    }
+    let Ok([(mut own, mut model), (mut other, mut other_model)]) = warriors.get_many_mut(figures)
+    else {
+        return;
+    };
+    let (Some(first), Some(second)) = (own.fighter(&map), other.fighter(&map)) else {
+        return;
+    };
+    let killed = fight([&first, &second], &mut Dice::new());
+    if let Err(why) = own.follow(Order::Fight) {
+        turns.trouble = Some(why);
+        return;
+    }
+    let target = other.name.clone();
+    own.lose(killed[0]);
+    other.lose(killed[1]);
+    // They look at each other. Those behind earthworks can't turn these around.
+    let way = other.place - own.place;
+    for (warrior, model, way) in [(&own, &mut model, way), (&other, &mut other_model, -way)] {
+        if !warrior.is_entrenched && way != Vec2::ZERO {
+            model.heading = way.x.atan2(-way.y);
+        }
+    }
+    let lost = killed.map(|it| grouped(it.into()));
+    let report = format!("You kill {} of {target}, and lose {}.", lost[1], lost[0]);
+    let selected = turns.selected.filter(|_| !own.is_out());
+    turns.select(selected);
+    turns.report = Some(report);
+}
+
+/// Those who were killed or have surrendered aren't on the battlefield anymore.
+fn take_away(mut warriors: Query<(&Warrior, &mut Visibility)>) {
+    for (warrior, mut visibility) in &mut warriors {
+        if warrior.is_out() {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
     }
 }
 
@@ -475,7 +668,8 @@ fn use_keys(keys: Keys, focus: Res<InputFocus>, mut turns: ResMut<Turns>, mut co
 struct Field<'w, 's> {
     viewpoint: Res<'w, Viewpoint>,
     map: Res<'w, WorldMap>,
-    figures: Query<'w, 's, (Entity, &'static Model, &'static Shape), With<Warrior>>,
+    figures:
+        Query<'w, 's, (Entity, &'static Model, &'static Shape, &'static Visibility), With<Warrior>>,
     names: Query<'w, 's, &'static NameOf>,
     plates: Query<
         'w,
@@ -493,7 +687,9 @@ struct Field<'w, 's> {
 impl Field<'_, '_> {
     /// The unit that has its figure or its name there.
     fn unit_at(&self, cursor: Vec2) -> Option<Entity> {
-        let figure = figure_at(&self.figures, cursor, &self.viewpoint, &self.map);
+        let there = self.figures.iter().filter(|it| *it.3 != Visibility::Hidden);
+        let there = there.map(|(figure, model, shape, _)| (figure, model, shape));
+        let figure = figure_at(there, cursor, &self.viewpoint, &self.map);
         figure.map(|it| it.0).or_else(|| {
             let mut plates = self.plates.iter();
             plates.find_map(|(node, transform, is_shown, parent)| {
@@ -529,8 +725,21 @@ fn use_click(
         let country = warriors.get(unit).map(|it| it.0.country);
         if country == Ok(turns.side().country) {
             turns.select(Some(unit));
-        } else {
-            turns.trouble = Some(format!("It is the turn of {}.", turns.side().name));
+            return;
+        }
+        let selected = turns.selected.and_then(|it| warriors.get(it).ok());
+        let target = warriors.get(unit).ok();
+        let result = match (selected, target) {
+            (Some((own, _)), Some((target, _))) => own.check(Order::Fight).and_then(|()| {
+                let far = || format!("{}: {} are too far away.", own.name, target.name);
+                own.reaches(target).ok_or_else(far)
+            }),
+            _ => Err(format!("It is the turn of {}.", turns.side().name)),
+        };
+        turns.report = None;
+        turns.trouble = result.err();
+        if let Some(figure) = turns.selected.filter(|_| turns.trouble.is_none()) {
+            commands.run_system_cached_with(attack, [figure, unit]);
         }
         return;
     }
@@ -552,7 +761,7 @@ fn use_click(
     let bridges = bridges.iter().map(|it| it.crossing).collect();
     commands.entity(figure).insert(Walk::new(places, bridges));
     warrior.move_to(&goal);
-    turns.trouble = None;
+    (turns.trouble, turns.report, turns.giving_up) = (None, None, None);
 }
 
 /// Shows the battlefield from the other end when it is somebody else's turn.
@@ -566,7 +775,8 @@ fn turn_around(
         return;
     }
     turns.in_front = turns.now;
-    let places: Vec<_> = warriors.iter().map(|it| it.place).collect();
+    let there = warriors.iter().filter(|it| !it.is_out());
+    let places: Vec<_> = there.map(|it| it.place).collect();
     let cities: Vec<_> = cities.iter().map(City::middle).collect();
     look_ahead(&mut viewpoint, &places, &cities, turns.side().ahead);
 }
@@ -597,7 +807,9 @@ fn find_reach(
     let reach = selected
         .filter(|it| it.1.left > 0.0)
         .map(|(figure, warrior)| {
-            let others = warriors.iter().filter(|it| it.0 != figure);
+            let others = warriors
+                .iter()
+                .filter(|it| it.0 != figure && !it.1.is_out());
             turns.reach_of(warrior, others.map(|it| it.1.place), &map, &built)
         });
     let reach = reach.filter(|it| !it.is_empty());
@@ -606,9 +818,10 @@ fn find_reach(
 }
 
 /// Puts a ring where a click would send the selected unit, or else around the unit itself. For
-/// archers, there is also a line that shows how far they could shoot from there.
+/// archers, there is also a line that shows how far they could shoot from there. On an enemy, it
+/// says what would come of an attack.
 fn show_goal(
-    turns: Res<Turns>,
+    mut turns: ResMut<Turns>,
     pointer: Pointer,
     field: Field,
     warriors: Query<&Warrior>,
@@ -625,6 +838,24 @@ fn show_goal(
     });
     let shot = selected.and_then(|it| it.shot);
     firing.set_if_neq(FiringRange(center.zip(shot)));
+    let forecast = selected.and_then(|own| {
+        let cursor = pointer.position().filter(|_| pointer.is_on_map())?;
+        let other = warriors.get(field.unit_at(cursor)?).ok()?;
+        let can_attack = own.check(Order::Fight).is_ok() && own.reaches(other);
+        let fighters = [own.fighter(&field.map)?, other.fighter(&field.map)?];
+        can_attack.then(|| {
+            let [lost, killed] = forecast([&fighters[0], &fighters[1]]);
+            let words = |(least, most): (u32, u32)| match least == most {
+                true => grouped(most.into()),
+                false => format!("{} to {}", grouped(least.into()), grouped(most.into())),
+            };
+            let (target, killed, lost) = (&other.name, words(killed), words(lost));
+            format!("Attack {target}: they usually lose {killed}, and you lose {lost}.")
+        })
+    });
+    if turns.forecast != forecast {
+        turns.forecast = forecast;
+    }
     let ring = placing::RING;
     mark.set_if_neq(Mark(center.map(|center| Marked {
         center,
@@ -720,12 +951,18 @@ fn show_bar(
         flag.set_if_neq(Cloth(side.color));
     }
     let selected = turns.selected.and_then(|it| warriors.get(it).ok());
+    let outcome = turns.outcome(warriors.iter()).filter(|_| film.is_none());
     for (label, mut words, mut color) in &mut labels {
         let (now, wanted) = match (label, &turns.trouble, selected) {
             (Label::Side, ..) if film.is_some() => (side.name.clone(), PAPER),
+            (Label::Side, ..) if let Some(outcome) = &outcome => (outcome.clone(), PAPER),
             (Label::Side, ..) => (format!("{}: your turn", side.name), PAPER),
             (Label::Round, ..) => (format!("Round {}", turns.round), MUTED),
             (Label::Unit, Some(trouble), _) => (trouble.clone(), WARNING),
+            (Label::Unit, None, _) if let Some(forecast) = &turns.forecast => {
+                (forecast.clone(), PAPER)
+            }
+            (Label::Unit, None, _) if let Some(report) = &turns.report => (report.clone(), PAPER),
             (Label::Unit, None, Some(it)) => {
                 let movement = format!("{} of {} movement left", it.left, it.all);
                 (format!("{}  \u{b7}  {movement}", it.sign()), PAPER)
@@ -740,8 +977,11 @@ fn show_bar(
         color.set_if_neq(TextColor(wanted));
     }
     for (button, order, was_locked) in &buttons {
-        let is_open =
-            *order == Order::EndTurn || selected.is_some_and(|it| it.check(*order).is_ok());
+        let is_open = match order {
+            Order::EndTurn => true,
+            Order::Fight => selected.is_some_and(|it| it.has_target(warriors.iter())),
+            _ => selected.is_some_and(|it| it.check(*order).is_ok()),
+        };
         match (is_open, was_locked) {
             (false, false) => _ = commands.entity(button).insert(InteractionDisabled),
             (true, true) => _ = commands.entity(button).remove::<InteractionDisabled>(),
@@ -755,8 +995,10 @@ fn show_bar(
 enum Power {
     /// How much movement it has left.
     Move,
-    /// Two crossed swords, if it can fight.
+    /// Two crossed swords, if it can attack somebody from where it is.
     Fight,
+    /// How many of it were killed in the last attack.
+    Loss,
 }
 
 fn add_powers(
@@ -779,6 +1021,8 @@ fn add_powers(
             let line = TextLayout::linebreak(LineBreak::NoWrap);
             let movement = (Power::Move, bold("", 13.0, BRASS), line, hidden());
             row.spawn((movement, Pickable::IGNORE));
+            let loss = (Power::Loss, bold("", 13.0, WARNING), line, hidden());
+            row.spawn((loss, Pickable::IGNORE));
             row.spawn((Power::Fight, hidden(), Pickable::IGNORE))
                 .with_children(|it| spawn_swords(it, 12.0));
         });
@@ -797,14 +1041,15 @@ fn show_powers(
         let Ok(warrior) = warriors.get(*figure) else {
             continue;
         };
-        let can_act = warrior.country == turns.side().country && warrior.left > 0.0;
+        let has_turn = warrior.country == turns.side().country;
         for part in children.iter_descendants(name) {
             let Ok((power, mut node, words)) = powers.get_mut(part) else {
                 continue;
             };
             let is_shown = match power {
-                Power::Move => can_act,
-                Power::Fight => can_act && warrior.check(Order::Fight).is_ok(),
+                Power::Move => has_turn && warrior.left > 0.0,
+                Power::Fight => has_turn && warrior.has_target(warriors.iter()),
+                Power::Loss => warrior.lost > 0,
             };
             let display = match is_shown {
                 true => Display::Flex,
@@ -814,14 +1059,17 @@ fn show_powers(
                 node.display = display;
             }
             if let Some(mut words) = words {
-                words.set_if_neq(Text(format!("\u{2192} {}", warrior.left)));
+                words.set_if_neq(Text(match power {
+                    Power::Loss => format!("\u{2212}{}", grouped(warrior.lost.into())),
+                    _ => format!("\u{2192} {}", warrior.left),
+                }));
             }
         }
     }
 }
 
 /// Says on the signs over the units what they are doing. Those who can't do anything at the moment
-/// have darker ones, and those whom the selected archers could hit have red ones.
+/// have darker ones, and those whom the selected unit could attack have red ones.
 fn show_stances(
     turns: Res<Turns>,
     firing: Res<FiringRange>,
@@ -834,12 +1082,17 @@ fn show_stances(
         let Ok(warrior) = warriors.get(*figure) else {
             continue;
         };
-        let can_act = warrior.country == turns.side().country && warrior.left > 0.0;
-        let is_target = warrior.country != turns.side().country
+        let can_act = warrior.country == turns.side().country
+            && (warrior.left > 0.0 || warrior.has_target(warriors.iter()));
+        let selected = turns.selected.and_then(|it| warriors.get(it).ok());
+        let is_close =
+            selected.is_some_and(|it| it.check(Order::Fight).is_ok() && it.reaches(warrior));
+        let is_shot_at = warrior.country != turns.side().country
+            && warrior.can_fight
             && firing
                 .0
                 .is_some_and(|(from, reach)| from.distance(warrior.place) <= reach);
-        let (sign, wanted) = match (is_target, can_act) {
+        let (sign, wanted) = match (is_close || is_shot_at, can_act) {
             (true, _) => (warrior.sign() + "  \u{b7}  In range", WARNING),
             (false, true) => (warrior.sign(), PAPER),
             (false, false) => (warrior.sign(), MUTED),
@@ -1052,10 +1305,13 @@ pub mod tests {
         go(&mut app, Vec2::X, 3.0);
         assert!(!militia(&mut app).is_entrenched);
         press_button(&mut app, Order::EndTurn);
+        // Nobody is close enough for an attack.
         select(&mut app, "500 archers");
-        press_button(&mut app, Order::Fight);
+        press_on_map(&mut app, KeyCode::KeyF);
         let archers = find(&mut app, "500 archers").1;
-        assert!(archers.has_fought && archers.left == 0.0);
+        assert!(!archers.has_fought && archers.left > 0.0);
+        let trouble = turns(&app).trouble.as_deref();
+        assert_eq!(trouble, Some("500 archers: no enemy is close enough."));
     }
 
     #[test]
@@ -1080,6 +1336,100 @@ pub mod tests {
         assert!(is_own_in_front(&mut app));
     }
 
+    /// Puts somebody somewhere, without any order.
+    fn put(app: &mut App, name: &str, place: Vec2) {
+        let figure = find(app, name).0;
+        app.world_mut().get_mut::<Warrior>(figure).unwrap().place = place;
+        app.world_mut().get_mut::<Model>(figure).unwrap().place = place;
+    }
+
+    fn warrior(app: &App, figure: Entity) -> Warrior {
+        app.world().get::<Warrior>(figure).unwrap().clone()
+    }
+
+    #[test]
+    fn units_attack_whoever_is_close_enough() {
+        let folder = Folder::new("battle-attack");
+        let mut app = begun(&folder);
+        let names = ["1,000 militia", "100 light cavalry", "500 archers"];
+        let [militia, riders, archers] = names.map(|it| find(&mut app, it).0);
+        let enemy = warrior(&app, archers).place;
+        put(&mut app, names[0], enemy - 3.0 * Vec2::X);
+        select(&mut app, names[0]);
+        press_button(&mut app, Order::Fight);
+        app.update();
+        let [now, other] = [militia, archers].map(|it| warrior(&app, it));
+        assert!(now.has_fought && now.left == 0.0 && !other.has_fought);
+        let [left, others_left] = [&now, &other].map(|it| it.members.unwrap());
+        assert!(left < 1_000 && others_left < 500, "{left} {others_left}");
+        assert_eq!(now.name, format!("{left} militia"));
+        assert_eq!((now.lost, other.lost), (1_000 - left, 500 - others_left));
+        assert!(turns(&app).report.is_some());
+        // Only once in a turn.
+        press_on_map(&mut app, KeyCode::KeyF);
+        assert_eq!(warrior(&app, archers).members, Some(others_left));
+
+        // Cavalry can still attack after it has moved.
+        put(&mut app, names[1], enemy - 8.0 * Vec2::Y);
+        select(&mut app, names[1]);
+        go(&mut app, Vec2::Y, 5.0);
+        let now = warrior(&app, riders);
+        assert!(now.left < now.all && now.place.distance(enemy) < ARM);
+        press_on_map(&mut app, KeyCode::KeyF);
+        app.update();
+        let now = warrior(&app, riders);
+        assert!(now.has_fought && now.left == 0.0);
+
+        // All of that is in the saved game, but the troops only get smaller when it is over.
+        press_on_map(&mut app, KeyCode::Escape);
+        press_on_map(&mut app, KeyCode::Escape);
+        let units = &day(&app).battles[0].units;
+        assert!(units.iter().any(|it| it.members == Some(left)));
+        assert_eq!(day(&app).troops[0].members, 1_000);
+    }
+
+    #[test]
+    fn a_battle_is_won_when_the_others_have_nobody_left() {
+        let folder = Folder::new("battle-won");
+        let mut app = begun(&folder);
+        press_button(&mut app, Order::EndTurn);
+        select(&mut app, "500 archers");
+        let archers = find(&mut app, "500 archers").0;
+        let outcome = |app: &mut App| {
+            let world = app.world_mut();
+            let mut warriors = world.query::<&Warrior>();
+            let warriors: Vec<_> = warriors.iter(world).cloned().collect();
+            turns(app).outcome(warriors.iter())
+        };
+        let surrender = |app: &mut App| {
+            app.world_mut()
+                .run_system_cached_with(give, Order::Surrender)
+                .unwrap();
+            app.update();
+        };
+        // The first time, it is only a question.
+        surrender(&mut app);
+        assert!(!warrior(&app, archers).is_out());
+        assert_eq!(outcome(&mut app), None);
+        surrender(&mut app);
+        assert!(warrior(&app, archers).is_out());
+        let is_hidden = app.world().get::<Visibility>(archers) == Some(&Visibility::Hidden);
+        assert!(is_hidden);
+        let won = Some("Aldoria has won the battle".to_owned());
+        assert_eq!(outcome(&mut app), won);
+        // They don't get a turn anymore.
+        press_button(&mut app, Order::EndTurn);
+        press_button(&mut app, Order::EndTurn);
+        assert_eq!(turns(&app).now, 0);
+
+        // The player only has to leave. Then they are gone for good.
+        assert_eq!(turns(&app).selected, None);
+        press_on_map(&mut app, KeyCode::Escape);
+        assert!(day(&app).battles[0].is_resolved);
+        assert!(day(&app).troops.iter().all(|it| it.members != 500));
+        assert_eq!(app.world().resource::<Game>().unfinished(), None);
+    }
+
     #[test]
     fn signs_show_what_units_can_still_do() {
         let folder = Folder::new("battle-powers");
@@ -1102,21 +1452,27 @@ pub mod tests {
             (part(Power::Move), part(Power::Fight).is_some())
         };
         let movement = |it: &str| Some(format!("\u{2192} {it}"));
+        assert_eq!(shown(&mut app, "1,000 militia"), (movement("10"), false));
+        // The swords are only there if somebody can be attacked.
+        let archers = find(&mut app, "500 archers").1.place;
+        put(&mut app, "1,000 militia", archers - 3.0 * Vec2::X);
+        put(&mut app, "100 light cavalry", archers - 3.5 * Vec2::Y);
+        app.update();
         assert_eq!(shown(&mut app, "1,000 militia"), (movement("10"), true));
         assert_eq!(shown(&mut app, "100 light cavalry"), (movement("25"), true));
         // Individuals only move, and it isn't the turn of the others.
         assert_eq!(shown(&mut app, "Mara Voss"), (movement("10"), false));
         assert_eq!(shown(&mut app, "500 archers"), (None, false));
 
-        // Whoever has moved can't fight, but may be able to go on.
+        // Too far away, but they may be able to go on.
         select(&mut app, "100 light cavalry");
-        go(&mut app, Vec2::X, 3.0);
+        go(&mut app, Vec2::NEG_Y, 4.0);
         app.update();
         let left = find(&mut app, "100 light cavalry").1.left;
         let expected = (movement(&left.to_string()), false);
         assert_eq!(shown(&mut app, "100 light cavalry"), expected);
         select(&mut app, "1,000 militia");
-        press_button(&mut app, Order::Fight);
+        press_button(&mut app, Order::Entrench);
         app.update();
         assert_eq!(shown(&mut app, "1,000 militia"), (None, false));
         press_button(&mut app, Order::EndTurn);
@@ -1158,7 +1514,7 @@ pub mod tests {
         go(&mut app, Vec2::X, 5.0);
         press_button(&mut app, Order::EndTurn);
         select(&mut app, "500 archers");
-        press_button(&mut app, Order::Fight);
+        press_button(&mut app, Order::Entrench);
         let names = [
             "1,000 militia",
             "100 light cavalry",
@@ -1168,7 +1524,7 @@ pub mod tests {
         let all = |app: &mut App| names.map(|it| find(app, it).1);
         let before = all(&mut app);
         let region = turns(&app).region;
-        assert!(before[0].is_entrenched && before[3].has_fought);
+        assert!(before[0].is_entrenched && before[3].is_entrenched);
         press_on_map(&mut app, KeyCode::Escape);
         press_on_map(&mut app, KeyCode::Escape);
         assert_eq!(day(&app).battles[0].units.len(), 4);
@@ -1227,6 +1583,8 @@ pub mod tests {
                 movement: 10.0,
                 has_fought: false,
                 is_entrenched: false,
+                members: None,
+                has_surrendered: false,
                 has_acted,
             };
             let kind = Some(TroopKind::LightTroops);

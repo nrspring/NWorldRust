@@ -34,8 +34,8 @@ impl Plugin for BattleMenuPlugin {
     }
 }
 
-/// What the labels say is about this unit with so much movement left.
-pub type Said = (Entity, f32);
+/// What the labels say is about this unit, with so much movement and so many people left.
+pub type Said = (Entity, f32, Option<u32>);
 
 pub fn spawn_labels(
     turns: Res<Turns>,
@@ -46,7 +46,7 @@ pub fn spawn_labels(
 ) {
     let selected = turns.selected;
     let selected = selected.and_then(|it| Some((it, warriors.get(it).ok()?)));
-    let now = selected.map(|(figure, warrior)| (figure, warrior.left));
+    let now = selected.map(|(figure, warrior)| (figure, warrior.left, warrior.members));
     if *said == now {
         return;
     }
@@ -71,7 +71,9 @@ fn fill_layer(layer: &mut ChildSpawnerCommands, warrior: &Warrior) {
     let entrench = warrior
         .can_entrench
         .then_some((Order::Entrench, "Entrench"));
-    let orders: Vec<_> = fight.into_iter().chain(entrench).collect();
+    let surrender = warrior.can_fight.then_some((Order::Surrender, "Surrender"));
+    let orders = fight.into_iter().chain(entrench).chain(surrender);
+    let orders: Vec<_> = orders.collect();
 
     spawn_ring(layer, 1 + facts.len() + orders.len());
     spawn_label(layer, 0, BRASS, |label| {
@@ -141,7 +143,7 @@ mod tests {
         };
         assert_eq!(words(&mut app), "");
         select(&mut app, "1,000 militia");
-        let expected = "1,000 militia Fight Entrench Movement 10 of 10";
+        let expected = "1,000 militia Fight Entrench Surrender Movement 10 of 10";
         assert_eq!(words(&mut app), expected);
         let entrench = button(&mut app, Order::Entrench).unwrap();
         click(&mut app, entrench);

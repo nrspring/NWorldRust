@@ -85,7 +85,7 @@ pub enum TroopKind {
 impl Troop {
     /// Who they are, for example "500 archers".
     pub fn what(&self) -> String {
-        format!("{} {}", grouped(self.members.into()), self.kind.noun())
+        self.kind.count(self.members)
     }
 }
 
@@ -109,6 +109,11 @@ impl TroopKind {
         Self::LightCavalry,
         Self::HeavyCavalry,
     ];
+
+    /// So many of them, for example "500 archers".
+    pub fn count(self, members: u32) -> String {
+        format!("{} {}", grouped(members.into()), self.noun())
+    }
 
     /// How somebody becomes this. Militia comes from the cities, without any training.
     pub fn school(self) -> Option<School> {

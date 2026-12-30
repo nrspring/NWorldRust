@@ -154,6 +154,10 @@ pub enum Event {
     RegionClaimed,
     BattleBegan,
     BattleEnded,
+    /// So many people of a country were killed in it, or have surrendered.
+    BattleLosses {
+        people: u32,
+    },
     TitleTypeAdded {
         name: String,
     },
@@ -422,6 +426,9 @@ impl News {
             Event::RegionClaimed => format!("{country} claims a region{place}"),
             Event::BattleBegan => format!("A battle begins{place}"),
             Event::BattleEnded => format!("The battle{place} is over"),
+            Event::BattleLosses { people: lost } => {
+                format!("{country} loses {} in the battle{place}", people(*lost))
+            }
             Event::TitleTypeAdded { name } => format!("{name} is a new type of title"),
             Event::PersonJoined { name, title } => format!("{title} {name} joins {country}"),
             Event::PersonPlaced { name } => format!("{name} arrives{place}"),

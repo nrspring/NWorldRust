@@ -397,7 +397,8 @@ impl Playback {
     }
 
     /// Everything that has happened in the battle in a region on this day: how it was at first and
-    /// after each order. There is also the day at the last one of them, when all units had come.
+    /// after each order. There is also the day at the last one of them
+    /// before the battle was over, when all units had come.
     pub fn battle_in(&self, region: u16) -> Option<(Vec<SavedBattle>, Day)> {
         let mut now = self.first.clone();
         let mut states: Vec<SavedBattle> = Vec::new();
@@ -411,7 +412,10 @@ impl Playback {
             }
             if let Some(state) = battle_in(&now, region) {
                 states.push(SavedBattle::deserialize(state).ok()?);
-                last = Some(now.clone());
+                // After the battle, those who were killed are gone.
+                if last.is_none() || states.last().is_some_and(|it| !it.is_resolved) {
+                    last = Some(now.clone());
+                }
             }
         }
         let day = Day::deserialize(&last?).ok()?;
@@ -754,6 +758,8 @@ mod tests {
                         movement: 10.0,
                         has_fought: false,
                         is_entrenched: false,
+                        members: None,
+                        has_surrendered: false,
                         has_acted: false,
                     })
                     .to_vec(),
@@ -767,6 +773,7 @@ mod tests {
         for round in 1..=4 {
             order(&mut game, round);
         }
+        let before = game.day().clone();
         game.change(|day| {
             day.end_battle(HERE.unwrap());
             Ok(())
@@ -794,7 +801,8 @@ mod tests {
         let rounds: Vec<_> = states.iter().map(|it| (it.round, it.is_resolved)).collect();
         let expected = [(1, false), (2, false), (3, false), (4, false), (4, true)];
         assert_eq!(rounds, expected);
-        assert_eq!(day, *game.day());
+        // It has everybody who was killed in it.
+        assert_eq!(day, before);
         assert!(playback.battle_in(1).is_none());
     }
 

@@ -6,11 +6,12 @@
 //! meantime, they join in. A battle is also over as soon as there are no units of two countries
 //! left in it. `battle_turns.rs` has the battle itself.
 //!
-//! After that, the armies are on the map of the world as before. Whoever has done something in the
+//! After that, the armies are on the map of the world as before, without those who were killed or
+//! have surrendered. Until then, only the battle itself knows about them. Whoever has done something in the
 //! battle has no moves left on that day, and neither has anybody else in the same army. Nobody can
 //! fight in that region again until the next day.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
@@ -48,9 +49,21 @@ pub struct SavedWarrior {
     pub has_fought: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_entrenched: bool,
+    /// How many of a troop are still alive. Older files don't have that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_surrendered: bool,
     /// Whether they have done anything in the whole battle.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_acted: bool,
+}
+
+impl SavedWarrior {
+    /// Whether nobody of them can take part anymore.
+    pub fn is_out(&self) -> bool {
+        self.has_surrendered || self.members == Some(0)
+    }
 }
 
 /// A position as it is in the saved game. Battles need more digits than the map of the world.
@@ -106,7 +119,8 @@ impl Day {
         self.battles.push(battle);
     }
 
-    /// Resolves a battle. Those who have done something in it have no moves left then.
+    /// Resolves a battle. Those who have done something in it have no moves left then, and those who
+    /// were killed or have surrendered are gone.
     pub fn end_battle(&mut self, region: u16) {
         let mut battles = self.battles.iter_mut();
         let Some(battle) = battles.find(|it| it.region == region && !it.is_resolved) else {
@@ -115,9 +129,34 @@ impl Day {
         battle.is_resolved = true;
         let acted = battle.units.iter().filter(|it| it.has_acted);
         let acted: HashSet<_> = acted.map(|it| it.unit).collect();
+        let units = battle.units.clone();
         self.use_up_moves(&acted);
+        self.count_losses(region, &units);
         let news = News::new(None, Event::BattleEnded);
         self.newsreel.push(news.in_region(Some(region)));
+    }
+
+    fn count_losses(&mut self, region: u16, units: &[SavedWarrior]) {
+        let mut losses: HashMap<CountryId, u32> = HashMap::new();
+        for troop in &mut self.troops {
+            let Some(saved) = units.iter().find(|it| it.unit == troop.id.into()) else {
+                continue;
+            };
+            let left = match saved.is_out() {
+                true => 0,
+                false => saved.members.unwrap_or(troop.members).min(troop.members),
+            };
+            *losses.entry(troop.country).or_default() += troop.members - left;
+            troop.members = left;
+        }
+        self.troops.retain(|it| it.members > 0);
+        for country in &self.countries {
+            let Some(people) = losses.remove(&country.id).filter(|it| *it > 0) else {
+                continue;
+            };
+            let news = News::new(Some(country.id), Event::BattleLosses { people });
+            self.newsreel.push(news.in_region(Some(region)));
+        }
     }
 
     /// Takes all moves from these units, and from everybody who is in an army with one of them.
@@ -177,6 +216,8 @@ mod tests {
             movement: 10.0,
             has_fought: false,
             is_entrenched: false,
+            members: None,
+            has_surrendered: false,
             has_acted: false,
         });
         let countries: Vec<_> = day.countries.iter().map(|it| it.id).collect();
@@ -220,6 +261,39 @@ mod tests {
         day.troops.pop();
         day.end_battles();
         assert!(day.battles[0].is_resolved);
+    }
+
+    #[test]
+    fn losses_count_when_a_battle_is_resolved() {
+        let (mut day, [own, enemy]) = met();
+        let mut battle = battle(&day);
+        let ids: Vec<_> = day.troops.iter().map(|it| it.id).collect();
+        let mut warrior = |number: usize| {
+            let id: SomeId = ids[number].into();
+            battle
+                .units
+                .iter_mut()
+                .position(|it| it.unit == id)
+                .unwrap()
+        };
+        let [first, second, third] = [0, 1, 2].map(&mut warrior);
+        battle.units[first].members = Some(700);
+        battle.units[second].members = Some(0);
+        battle.units[third].members = Some(450);
+        battle.units[third].has_surrendered = true;
+        let before: Vec<_> = day.troops.iter().map(|it| it.members).collect();
+        day.save_battle(battle);
+        assert_eq!(day.troops.len(), 3);
+        day.end_battle(HERE.unwrap());
+        assert_eq!(day.troops.len(), 1);
+        assert_eq!((day.troops[0].id, day.troops[0].members), (ids[0], 700));
+        let lost = |country, people| {
+            let mut news = day.newsreel.iter();
+            let event = Event::BattleLosses { people };
+            news.any(|it| it.country == Some(country) && it.event == event)
+        };
+        assert!(lost(own, before[0] - 700 + before[1]));
+        assert!(lost(enemy, before[2]));
     }
 
     #[test]

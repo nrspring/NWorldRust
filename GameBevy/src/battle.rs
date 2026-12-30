@@ -4,9 +4,9 @@
 //! aside, so nothing can change them. They come back when the player leaves.
 //!
 //! On land, all sides take turns (`battle_turns.rs`). How far they have got is saved after every
-//! order, so the player can leave and go on later. At sea, they only look at each other. Nothing is
-//! decided in a battle yet, so it is over when the player resolves it. `battle_replay.rs` plays it
-//! again.
+//! order, so the player can leave and go on later. The battle is over when the player resolves it,
+//! or leaves after one side has won. At sea, they only look at each other. `battle_replay.rs` plays
+//! it again.
 
 use std::mem;
 
@@ -38,6 +38,7 @@ use crate::{
     founding::Founding,
     game::Game,
     ground,
+    ids::CountryId,
     meetings::{self, Meeting, MeetingsPlugin, meetings, spawn_swords},
     news::{counted, people, place_name},
     replay,
@@ -62,9 +63,14 @@ impl Plugin for BattlePlugin {
             )
             .add_systems(
                 Update,
-                use_key
-                    .run_if(resource_exists::<Battle>)
-                    .before(Step::Navigate),
+                (
+                    use_key
+                        .run_if(resource_exists::<Battle>)
+                        .before(Step::Navigate),
+                    show_strengths
+                        .run_if(resource_exists::<Turns>)
+                        .in_set(Step::Show),
+                ),
             );
     }
 }
@@ -225,13 +231,17 @@ fn leave(world: &mut World, is_over: bool) {
     let state = world.get_resource::<Turns>();
     // Nothing that is played again is saved.
     let state = state.filter(|_| !world.contains_resource::<Film>());
+    let is_over = is_over || state.is_some_and(|it| it.outcome(warriors.iter(world)).is_some());
     let state = state.map(|it| it.saved(warriors.iter(world)));
     if let Some(state) = state
         && let Some(mut battle) = world.get_resource_mut::<Battle>()
     {
         let result = match is_over {
             true => battle.game.change(|day| {
-                day.end_battle(state.region);
+                // An order may not have been saved yet.
+                let region = state.region;
+                day.save_battle(state);
+                day.end_battle(region);
                 Ok(())
             }),
             false => save(&mut battle, state),
@@ -295,6 +305,20 @@ fn show_world_ui(world: &mut World, is_shown: bool) {
 /// If there are more sides than this, there is no room in the header for how strong each is.
 const MOST_STRENGTHS: usize = 4;
 
+/// The text that says how strong a side is.
+#[derive(Component)]
+struct StrengthOf(CountryId);
+
+/// Keeps that up to date while people are killed.
+fn show_strengths(warriors: Query<&Warrior>, mut texts: Query<(&StrengthOf, &mut Text)>) {
+    for (StrengthOf(country), mut text) in &mut texts {
+        let own = warriors.iter().filter(|it| it.country == *country);
+        let there = own.filter(|it| !it.is_out());
+        let count = there.map(|it| it.members.unwrap_or(1)).sum();
+        text.set_if_neq(Text(people(count)));
+    }
+}
+
 /// What the header says during a battle.
 struct Bar {
     title: String,
@@ -304,6 +328,7 @@ struct Bar {
 }
 
 struct Side {
+    country: CountryId,
     name: String,
     color: CountryColor,
     /// How many there are, for example "2,600 people" or "3 ships".
@@ -320,6 +345,7 @@ impl Bar {
             let country = day.country_by(side.country);
             let units = units_of(day, &side.units);
             Side {
+                country: side.country,
                 name: country.map_or(String::new(), |it| it.name.clone()),
                 color: country.map_or(CountryColor::numbered(9), |it| it.color),
                 strength: strength(
@@ -398,7 +424,8 @@ impl Bar {
                             side.spawn(small_flag(it.color, 13.0));
                             side.spawn((bold(it.name, 13.0, PAPER), line()));
                             if count <= MOST_STRENGTHS {
-                                side.spawn((text(it.strength, 13.0, MUTED), line()));
+                                let strength = text(it.strength, 13.0, MUTED);
+                                side.spawn((StrengthOf(it.country), strength, line()));
                             }
                         });
                     }

@@ -21,6 +21,7 @@ use crate::{
     battle_scene::{Combatant, sign_of},
     battle_turns::{Built, Turns, Warrior},
     day::Day,
+    dialogs::grouped,
     replay::{PAUSE, SPEEDS},
     units::{Info, Unit},
     walks::Walk,
@@ -105,11 +106,19 @@ fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
         let Some(info) = units.find(|it| warrior.unit == it.unit.into()) else {
             continue;
         };
+        // They are called by how many of them there were before that.
+        let old = before.warrior(info.unit);
+        let members = old.and_then(|it| it.members);
+        let name = match (info.unit, members) {
+            (Unit::Troop(id), Some(members)) => day.troop(id).map(|it| it.kind.count(members)),
+            _ => None,
+        };
+        let name = name.unwrap_or_else(|| sign_of(&info));
         let mut say = |one: &str, many: &str| {
             let does = if is_one(&info) { one } else { many };
-            words.push(format!("{} {does}", sign_of(&info)));
+            words.push(format!("{name} {does}"));
         };
-        let Some(old) = before.warrior(info.unit) else {
+        let Some(old) = old else {
             say("joins in", "join in");
             continue;
         };
@@ -117,10 +126,19 @@ fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
             say("moves", "move");
         }
         if warrior.has_fought && !old.has_fought {
-            say("fights", "fight");
+            say("attacks", "attack");
         }
         if warrior.is_entrenched && !old.is_entrenched {
             say("entrenches", "entrench");
+        }
+        if let (Some(old), Some(now)) = (old.members, warrior.members)
+            && now < old
+        {
+            let lost = grouped((old - now).into());
+            say(&format!("loses {lost}"), &format!("lose {lost}"));
+        }
+        if warrior.has_surrendered && !old.has_surrendered {
+            say("surrenders", "surrender");
         }
     }
     if (before.turn, before.round) != (now.turn, now.round)
@@ -243,6 +261,11 @@ impl Stage<'_, '_> {
                 visibility.set_if_neq(Visibility::Hidden);
                 continue;
             };
+            if saved.is_out() {
+                visibility.set_if_neq(Visibility::Hidden);
+                warrior.become_like(saved, self.turns.place(saved));
+                continue;
+            }
             let was_there = *visibility != Visibility::Hidden;
             visibility.set_if_neq(Visibility::Inherited);
             let goal = self.turns.place(saved);
@@ -329,5 +352,54 @@ fn show_controls(film: Res<Film>, mut labels: Query<(&Label, &mut Text)>) {
             Label::Count => format!("{} of {}", film.now + 1, film.steps.len()),
         };
         words.set_if_neq(Text(now));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        battle_saves::SavedWarrior,
+        day::tests::SPOT,
+        meetings::tests::{HERE, met},
+    };
+
+    #[test]
+    fn it_says_how_many_were_lost() {
+        let (day, _) = met();
+        let units = day.troops.iter().map(|it| SavedWarrior {
+            unit: it.id.into(),
+            place: SPOT.into(),
+            movement: 10.0,
+            has_fought: false,
+            is_entrenched: false,
+            members: Some(it.members),
+            has_surrendered: false,
+            has_acted: false,
+        });
+        let countries: Vec<_> = day.countries.iter().map(|it| it.id).collect();
+        let first = SavedBattle {
+            region: HERE.unwrap(),
+            is_resolved: false,
+            round: 1,
+            turn: countries[0],
+            countries,
+            scale: 5.0,
+            units: units.collect(),
+        };
+        let mut second = first.clone();
+        second.units[0].has_fought = true;
+        second.units[0].members = Some(900);
+        second.units[2].members = Some(450);
+        let mut third = second.clone();
+        third.units[2].has_surrendered = true;
+        let film = Film::new(vec![first, second, third], &day).unwrap();
+        let captions: Vec<_> = film.steps.iter().map(|it| it.1.as_str()).collect();
+        let expected = [
+            "The battle begins",
+            "1,000 militia attack  \u{b7}  1,000 militia lose 100  \u{b7}  500 archers lose 50",
+            "450 archers surrender",
+        ];
+        assert_eq!(captions, expected);
     }
 }
