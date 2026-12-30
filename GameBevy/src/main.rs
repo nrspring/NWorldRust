@@ -57,6 +57,8 @@ mod ground;
 mod header;
 mod ids;
 mod json;
+mod labeling;
+mod map_labels;
 mod meetings;
 mod menus;
 mod moves;
@@ -116,6 +118,7 @@ use footer::FooterPlugin;
 use forecast::ForecastPlugin;
 use founding::FoundingPlugin;
 use header::HeaderPlugin;
+use map_labels::MapLabelsPlugin;
 use menus::MenusPlugin;
 use opening::OpeningPlugin;
 use palette::PalettePlugin;
@@ -151,7 +154,7 @@ fn main() {
                 PalettePlugin,
                 (RadialPlugin, DraggingPlugin, BattlePlugin),
                 (BlurPlugin, AlertPlugin, PinsPlugin, ReplayPlugin),
-                RegionLabelsPlugin,
+                (RegionLabelsPlugin, MapLabelsPlugin),
             ),
             OpeningPlugin {
                 settings: settings::file(),

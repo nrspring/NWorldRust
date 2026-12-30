@@ -26,6 +26,24 @@ pub fn tidy(typed: &str, most: usize, what: &str) -> Result<String, String> {
     }
 }
 
+/// The same for the words on a label. They can have any sign that is on a keyboard.
+pub fn tidy_label(typed: &str) -> Result<String, String> {
+    let words = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.is_empty() {
+        Err("Enter what it should say.".into())
+    } else if words.chars().count() > LONG {
+        Err(format!("That is too long. Use up to {LONG} letters."))
+    } else if !words.chars().all(is_allowed_on_label) {
+        Err("Use only letters, numbers and the usual signs.".into())
+    } else {
+        Ok(words)
+    }
+}
+
+pub fn is_allowed_on_label(letter: char) -> bool {
+    letter == ' ' || letter.is_alphanumeric() || letter.is_ascii_graphic()
+}
+
 /// The first letters of the first and the last part of a name.
 pub fn initials(name: &str) -> String {
     let mut letters = name
@@ -46,6 +64,14 @@ mod tests {
         assert_eq!(initials("mara de la \u{e9}toile"), "M\u{c9}");
         assert_eq!(initials(" Mara "), "M");
         assert_eq!(initials(" - "), "");
+    }
+
+    #[test]
+    fn labels_can_say_almost_anything() {
+        let words = tidy_label("  King's  Road (north) #1! ").unwrap();
+        assert_eq!(words, "King's Road (north) #1!");
+        assert!(tidy_label(" ").is_err() && tidy_label("a\u{7}").is_err());
+        assert!(tidy_label(&"é".repeat(LONG + 1)).is_err());
     }
 
     #[test]

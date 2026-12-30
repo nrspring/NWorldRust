@@ -6,7 +6,7 @@
 //! that. If something can't be there, it says why next to the button.
 //!
 //! The dialog also has buttons for repairing and destroying what is there, for roadblocks, and for
-//! giving names to regions.
+//! giving names to regions and writing on the map.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -31,6 +31,7 @@ use crate::{
     dialogs::{Close, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
     founding::{Founding, GoBack, Step},
     game::{Game, can_change},
+    labeling::Labeling,
     moves::Travel,
     region_naming::Naming,
     roadblocks::Blocking,
@@ -250,6 +251,7 @@ fn busy_with(step: Option<Step>, day: &Day) -> Option<String> {
         Step::Roadblock => "Blocking roads".into(),
         Step::Destroy => "Destroying".into(),
         Step::Names => "Naming regions".into(),
+        Step::Labels => "Placing labels".into(),
         Step::Country | Step::Person | Step::CityName => return None,
     })
 }
@@ -294,7 +296,8 @@ fn show_problem(
     aim: Res<Aim>,
     problem: Res<Problem>,
     travel: Res<Travel>,
-    (destroying, blocking, naming): (Res<Destroying>, Res<Blocking>, Res<Naming>),
+    (destroying, blocking): (Res<Destroying>, Res<Blocking>),
+    (naming, labeling): (Res<Naming>, Res<Labeling>),
     trouble: Single<(&mut Text, &mut TextColor), With<Trouble>>,
 ) {
     let why = match founding.step {
@@ -311,6 +314,7 @@ fn show_problem(
         &destroying.note,
         &blocking.note,
         &naming.note,
+        &labeling.note,
         &travel.note,
     ];
     let note = notes.into_iter().find_map(Option::as_ref);
@@ -400,6 +404,7 @@ fn open(
             }
             spawn_step_button(row, Step::Destroy, "Destroy something");
             spawn_step_button(row, Step::Names, "Name regions");
+            spawn_step_button(row, Step::Labels, "Place labels");
             // The others are on the other side.
             row.spawn(Node {
                 flex_grow: 1.0,

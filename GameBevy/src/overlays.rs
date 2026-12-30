@@ -15,7 +15,7 @@ use world_view_bevy::{
     widgets::{GREEN, MUTED, PAPER, chevron_up, light, popup, switch, text},
 };
 
-use crate::{menus::spawn_menu, region_labels::RegionLabels};
+use crate::{map_labels::MapLabels, menus::spawn_menu, region_labels::RegionLabels};
 
 pub struct OverlaysPlugin;
 
@@ -33,6 +33,8 @@ enum Overlay {
     RegionOwnership,
     /// What the player has called regions.
     RegionNames,
+    /// What the player has written on the map.
+    Labels,
     TopographicMap,
     /// Cities are only drawn on the ground, so that they don't hide anybody.
     FlatCities,
@@ -40,10 +42,11 @@ enum Overlay {
 
 impl Overlay {
     /// In the order in which they are in the menu.
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::RegionBoundaries,
         Self::RegionOwnership,
         Self::RegionNames,
+        Self::Labels,
         Self::TopographicMap,
         Self::FlatCities,
     ];
@@ -53,6 +56,7 @@ impl Overlay {
             Self::RegionBoundaries => "Region boundaries",
             Self::RegionOwnership => "Region ownership",
             Self::RegionNames => "Region names",
+            Self::Labels => "Labels",
             Self::TopographicMap => "Topographic map",
             Self::FlatCities => "Flat cities",
         }
@@ -65,6 +69,7 @@ impl Overlay {
             Self::RegionBoundaries
             | Self::RegionOwnership
             | Self::RegionNames
+            | Self::Labels
             | Self::FlatCities => "",
         }
     }
@@ -75,6 +80,7 @@ impl Overlay {
 struct Overlays<'w> {
     regions: ResMut<'w, RegionView>,
     names: ResMut<'w, RegionLabels>,
+    labels: ResMut<'w, MapLabels>,
     topography: ResMut<'w, Topography>,
     cities: ResMut<'w, CityView>,
 }
@@ -85,6 +91,7 @@ impl Overlays<'_> {
             Overlay::RegionBoundaries => self.regions.has_borders,
             Overlay::RegionOwnership => self.regions.shows_owners,
             Overlay::RegionNames => self.names.are_shown,
+            Overlay::Labels => self.labels.are_shown,
             Overlay::TopographicMap => self.topography.is_shown,
             Overlay::FlatCities => self.cities.is_flat,
         }
@@ -92,7 +99,11 @@ impl Overlays<'_> {
 
     /// Whether the player can't turn it on or off at the moment.
     fn is_locked(&self, overlay: Overlay) -> bool {
-        overlay == Overlay::RegionNames && self.names.is_locked
+        match overlay {
+            Overlay::RegionNames => self.names.is_locked,
+            Overlay::Labels => self.labels.is_locked(),
+            _ => false,
+        }
     }
 
     fn set(&mut self, overlay: Overlay, is_shown: bool) {
@@ -100,6 +111,7 @@ impl Overlays<'_> {
             Overlay::RegionBoundaries => self.regions.has_borders = is_shown,
             Overlay::RegionOwnership => self.regions.shows_owners = is_shown,
             Overlay::RegionNames => self.names.are_shown = is_shown,
+            Overlay::Labels => self.labels.are_shown = is_shown,
             Overlay::TopographicMap => self.topography.is_shown = is_shown,
             Overlay::FlatCities => self.cities.is_flat = is_shown,
         }
@@ -193,6 +205,7 @@ mod tests {
             .init_resource::<InputFocus>()
             .init_resource::<RegionView>()
             .init_resource::<RegionLabels>()
+            .init_resource::<MapLabels>()
             .init_resource::<Topography>()
             .init_resource::<CityView>()
             .add_plugins(OverlaysPlugin)
@@ -217,7 +230,7 @@ mod tests {
         found.unwrap().1
     }
 
-    fn shown(app: &mut App) -> [bool; 5] {
+    fn shown(app: &mut App) -> [bool; 6] {
         app.update();
         let shown = Overlay::ALL.map(|overlay| is_on(app, overlay));
         let light = find::<Light>(app);
@@ -229,6 +242,7 @@ mod tests {
             regions.has_borders,
             regions.shows_owners,
             world.resource::<RegionLabels>().are_shown,
+            world.resource::<MapLabels>().are_shown,
             world.resource::<Topography>().is_shown,
             world.resource::<CityView>().is_flat,
         ];
@@ -266,30 +280,31 @@ mod tests {
     #[test]
     fn switches_turn_overlays_on_and_off() {
         let mut app = app();
-        assert_eq!(shown(&mut app), [true, true, true, false, false]);
+        assert_eq!(shown(&mut app), [true, true, true, true, false, false]);
         switch_to(&mut app, Overlay::TopographicMap, true);
-        assert_eq!(shown(&mut app), [true, true, true, true, false]);
+        assert_eq!(shown(&mut app), [true, true, true, true, true, false]);
         switch_to(&mut app, Overlay::RegionBoundaries, false);
-        assert_eq!(shown(&mut app), [false, true, true, true, false]);
+        assert_eq!(shown(&mut app), [false, true, true, true, true, false]);
         switch_to(&mut app, Overlay::RegionNames, false);
+        switch_to(&mut app, Overlay::Labels, false);
         switch_to(&mut app, Overlay::RegionOwnership, false);
-        assert_eq!(shown(&mut app), [false, false, false, true, false]);
+        assert_eq!(shown(&mut app), [false, false, false, false, true, false]);
         switch_to(&mut app, Overlay::FlatCities, true);
-        assert_eq!(shown(&mut app), [false, false, false, true, true]);
+        assert_eq!(shown(&mut app), [false, false, false, false, true, true]);
         switch_to(&mut app, Overlay::TopographicMap, false);
         switch_to(&mut app, Overlay::FlatCities, false);
-        assert_eq!(shown(&mut app), [false; 5]);
+        assert_eq!(shown(&mut app), [false; 6]);
 
         // Keys do the same. The one for region boundaries isn't part of this.
         app.world_mut().resource_mut::<RegionView>().has_borders = true;
-        assert_eq!(shown(&mut app), [true, false, false, false, false]);
+        assert_eq!(shown(&mut app), [true, false, false, false, false, false]);
         for (key, expected) in [
-            (KeyCode::KeyT, [true, false, false, true, false]),
+            (KeyCode::KeyT, [true, false, false, false, true, false]),
             // These don't do anything.
-            (KeyCode::KeyC, [true, false, false, true, false]),
-            (KeyCode::KeyO, [true, false, false, true, false]),
-            (KeyCode::KeyF, [true, false, false, true, false]),
-            (KeyCode::KeyT, [true, false, false, false, false]),
+            (KeyCode::KeyC, [true, false, false, false, true, false]),
+            (KeyCode::KeyO, [true, false, false, false, true, false]),
+            (KeyCode::KeyF, [true, false, false, false, true, false]),
+            (KeyCode::KeyT, [true, false, false, false, false, false]),
         ] {
             let world = app.world_mut();
             let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();

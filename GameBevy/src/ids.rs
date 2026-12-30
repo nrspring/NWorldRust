@@ -53,6 +53,7 @@ ids!(
     TroopId,
     ArmyId,
     ShipId,
+    LabelId,
 );
 
 /// A number that is different every time.

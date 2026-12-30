@@ -1,6 +1,7 @@
 //! The names of regions on the map. They lie where there is the most room for them, away from the
 //! borders of the region and from cities. When a region is too small in the window for its name, it
-//! isn't there, so that there are only ever a few of them.
+//! isn't there, so that there are only ever a few of them. It also makes way for whatever the player
+//! has written on the map (`map_labels.rs`).
 
 use std::collections::HashMap;
 
@@ -17,6 +18,7 @@ use world_view_bevy::{
 use crate::{
     founding::{Founding, Step},
     game::Game,
+    map_labels::{self, Shown},
     signs,
 };
 
@@ -50,6 +52,7 @@ impl Plugin for RegionLabelsPlugin {
                 (follow_naming, find_spots, show_labels)
                     .chain()
                     .in_set(Phase::Show)
+                    .after(map_labels::Labels)
                     .run_if(resource_exists::<Viewpoint>)
                     .run_if(resource_exists::<WorldMap>),
             );
@@ -102,7 +105,7 @@ struct Label {
 }
 
 fn spawn_layer(mut commands: Commands) {
-    let layer = (Layer, WithTheMap, signs::layer(-1));
+    let layer = (Layer, WithTheMap, signs::layer(-2));
     commands.spawn((Name::new("Names of regions"), layer));
 }
 
@@ -211,6 +214,7 @@ fn show_labels(
     spots: Res<Spots>,
     time: Res<Time<Real>>,
     layer: Single<Entity, With<Layer>>,
+    others: Query<&Shown>,
     mut labels: Query<(
         Entity,
         &mut Label,
@@ -248,10 +252,17 @@ fn show_labels(
         }
         let place = spot.place.extend(height_at(&map, spot.place)).xzy();
         let is_seen = viewpoint.is_ahead(place) && !is_behind_land(&map, viewpoint.eye(), place);
-        let length = node.size().x * node.inverse_scale_factor();
+        let size = node.size() * node.inverse_scale_factor();
+        let length = size.x;
         // In the first frame, it isn't known yet how long it is.
         let has_room = is_seen && length > 0.0 && length <= spot.width * viewpoint.scale_at(place);
-        let change = if is_wanted && has_room {
+        let corner = is_seen.then(|| (viewpoint.cursor_at(place) - size / 2.0).round());
+        let is_free = corner.is_some_and(|corner| {
+            let area = Rect::from_corners(corner, corner + size);
+            let mut taken = others.iter().filter_map(|it| it.area);
+            taken.all(|it| it.intersect(area).is_empty())
+        });
+        let change = if is_wanted && has_room && is_free {
             change
         } else {
             -change
@@ -264,10 +275,8 @@ fn show_labels(
             true => Visibility::Inherited,
             false => Visibility::Hidden,
         });
-        if is_seen {
-            let size = node.size() * node.inverse_scale_factor();
-            let cursor = (viewpoint.cursor_at(place) - size / 2.0).round();
-            let around = Val2::new(px(cursor.x), px(cursor.y));
+        if let Some(corner) = corner {
+            let around = Val2::px(corner.x, corner.y);
             transform.set_if_neq(UiTransform::from_translation(around));
         }
         color.set_if_neq(TextColor(color_of(label.region).with_alpha(label.strength)));
@@ -323,9 +332,11 @@ mod tests {
     use super::*;
     use crate::{
         data_folder::tests::Folder,
+        day::LabelSize,
         founding::tests::{app, map},
         game::tests::founded_game,
         ground,
+        map_labels::tests::add_labels,
     };
 
     #[test]
@@ -382,6 +393,48 @@ mod tests {
         assert!(is_visible(None, Some(Step::Names)));
         assert!(!is_visible(None, None));
         assert!(is_visible(Some(true), None));
+    }
+
+    #[test]
+    fn names_make_way_for_labels() {
+        let folder = Folder::new("region-labels-make-way");
+        drop(founded_game(&folder));
+        let mut app = app(&folder);
+        app.add_plugins(RegionLabelsPlugin);
+        app.world_mut().run_system_cached(spawn_layer).unwrap();
+        add_labels(&mut app);
+        let region = ground::any_region_at(&map(), Vec2::new(50.0, 70.0)).unwrap();
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.change(|day| day.name_region(region.raw(), "Tux"))
+            .unwrap();
+        app.update();
+        let place = app.world().resource::<Spots>().found[&region.raw()].place;
+        for (way, expected) in [(40.0, true), (0.0, false)] {
+            let mut game = app.world_mut().resource_mut::<Game>();
+            game.change(|day| {
+                day.labels.clear();
+                let place = place + way * Vec2::Y;
+                day.write_label(None, "Road", place.into(), LabelSize::Large)
+            })
+            .unwrap();
+            for _ in 0..4 {
+                app.update();
+                // Nothing has a size in tests, and time stands still.
+                let world = app.world_mut();
+                let mut nodes =
+                    world.query_filtered::<&mut ComputedNode, Or<(With<Label>, With<Shown>)>>();
+                for mut node in nodes.iter_mut(world) {
+                    node.size = Vec2::new(20.0, 10.0);
+                }
+                let mut time = world.resource_mut::<Time<Real>>();
+                time.advance_by(std::time::Duration::from_secs(1));
+            }
+            app.update();
+            let world = app.world_mut();
+            let mut names = world.query_filtered::<&Visibility, With<Label>>();
+            let is_visible = *names.single(world).unwrap() != Visibility::Hidden;
+            assert_eq!(is_visible, expected);
+        }
     }
 
     #[test]

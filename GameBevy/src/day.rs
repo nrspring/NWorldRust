@@ -13,7 +13,7 @@ use crate::{
     calendar::Date,
     colors::CountryColor,
     forts::Siege,
-    ids::{ArmyId, BridgeId, BuildingId, CityId, CountryId, PersonId, TitleTypeId},
+    ids::{ArmyId, BridgeId, BuildingId, CityId, CountryId, LabelId, PersonId, TitleTypeId},
     names::{self, LONG, SHORT},
     news::{Event, News},
     production::Work,
@@ -70,6 +70,9 @@ pub struct Day {
     /// What the player has called regions, on land or at sea. Most have no name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub region_names: Vec<RegionName>,
+    /// What the player has written on the map, for example next to a peak or a road.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<Label>,
     /// The battles that aren't over yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub battles: Vec<SavedBattle>,
@@ -196,6 +199,39 @@ pub struct Claim {
 pub struct RegionName {
     pub region: u16,
     pub name: String,
+}
+
+/// Something that the player has written on the map. It isn't about anything in the game, so it
+/// stays there whatever happens around it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Label {
+    pub id: LabelId,
+    pub words: String,
+    /// The middle of it, as a map position.
+    pub place: Place,
+    pub size: LabelSize,
+}
+
+/// How large a label is. The larger ones can also be seen from farther away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl LabelSize {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::Medium => "Medium",
+            Self::Large => "Large",
+        }
+    }
 }
 
 /// A building outside of the cities, such as a mine or a barracks. It doesn't say whose it is,
@@ -479,6 +515,7 @@ impl Day {
             armies: Vec::new(),
             claims: Vec::new(),
             region_names: Vec::new(),
+            labels: Vec::new(),
             battles: Vec::new(),
             battle_names: Vec::new(),
             buildings: Vec::new(),
@@ -813,6 +850,34 @@ impl Day {
         self.region_names.extend(named);
         let news = News::new(self.player, Event::RegionNamed { name, before });
         self.newsreel.push(news.in_region(Some(region)));
+        Ok(())
+    }
+
+    /// Writes something on the map, or changes the label with this `id`. That isn't news.
+    pub fn write_label(
+        &mut self,
+        id: Option<LabelId>,
+        typed: &str,
+        place: Place,
+        size: LabelSize,
+    ) -> Result<(), String> {
+        let words = names::tidy_label(typed)?;
+        let label = Label {
+            id: id.unwrap_or_else(LabelId::new),
+            words,
+            place,
+            size,
+        };
+        match self.labels.iter_mut().find(|it| it.id == label.id) {
+            Some(before) => *before = label,
+            None if id.is_none() => self.labels.push(label),
+            None => return Err("There is no such label.".into()),
+        }
+        Ok(())
+    }
+
+    pub fn remove_label(&mut self, id: LabelId) -> Result<(), String> {
+        self.labels.retain(|it| it.id != id);
         Ok(())
     }
 
