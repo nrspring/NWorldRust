@@ -750,6 +750,9 @@ mod tests {
             let battle = SavedBattle {
                 region: HERE.unwrap(),
                 round,
+                attacks: 0,
+                name: None,
+                winner: None,
                 is_resolved: false,
                 countries: game.day().countries.iter().map(|it| it.id).collect(),
                 turn: game.day().countries[0].id,

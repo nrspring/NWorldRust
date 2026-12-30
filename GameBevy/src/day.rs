@@ -70,6 +70,9 @@ pub struct Day {
     /// The battles that aren't over yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub battles: Vec<SavedBattle>,
+    /// What all battles so far are called, the oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub battle_names: Vec<String>,
     /// Older files only have those that take something from the land, and the oldest ones only
     /// sawmills.
     #[serde(default, alias = "sawmills", alias = "extractors")]
@@ -466,6 +469,7 @@ impl Day {
             armies: Vec::new(),
             claims: Vec::new(),
             battles: Vec::new(),
+            battle_names: Vec::new(),
             buildings: Vec::new(),
             bridges: Vec::new(),
             roads: Vec::new(),

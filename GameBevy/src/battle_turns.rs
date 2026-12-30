@@ -131,6 +131,10 @@ pub struct Turns {
     sides: Vec<Side>,
     now: usize,
     round: u32,
+    /// How many attacks there were.
+    attacks: u32,
+    /// What the player says about the battle. That is only for a moment, when it ends.
+    pub verdict: Option<Verdict>,
     /// The side that has its units in front in the window.
     in_front: usize,
     /// The figure of the unit that gets the orders.
@@ -144,6 +148,13 @@ pub struct Turns {
     /// Who surrenders if the player says so once more.
     giving_up: Option<Entity>,
     plan: Plan,
+}
+
+/// What a battle is called, and who has won it, if anybody has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Verdict {
+    pub name: String,
+    pub winner: Option<CountryId>,
 }
 
 struct Side {
@@ -202,6 +213,8 @@ impl Turns {
             sides: sides.collect(),
             now: now.unwrap_or(0),
             round: saved.map_or(1, |it| it.round),
+            attacks: saved.map_or(0, |it| it.attacks),
+            verdict: None,
             in_front: in_front.unwrap_or(0),
             selected: None,
             trouble: None,
@@ -237,6 +250,9 @@ impl Turns {
             region: self.region.raw(),
             is_resolved: false,
             round: self.round,
+            attacks: self.attacks,
+            name: None,
+            winner: None,
             turn: self.side().country,
             scale: self.enlargement.scale,
             units: units.collect(),
@@ -727,6 +743,7 @@ fn attack(
         turns.trouble = Some(why);
         return;
     }
+    turns.attacks += 1;
     own.volleys -= u32::from(first.shoots_at(&second));
     other.volleys -= u32::from(second.shoots_at(&first));
     let target = other.name.clone();
@@ -1226,15 +1243,23 @@ fn show_stances(
 
 #[cfg(test)]
 pub mod tests {
-    use world_view_bevy::camera::Outlook;
+    use bevy::text::EditableText;
+    use world_view_bevy::{
+        camera::Outlook,
+        widgets::{Lit, Look},
+    };
 
     use super::*;
     use crate::{
         armies::tests::add_troop,
         battle::{Change, Next},
+        battle_naming::{NameField, Victor},
         data_folder::tests::Folder,
         day::Claim,
-        dialogs::tests::{click, words_in},
+        dialogs::{
+            Dialog,
+            tests::{click, find as find_one, is_open, words_in},
+        },
         founding::tests::{app, click_at, day, map, press_on_map},
         game::{Game, tests::founded_game},
         ground,
@@ -1504,6 +1529,85 @@ pub mod tests {
         let units = &day(&app).battles[0].units;
         assert!(units.iter().any(|it| it.members == Some(left)));
         assert_eq!(day(&app).troops[0].members, 1_000);
+    }
+
+    #[test]
+    fn a_battle_with_fights_gets_a_name() {
+        let folder = Folder::new("battle-name");
+        let mut app = begun(&folder);
+        let names = ["1,000 militia", "500 archers"];
+        let archers = find(&mut app, names[1]).1;
+        let (enemy, enemy_country) = (archers.place, archers.country);
+        put(&mut app, names[0], enemy - 3.0 * Vec2::X);
+        select(&mut app, names[0]);
+        press_button(&mut app, Order::Fight);
+        app.update();
+        let end = |app: &mut App| {
+            app.world_mut().resource_mut::<Next>().0 = Some(Change::End);
+            app.update();
+            app.update();
+        };
+        end(&mut app);
+        // The battle is still there, and the Escape key only goes back to it.
+        assert!(is_open(&mut app) && !app.world().contains_resource::<Game>());
+        press_on_map(&mut app, KeyCode::Escape);
+        assert!(!is_open(&mut app) && !app.world().contains_resource::<Game>());
+
+        end(&mut app);
+        let dialog = find_one::<Dialog>(&mut app);
+        let words = words_in(&mut app, dialog);
+        for part in [
+            "The battle is over",
+            "Nobody",
+            "Battle near Port Aldor",
+            "Militia",
+        ] {
+            assert!(words.iter().any(|it| it == part), "{words:?}");
+        }
+        let field = find_one::<NameField>(&mut app);
+        let typed = app.world().get::<EditableText>(field).unwrap().value();
+        assert_eq!(typed.to_string(), "Battle of Port Aldor");
+        let submit = |app: &mut App, name: &str| {
+            let world = app.world_mut();
+            world.entity_mut(field).insert(EditableText::new(name));
+            let mut buttons = world.query::<(Entity, &Look)>();
+            let mut buttons = buttons.iter(world);
+            let button = buttons.find(|it| *it.1 == Look::Primary).unwrap().0;
+            click(app, button);
+        };
+        submit(&mut app, " ");
+        assert!(is_open(&mut app));
+        let words = words_in(&mut app, dialog);
+        let why = "Enter a name for the battle.";
+        assert!(words.iter().any(|it| it == why), "{words:?}");
+
+        // Both sides are still there, so the player has to say who has won.
+        let lit = |app: &mut App| {
+            let world = app.world_mut();
+            let mut lit = world.query_filtered::<&Victor, With<Lit>>();
+            lit.single(world).unwrap().0
+        };
+        assert_eq!(lit(&mut app), None);
+        let world = app.world_mut();
+        let mut victors = world.query::<(Entity, &Victor)>();
+        let victor = victors.iter(world).find(|it| it.1.0 == Some(enemy_country));
+        let victor = victor.unwrap().0;
+        click(&mut app, victor);
+        assert_eq!(lit(&mut app), Some(enemy_country));
+        submit(&mut app, "Long  Morning");
+        assert!(!is_open(&mut app));
+        let day = day(&app);
+        assert!(day.battles[0].is_resolved);
+        assert_eq!(day.battle_names, ["Long Morning"]);
+        let news: Vec<_> = day.newsreel.iter().map(|it| it.headline(day)).collect();
+        let [.., first, second, last] = &news[..] else {
+            panic!("{news:?}");
+        };
+        let lost = 1_500 - day.troops[0].members - day.troops[2].members;
+        assert!(lost > 0);
+        assert!(first.starts_with("Aldoria loses") && first.ends_with("in Long Morning"));
+        assert!(second.starts_with("Borduria loses"));
+        assert_eq!(last, "Borduria wins Long Morning after 1 round");
     }
 
     #[test]

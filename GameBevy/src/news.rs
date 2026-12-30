@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use world_view_bevy::roads::RoadKind;
 
 use crate::{
+    battle_report::in_sentence,
     calendar::Date,
     colors::CountryColor,
     day::{BuildingKind, BuildingSize, City, Day},
@@ -153,10 +154,22 @@ pub enum Event {
     },
     RegionClaimed,
     BattleBegan,
-    BattleEnded,
+    /// The country is the one that has won, if there is one.
+    BattleEnded {
+        /// It only has a name if somebody has fought.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default)]
+        rounds: u32,
+    },
     /// So many people of a country were killed in it, or have surrendered.
     BattleLosses {
         people: u32,
+        /// How many of them have surrendered.
+        #[serde(default)]
+        surrendered: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     TitleTypeAdded {
         name: String,
@@ -425,9 +438,37 @@ impl News {
             }
             Event::RegionClaimed => format!("{country} claims a region{place}"),
             Event::BattleBegan => format!("A battle begins{place}"),
-            Event::BattleEnded => format!("The battle{place} is over"),
-            Event::BattleLosses { people: lost } => {
-                format!("{country} loses {} in the battle{place}", people(*lost))
+            Event::BattleEnded { name: None, .. } => format!("The battle{place} is over"),
+            Event::BattleEnded {
+                name: Some(name),
+                rounds,
+            } => {
+                let (name, rounds) = (in_sentence(name), counted(*rounds as usize, "round"));
+                match self.country {
+                    Some(_) => format!("{country} wins {name} after {rounds}"),
+                    None => {
+                        let name = capitalized(&name);
+                        format!("{name} ends without a winner after {rounds}")
+                    }
+                }
+            }
+            Event::BattleLosses {
+                people: lost,
+                surrendered,
+                name,
+            } => {
+                let battle = match name {
+                    Some(name) => in_sentence(name),
+                    None => format!("the battle{place}"),
+                };
+                let lost = people(*lost);
+                match surrendered {
+                    0 => format!("{country} loses {lost} in {battle}"),
+                    _ => {
+                        let surrendered = grouped((*surrendered).into());
+                        format!("{country} loses {lost} in {battle}: {surrendered} surrendered")
+                    }
+                }
             }
             Event::TitleTypeAdded { name } => format!("{name} is a new type of title"),
             Event::PersonJoined { name, title } => format!("{title} {name} joins {country}"),
@@ -550,6 +591,12 @@ fn moved(name: &str, goes: &str, place: &str, moves: f32) -> String {
     }
 }
 
+fn capitalized(words: &str) -> String {
+    let mut letters = words.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
 /// Only what is new about a day.
 fn new_day(Date { year, month, day }: Date) -> String {
     match (month, day) {
@@ -592,12 +639,19 @@ pub fn place_name(cities: &[City], region: u16, middle: Vec2) -> Option<String> 
     if let Some(city) = cities.iter().find(|it| it.region == Some(region)) {
         return Some(format!("near {}", city.name));
     }
-    let distance = |it: &City| it.place().distance(middle);
-    let closest = cities
-        .iter()
-        .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+    let closest = closest_city(cities, region, middle)?;
     let direction = direction(middle - closest.place());
     Some(format!("{direction} of {}", closest.name))
+}
+
+/// The city in a region, or else the one that is closest to its middle.
+pub fn closest_city(cities: &[City], region: u16, middle: Vec2) -> Option<&City> {
+    let distance = |it: &City| match it.region == Some(region) {
+        true => 0.0,
+        false => it.place().distance(middle),
+    };
+    let cities = cities.iter();
+    cities.min_by(|a, b| distance(a).total_cmp(&distance(b)))
 }
 
 /// South is where `y` is larger.
@@ -666,6 +720,21 @@ mod tests {
             (
                 Event::RegionClaimed,
                 "Borduria claims a region west of Port Aldor",
+            ),
+            (
+                Event::BattleEnded {
+                    name: Some(name("Battle of Port Aldor")),
+                    rounds: 12,
+                },
+                "Borduria wins the Battle of Port Aldor after 12 rounds",
+            ),
+            (
+                Event::BattleLosses {
+                    people: 1_200,
+                    surrendered: 500,
+                    name: Some(name("Bloody Monday")),
+                },
+                "Borduria loses 1,200 people in Bloody Monday: 500 surrendered",
             ),
             (
                 Event::PlayerChanged { from: aldoria },

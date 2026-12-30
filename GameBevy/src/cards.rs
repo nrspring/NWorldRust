@@ -8,7 +8,8 @@ use bevy::{
     ui_widgets::TextInput,
 };
 use world_view_bevy::widgets::{
-    BRASS, CoversMap, GAP, INK, LINE, MUTED, Modal, PAPER, WARNING, bold, shadow, text, text_field,
+    BRASS, CoversMap, GAP, INK, LINE, MUTED, Modal, PAPER, WARNING, bold, filled_text_field,
+    shadow, text,
 };
 
 use crate::{footer, names};
@@ -256,6 +257,18 @@ pub fn spawn_field(
     most: usize,
     tag: impl Component,
 ) {
+    spawn_filled_field(parent, label, "", example, most, tag);
+}
+
+/// The same with something in it already.
+pub fn spawn_filled_field(
+    parent: &mut ChildSpawnerCommands,
+    label: &str,
+    content: &str,
+    example: &str,
+    most: usize,
+    tag: impl Component,
+) {
     let node = Node {
         flex_grow: 1.0,
         flex_basis: px(0),
@@ -263,7 +276,13 @@ pub fn spawn_field(
     };
     parent.spawn(node).with_children(|around| {
         around.spawn(text(label, 12.0, MUTED));
-        around.spawn(text_field(example, most, names::is_allowed, tag));
+        around.spawn(filled_text_field(
+            content,
+            example,
+            most,
+            names::is_allowed,
+            tag,
+        ));
     });
 }
 

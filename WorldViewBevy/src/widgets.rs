@@ -696,6 +696,17 @@ pub fn text_field(
     is_allowed: fn(char) -> bool,
     tag: impl Component,
 ) -> impl Bundle {
+    filled_text_field("", example, max_letters, is_allowed, tag)
+}
+
+/// The same with something in it already.
+pub fn filled_text_field(
+    content: impl Into<String>,
+    example: impl Into<String>,
+    max_letters: usize,
+    is_allowed: fn(char) -> bool,
+    tag: impl Component,
+) -> impl Bundle {
     const SIZE: f32 = 16.0;
     let padding = UiRect::axes(px(12), px(9));
     let around = Node {
@@ -714,7 +725,7 @@ pub fn text_field(
             (
                 tag,
                 field(
-                    String::new(),
+                    content.into(),
                     max_letters,
                     is_allowed,
                     SIZE,

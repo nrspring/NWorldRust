@@ -11,21 +11,23 @@
 //! battle has no moves left on that day, and neither has anybody else in the same army. Nobody can
 //! fight in that region again until the next day.
 
-use std::{
-    collections::{HashMap, HashSet},
-    iter, mem,
-};
+use std::{collections::HashSet, iter, mem};
 
 use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    battle_report::Report,
     day::{Day, Place},
     ids::{ArmyId, CountryId, SomeId},
     news::{Event, News},
     troops::Troop,
     units::{Info, Unit},
 };
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedBattle {
@@ -34,6 +36,15 @@ pub struct SavedBattle {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_resolved: bool,
     pub round: u32,
+    /// How many attacks there were. Older files don't have that.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub attacks: u32,
+    /// What the player calls it. It has no name until it is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Who has won, if anybody. The player says that together with the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winner: Option<CountryId>,
     /// All countries in the order of their turns, and whose turn it is.
     pub countries: Vec<CountryId>,
     pub turn: CountryId,
@@ -163,25 +174,41 @@ impl Day {
         battle.is_resolved = true;
         let acted = battle.units.iter().filter(|it| it.has_acted);
         let acted: HashSet<_> = acted.map(|it| it.unit).collect();
-        let units = battle.units.clone();
+        let battle = battle.clone();
+        let report = Report::new(self, &battle);
         self.use_up_moves(&acted);
-        self.count_losses(region, &units);
-        let news = News::new(None, Event::BattleEnded);
+        self.count_losses(&battle.units);
+        for side in report.sides.iter().filter(|it| it.lost() > 0) {
+            let lost = Event::BattleLosses {
+                people: side.lost(),
+                surrendered: side.surrendered,
+                name: battle.name.clone(),
+            };
+            let news = News::new(Some(side.country), lost);
+            self.newsreel.push(news.in_region(Some(region)));
+        }
+        self.battle_names.extend(battle.name.clone());
+        let winner = match battle.name {
+            Some(_) => battle.winner,
+            None => report.winner.filter(|_| report.has_fights()),
+        };
+        let over = Event::BattleEnded {
+            name: battle.name,
+            rounds: battle.round,
+        };
+        let news = News::new(winner, over);
         self.newsreel.push(news.in_region(Some(region)));
     }
 
-    fn count_losses(&mut self, region: u16, units: &[SavedWarrior]) {
-        let mut losses: HashMap<CountryId, u32> = HashMap::new();
+    fn count_losses(&mut self, units: &[SavedWarrior]) {
         for troop in &mut self.troops {
             let Some(saved) = units.iter().find(|it| it.unit == troop.id.into()) else {
                 continue;
             };
-            let left = match saved.is_out() {
+            troop.members = match saved.is_out() {
                 true => 0,
                 false => saved.members.unwrap_or(troop.members).min(troop.members),
             };
-            *losses.entry(troop.country).or_default() += troop.members - left;
-            troop.members = left;
         }
         // Whoever has split off goes back to the others, even if none of those are left.
         for warrior in units {
@@ -195,13 +222,6 @@ impl Day {
             }
         }
         self.troops.retain(|it| it.members > 0);
-        for country in &self.countries {
-            let Some(people) = losses.remove(&country.id).filter(|it| *it > 0) else {
-                continue;
-            };
-            let news = News::new(Some(country.id), Event::BattleLosses { people });
-            self.newsreel.push(news.in_region(Some(region)));
-        }
     }
 
     /// Takes all moves from these units, and from everybody who is in an army with one of them.
@@ -273,6 +293,9 @@ mod tests {
             region: HERE.unwrap(),
             is_resolved: false,
             round: 1,
+            attacks: 0,
+            name: None,
+            winner: None,
             turn: countries[0],
             countries,
             scale: 5.0,
@@ -296,8 +319,13 @@ mod tests {
         for unit in [army, militia, leader] {
             assert_eq!(check(&day, unit), Ok(()));
         }
+        // Nobody has fought, so it has no name.
+        let over = Event::BattleEnded {
+            name: None,
+            rounds: 1,
+        };
         let events: Vec<_> = day.newsreel.iter().map(|it| &it.event).collect();
-        assert!(events.ends_with(&[&Event::BattleBegan, &Event::BattleEnded]));
+        assert!(events.ends_with(&[&Event::BattleBegan, &over]));
     }
 
     #[test]
@@ -335,13 +363,17 @@ mod tests {
         day.end_battle(HERE.unwrap());
         assert_eq!(day.troops.len(), 1);
         assert_eq!((day.troops[0].id, day.troops[0].members), (ids[0], 700));
-        let lost = |country, people| {
+        let lost = |country, people, surrendered| {
             let mut news = day.newsreel.iter();
-            let event = Event::BattleLosses { people };
+            let event = Event::BattleLosses {
+                people,
+                surrendered,
+                name: None,
+            };
             news.any(|it| it.country == Some(country) && it.event == event)
         };
-        assert!(lost(own, before[0] - 700 + before[1]));
-        assert!(lost(enemy, before[2]));
+        assert!(lost(own, before[0] - 700 + before[1], 0));
+        assert!(lost(enemy, before[2], 450));
     }
 
     #[test]
@@ -386,7 +418,11 @@ mod tests {
         assert_eq!(day.troops.len(), 3);
         assert_eq!(day.troop(first.id).unwrap().members, 350);
         let mut news = day.newsreel.iter().filter(|it| it.country == Some(own));
-        let lost = Event::BattleLosses { people: 650 };
+        let lost = Event::BattleLosses {
+            people: 650,
+            surrendered: 0,
+            name: None,
+        };
         assert!(news.any(|it| it.event == lost));
     }
 

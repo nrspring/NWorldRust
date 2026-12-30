@@ -5,7 +5,8 @@
 //!
 //! On land, all sides take turns (`battle_turns.rs`). How far they have got is saved after every
 //! order, so the player can leave and go on later. The battle is over when the player resolves it,
-//! or leaves after one side has won. At sea, they only look at each other. `battle_replay.rs` plays
+//! or leaves after one side has won. If somebody has fought, it gets a name then
+//! (`battle_naming.rs`). At sea, they only look at each other. `battle_replay.rs` plays
 //! it again.
 
 use std::mem;
@@ -27,13 +28,16 @@ use world_view_bevy::{
 use crate::{
     battle_earthworks::BattleEarthworksPlugin,
     battle_menu::BattleMenuPlugin,
+    battle_naming,
     battle_replay::{self, BattleReplayPlugin, Film},
+    battle_report::{Report, suggestions},
     battle_saves::SavedBattle,
     battle_scene::{BattleScenePlugin, Scene, units_of},
     battle_turns::{self, BattleTurnsPlugin, Turns, Warrior},
+    cards::Notice,
     colors::CountryColor,
     day::Day,
-    dialogs::Dialog,
+    dialogs::{Dialog, DialogKeys},
     flag::small_flag,
     founding::Founding,
     game::Game,
@@ -66,6 +70,7 @@ impl Plugin for BattlePlugin {
                 (
                     use_key
                         .run_if(resource_exists::<Battle>)
+                        .before(DialogKeys)
                         .before(Step::Navigate),
                     show_strengths
                         .run_if(resource_exists::<Turns>)
@@ -160,6 +165,9 @@ fn begin(world: &mut World, region: RegionId, film: Option<(Film, Day)>) -> Opti
     let scene = Scene::new(day, map, &meeting)?;
     let mut bar = Bar::new(day, map, &meeting);
     bar.has_turns &= film.is_none();
+    if let Some(name) = film.as_ref().and_then(|it| it.0.name()) {
+        bar.title = name.into();
+    }
     let turns = Turns::new(day, &meeting, scene.enlargement.clone());
 
     world.trigger(PutAway);
@@ -232,13 +240,32 @@ fn leave(world: &mut World, is_over: bool) {
     // Nothing that is played again is saved.
     let state = state.filter(|_| !world.contains_resource::<Film>());
     let is_over = is_over || state.is_some_and(|it| it.outcome(warriors.iter(world)).is_some());
-    let state = state.map(|it| it.saved(warriors.iter(world)));
+    let state = state.map(|it| SavedBattle {
+        name: it.verdict.as_ref().map(|it| it.name.clone()),
+        winner: it.verdict.as_ref().and_then(|it| it.winner),
+        ..it.saved(warriors.iter(world))
+    });
+    if let Some(mut turns) = world.get_resource_mut::<Turns>() {
+        turns.verdict = None;
+    }
     if let Some(state) = state
         && let Some(mut battle) = world.get_resource_mut::<Battle>()
     {
+        let has_name = state.name.is_some();
+        // An order may not have been saved yet, and those who have just split off have to be there
+        // to count how many were killed.
+        if is_over && !has_name {
+            if let Err(why) = save(&mut battle, state.clone()) {
+                return say(world, why);
+            }
+            // If somebody has fought, the player has to give it a name first.
+            let report = Report::new(battle.game.day(), &state);
+            if report.has_fights() {
+                return ask_for_name(world, &report, &state);
+            }
+        }
         let result = match is_over {
             true => battle.game.change(|day| {
-                // An order may not have been saved yet.
                 let region = state.region;
                 day.save_battle(state);
                 day.end_battle(region);
@@ -247,11 +274,30 @@ fn leave(world: &mut World, is_over: bool) {
             false => save(&mut battle, state),
         };
         if let Err(why) = result {
-            world.resource_mut::<Turns>().trouble = Some(why);
-            return;
+            return say(world, why);
         }
     }
     end(world);
+}
+
+/// Says what is wrong, also on the card that asks for a name if that is there.
+fn say(world: &mut World, why: String) {
+    let mut notices = world.query_filtered::<&mut Text, With<Notice>>();
+    for mut notice in notices.iter_mut(world) {
+        notice.0.clone_from(&why);
+    }
+    world.resource_mut::<Turns>().trouble = Some(why);
+}
+
+/// Shows how the battle went, and asks what it should be called.
+fn ask_for_name(world: &mut World, report: &Report, state: &SavedBattle) {
+    let battle = world.resource::<Battle>();
+    let day = battle.game.day().clone();
+    let middle = ground::middles(&battle.map).get(&state.region).copied();
+    let middle = middle.unwrap_or(state.units.first().map_or(Vec2::ZERO, |it| it.place.into()));
+    let names = suggestions(&day, state.region, middle);
+    battle_naming::spawn(&mut world.commands(), &day, report, names);
+    world.flush();
 }
 
 /// Goes back to the map of the world. Everything that belongs to it appears again, because the
@@ -564,7 +610,8 @@ mod tests {
     fn without_battles(app: &App) -> Day {
         let mut day = day(app).clone();
         day.battles.clear();
-        let is_other = |it: &News| !matches!(it.event, Event::BattleBegan | Event::BattleEnded);
+        let is_other =
+            |it: &News| !matches!(it.event, Event::BattleBegan | Event::BattleEnded { .. });
         day.newsreel.retain(is_other);
         day
     }

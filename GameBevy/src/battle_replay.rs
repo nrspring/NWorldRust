@@ -17,6 +17,7 @@ use world_view_bevy::{
 };
 
 use crate::{
+    battle_report::in_sentence,
     battle_saves::SavedBattle,
     battle_scene::{Combatant, sign_of},
     battle_turns::{Built, Turns, Warrior},
@@ -87,6 +88,11 @@ impl Film {
 
     fn state(&self) -> &SavedBattle {
         &self.steps[self.now].0
+    }
+
+    /// What the battle is called, if it has a name.
+    pub fn name(&self) -> Option<&str> {
+        self.steps.last()?.0.name.as_deref()
     }
 
     pub fn caption(&self) -> &str {
@@ -165,7 +171,13 @@ fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
         words.push(format!("{} ends its turn", country.name));
     }
     if now.is_resolved && !before.is_resolved {
-        words.push("The battle is over".into());
+        words.push(match &now.name {
+            Some(name) => match now.winner.and_then(|it| day.country_by(it)) {
+                Some(winner) => format!("{} wins {}", winner.name, in_sentence(name)),
+                None => format!("Nobody wins {}", in_sentence(name)),
+            },
+            None => "The battle is over".into(),
+        });
     }
     words.join("  \u{b7}  ")
 }
@@ -405,6 +417,9 @@ mod tests {
             region: HERE.unwrap(),
             is_resolved: false,
             round: 1,
+            attacks: 0,
+            name: None,
+            winner: None,
             turn: countries[0],
             countries,
             scale: 5.0,
