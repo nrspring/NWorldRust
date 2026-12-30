@@ -1,7 +1,7 @@
 //! The bar along the bottom of the window. From the left, it has the frame rate, the menu for
 //! overlays, the one for cheats, and the buttons for building and for the replay. That has its
 //! controls there too, in place of everything that changes the game. During a battle, there is only
-//! the frame rate.
+//! the frame rate, and whose turn it is (`battle_turns.rs`).
 
 use bevy::prelude::*;
 use world_view_bevy::{

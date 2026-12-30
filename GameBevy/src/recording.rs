@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    battle_saves::SavedBattle,
     calendar::Date,
     day::{self, Day},
     ground,
@@ -264,6 +265,15 @@ pub struct Playback {
     done: usize,
     /// How much news there was before the last one of them.
     known: usize,
+    /// Which actions are about battles, and in which regions those are.
+    battles: Vec<(usize, u16)>,
+}
+
+impl Action {
+    /// Whether it is only an order in a battle. Nobody sees that on the map of the world.
+    fn is_quiet(&self) -> bool {
+        self.changes.iter().all(|it| it.part() == Some("battles"))
+    }
 }
 
 impl Playback {
@@ -289,7 +299,9 @@ impl Playback {
     fn new(first: Value, actions: Vec<Action>) -> Self {
         let now = first.clone();
         let known = news_in(&now);
+        let battles = find_battles(&first, &actions);
         Self {
+            battles,
             first,
             actions,
             now,
@@ -312,9 +324,17 @@ impl Playback {
         self.done
     }
 
-    /// Does the next action. If it doesn't fit, it and all after it are left out, because nobody
-    /// can say what they did. The result is whether there was one.
+    /// Does the next action, together with all orders in a battle before it. The result is whether
+    /// there was one.
     pub fn go_on(&mut self) -> bool {
+        let before = self.done;
+        while self.do_next() && self.last().is_some_and(Action::is_quiet) {}
+        self.done > before
+    }
+
+    /// Does a single one. If it doesn't fit, it and all after it are left out, because nobody can
+    /// say what they did.
+    fn do_next(&mut self) -> bool {
         let Some(action) = self.actions.get(self.done) else {
             return false;
         };
@@ -332,9 +352,12 @@ impl Playback {
 
     /// Takes the last action back. The result is whether there was one.
     pub fn go_back(&mut self) -> bool {
-        let Some(before) = self.done.checked_sub(1) else {
+        let Some(mut before) = self.done.checked_sub(1) else {
             return false;
         };
+        while before > 0 && self.actions[before - 1].is_quiet() {
+            before -= 1;
+        }
         self.rewind();
         while self.done < before && self.go_on() {}
         true
@@ -366,12 +389,71 @@ impl Playback {
         self.last()?.journey.as_ref()
     }
 
+    /// The region of the battle that was the last one to go on. If there was none yet, it is the
+    /// next one.
+    pub fn battle(&self) -> Option<u16> {
+        let last = self.battles.iter().rfind(|it| it.0 <= self.done);
+        last.or(self.battles.first()).map(|it| it.1)
+    }
+
+    /// Everything that has happened in the battle in a region on this day: how it was at first and
+    /// after each order. There is also the day at the last one of them, when all units had come.
+    pub fn battle_in(&self, region: u16) -> Option<(Vec<SavedBattle>, Day)> {
+        let mut now = self.first.clone();
+        let mut states: Vec<SavedBattle> = Vec::new();
+        let mut last = None;
+        for (number, action) in (1..).zip(&self.actions) {
+            if !action.changes.iter().all(|it| it.apply(&mut now).is_some()) {
+                break;
+            }
+            if !self.battles.contains(&(number, region)) {
+                continue;
+            }
+            if let Some(state) = battle_in(&now, region) {
+                states.push(SavedBattle::deserialize(state).ok()?);
+                last = Some(now.clone());
+            }
+        }
+        let day = Day::deserialize(&last?).ok()?;
+        Some((states, day))
+    }
+
     /// The first thing that the last action has changed, such as "troops". That is for when there
     /// is no news about it.
     pub fn changed_part(&self) -> Option<&str> {
         let mut parts = self.last()?.changes.iter().filter_map(Change::part);
         parts.next()
     }
+}
+
+fn battle_in(day: &Value, region: u16) -> Option<&Value> {
+    let mut battles = day.get("battles")?.as_array()?.iter();
+    battles.find(|it| it.get("region").and_then(Value::as_u64) == Some(region.into()))
+}
+
+/// The numbers of all actions that change something about a battle, with its region. The first
+/// action has the number 1.
+fn find_battles(first: &Value, actions: &[Action]) -> Vec<(usize, u16)> {
+    let battles = |day: &Value| -> Vec<Value> {
+        let battles = day.get("battles").and_then(Value::as_array);
+        battles.cloned().unwrap_or_default()
+    };
+    let mut found = Vec::new();
+    let mut now = first.clone();
+    for (number, action) in (1..).zip(actions) {
+        let is_about = |it: &Change| it.part() == Some("battles");
+        let before = action.changes.iter().any(is_about).then(|| battles(&now));
+        if !action.changes.iter().all(|it| it.apply(&mut now).is_some()) {
+            break;
+        }
+        let Some(before) = before else {
+            continue;
+        };
+        let changed = battles(&now).into_iter().filter(|it| !before.contains(it));
+        let regions = changed.filter_map(|it| it.get("region")?.as_u64()?.try_into().ok());
+        found.extend(regions.map(|it| (number, it)));
+    }
+    found
 }
 
 fn news_in(day: &Value) -> usize {
@@ -547,9 +629,11 @@ mod tests {
 
     use super::*;
     use crate::{
+        battle_saves::SavedWarrior,
         data_folder::{self, tests::Folder},
         day::tests::SPOT,
         game::{Game, tests::founded_game},
+        meetings::tests::{HERE, met},
     };
 
     fn file(folder: &Folder, date: Date) -> PathBuf {
@@ -644,6 +728,74 @@ mod tests {
         let next = Content::read(&file(&folder, start.date)).unwrap().unwrap();
         assert_eq!(days(&next), [start, game.day().clone()]);
         assert_eq!(days(&content(&folder)), expected);
+    }
+
+    #[test]
+    fn orders_in_a_battle_are_played_together() {
+        let folder = Folder::new("recording-battle");
+        let mut game = founded_game(&folder);
+        game.change(|day| {
+            *day = met().0;
+            Ok(())
+        })
+        .unwrap();
+        let order = |game: &mut Game, round: u32| {
+            let battle = SavedBattle {
+                region: HERE.unwrap(),
+                round,
+                is_resolved: false,
+                countries: game.day().countries.iter().map(|it| it.id).collect(),
+                turn: game.day().countries[0].id,
+                scale: 5.0,
+                units: [0, 2]
+                    .map(|it| SavedWarrior {
+                        unit: Unit::Troop(game.day().troops[it].id).into(),
+                        place: SPOT.into(),
+                        movement: 10.0,
+                        has_fought: false,
+                        is_entrenched: false,
+                        has_acted: false,
+                    })
+                    .to_vec(),
+            };
+            game.change(|day| {
+                day.save_battle(battle);
+                Ok(())
+            })
+            .unwrap();
+        };
+        for round in 1..=4 {
+            order(&mut game, round);
+        }
+        game.change(|day| {
+            day.end_battle(HERE.unwrap());
+            Ok(())
+        })
+        .unwrap();
+        let saves = data_folder::saves(&folder.0);
+        let mut playback = Playback::open(&saves, Date::FIRST).unwrap().unwrap();
+        let mut done = Vec::new();
+        while playback.go_on() {
+            done.push(playback.done());
+        }
+        let count = playback.count();
+        // The beginning and the end of the battle are actions of their own.
+        assert_eq!(done[done.len() - 2..], [count - 4, count]);
+        assert_eq!(playback.day().unwrap(), *game.day());
+        assert!(playback.go_back());
+        assert_eq!(playback.done(), count - 4);
+        assert_eq!(playback.day().unwrap().battles[0].round, 1);
+
+        // The battle itself has all of them.
+        assert_eq!(playback.battle(), HERE);
+        playback.rewind();
+        assert_eq!(playback.battle(), HERE);
+        let (states, day) = playback.battle_in(HERE.unwrap()).unwrap();
+        let rounds: Vec<_> = states.iter().map(|it| (it.round, it.is_resolved)).collect();
+        let expected = [(1, false), (2, false), (3, false), (4, false), (4, true)];
+        assert_eq!(rounds, expected);
+        assert_eq!(day, *game.day());
+        assert!(playback.battle_in(1).is_none());
     }
 
     #[test]

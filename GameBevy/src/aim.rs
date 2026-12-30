@@ -31,7 +31,7 @@ use crate::{
 };
 
 /// The colors of the ring, where something can be and where it can't.
-const GOOD: [u8; 4] = [126, 200, 134, 255];
+pub const GOOD: [u8; 4] = [126, 200, 134, 255];
 const BAD: [u8; 4] = [237, 128, 107, 255];
 
 /// The ring around a place that isn't possible.

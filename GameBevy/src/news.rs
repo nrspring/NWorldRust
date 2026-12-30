@@ -152,6 +152,8 @@ pub enum Event {
         from: CountryId,
     },
     RegionClaimed,
+    BattleBegan,
+    BattleEnded,
     TitleTypeAdded {
         name: String,
     },
@@ -418,6 +420,8 @@ impl News {
                 format!("The player switches from {from} to {country}")
             }
             Event::RegionClaimed => format!("{country} claims a region{place}"),
+            Event::BattleBegan => format!("A battle begins{place}"),
+            Event::BattleEnded => format!("The battle{place} is over"),
             Event::TitleTypeAdded { name } => format!("{name} is a new type of title"),
             Event::PersonJoined { name, title } => format!("{title} {name} joins {country}"),
             Event::PersonPlaced { name } => format!("{name} arrives{place}"),

@@ -117,6 +117,7 @@ impl Built<'_, '_> {
             buildings: structures
                 .map(|(model, shape)| model.circle(shape))
                 .collect(),
+            within: None,
         }
     }
 }

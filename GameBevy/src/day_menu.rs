@@ -180,8 +180,10 @@ fn show_day(
         Option<&Children>,
     )>,
     mut numbers: Query<&mut TextColor>,
+    mut was_unfinished: Local<bool>,
 ) {
     let today = game.day().date;
+    let unfinished = game.unfinished();
     let Date { year, month, day } = today;
     for (label, mut words) in &mut labels {
         words.0 = match label {
@@ -189,9 +191,18 @@ fn show_day(
             Label::Year => format!("Year {year}"),
             Label::Month => format!("Month {month} of {MONTHS_PER_YEAR}"),
             Label::Next => next_caption(today),
-            Label::Problem => continue,
+            Label::Problem => {
+                match (&unfinished, *was_unfinished) {
+                    (Some(why), _) => words.0.clone_from(why),
+                    (None, true) => words.0.clear(),
+                    // It can still be about something else.
+                    (None, false) => {}
+                }
+                continue;
+            }
         };
     }
+    *was_unfinished = unfinished.is_some();
     for (part, mut fill, edge, children) in &mut parts {
         let (color, line, number) = match *part {
             Part::Month(it) if it == month => (BRASS, BRASS, BRASS),

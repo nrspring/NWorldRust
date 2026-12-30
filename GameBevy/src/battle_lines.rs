@@ -231,20 +231,33 @@ impl<'a> Field<'a> {
 
     /// The places of everybody on all sides, in the same order. The middle of the battlefield is
     /// the best one of the `middles`. Somebody only has no place if there is no ground for them at
-    /// all.
-    pub fn line_up(&self, formation: &Formation, middles: &[Vec2]) -> Vec<Vec<Option<Vec2>>> {
+    /// all. Those who have a place `before` that keep it.
+    pub fn line_up(
+        &self,
+        formation: &Formation,
+        middles: &[Vec2],
+        before: Vec<Vec<Option<Vec2>>>,
+    ) -> Vec<Vec<Option<Vec2>>> {
         let middle = self.best_middle(formation, middles);
-        let mut taken = Vec::new();
-        let sides = formation.sides.iter();
+        let mut taken = before.iter().flatten().copied().flatten().collect();
+        let sides = formation.sides.iter().zip(before);
         sides
-            .map(|it| self.places_for(it, middle, &mut taken))
+            .map(|(it, before)| self.places_for(it, middle, before, &mut taken))
             .collect()
     }
 
     /// The places of everybody on one side, apart from those that are `taken` already.
-    fn places_for(&self, side: &Side, middle: Vec2, taken: &mut Vec<Vec2>) -> Vec<Option<Vec2>> {
-        let mut found = vec![None; side.fighters.len()];
+    fn places_for(
+        &self,
+        side: &Side,
+        middle: Vec2,
+        mut found: Vec<Option<Vec2>>,
+        taken: &mut Vec<Vec2>,
+    ) -> Vec<Option<Vec2>> {
         for (number, place) in &side.places {
+            if found[*number].is_some() {
+                continue;
+            }
             let means = side.fighters[*number].means;
             let place = self.place_near(middle + place, means, taken);
             taken.extend(place);
@@ -273,7 +286,8 @@ impl<'a> Field<'a> {
             ..*self
         };
         let middle = with_others.best_middle(&formation, &middles);
-        self.places_for(&formation.sides[0], middle, taken)
+        let side = &formation.sides[0];
+        self.places_for(side, middle, vec![None; side.fighters.len()], taken)
     }
 
     /// The one where most have a good place. If there is none, it is the middle of the map.
@@ -525,13 +539,20 @@ mod tests {
         places.iter().sum::<Vec2>() / places.len() as f32
     }
 
+    /// Nobody has been in the battle before.
+    fn line_up(field: &Field, formation: &Formation, middles: &[Vec2]) -> Vec<Vec<Option<Vec2>>> {
+        let sides = formation.sides.iter();
+        let before = sides.map(|it| vec![None; it.fighters.len()]).collect();
+        field.line_up(formation, middles, before)
+    }
+
     #[test]
     fn both_sides_face_each_other() {
         let map = map(10, |_| false);
         let field = Field::new(&map, region(1), Vec::new());
         for ahead in [Vec2::X, Vec2::NEG_Y, Vec2::new(0.6, 0.8)] {
             let formation = opposite(ahead, army(), army());
-            let sides = field.line_up(&formation, &[MIDDLE]);
+            let sides = line_up(&field, &formation, &[MIDDLE]);
             let [own, other] = [all(&sides[0]), all(&sides[1])];
             // How far everybody is from the middle of the front row, towards the others.
             let ways = |places: &[Vec2], ahead: Vec2| {
@@ -566,7 +587,7 @@ mod tests {
         let building = (Vec2::new(16.0, 16.0), 5.0);
         let field = Field::new(&map, region(1), vec![building]);
         let formation = opposite(Vec2::X, army(), army());
-        let places = field.line_up(&formation, &middles());
+        let places = line_up(&field, &formation, &middles());
         for place in places.iter().flat_map(|it| all(it)) {
             assert!(!ground::is_wooded(&map, place), "{place}");
             assert!(place.distance(building.0) > building.1);
@@ -615,7 +636,7 @@ mod tests {
             let ways = (0..count).map(|it| Vec2::from_angle(TAU * it as f32 / count as f32));
             let ways: Vec<Vec2> = ways.collect();
             let sides = ways.iter().map(|it| (*it, army())).collect();
-            let places = field.line_up(&Formation::new(sides), &[MIDDLE]);
+            let places = line_up(&field, &Formation::new(sides), &[MIDDLE]);
             for (places, way) in places.iter().zip(&ways) {
                 let middle = middle_of(&all(places)) - MIDDLE;
                 assert!(middle.normalize().dot(*way) > 0.99, "{middle} {way}");
@@ -704,7 +725,7 @@ mod tests {
             last = enlargement.scale;
             let new = enlargement.draw(&world);
             let field = Field::new(&new, region(1), Vec::new());
-            let places = field.line_up(&formation, &middles);
+            let places = line_up(&field, &formation, &middles);
             let everybody: Vec<Vec2> = places.iter().flat_map(|it| all(it)).collect();
             assert_eq!(everybody.len(), 14 * count);
             assert_apart(&everybody, 0.7 * SPACE);
@@ -723,7 +744,7 @@ mod tests {
         let obstacles = vec![(Vec2::new(70.0, 60.0), 42.0)];
         let field = Field::new(&map, region(1), obstacles);
         let formation = opposite(Vec2::Y, armies(6), armies(6));
-        let places = field.line_up(&formation, &middles());
+        let places = line_up(&field, &formation, &middles());
         let everybody: Vec<Vec2> = places.iter().flat_map(|it| all(it)).collect();
         assert!(everybody.iter().all(|it| field.is_free(*it)));
 
@@ -734,6 +755,6 @@ mod tests {
         };
         let field = Field::new(&map, region(1), Vec::new());
         let formation = opposite(Vec2::Y, vec![ship], Vec::new());
-        assert_eq!(field.line_up(&formation, &[MIDDLE]), [vec![None], vec![]]);
+        assert_eq!(line_up(&field, &formation, &[MIDDLE]), [vec![None], vec![]]);
     }
 }

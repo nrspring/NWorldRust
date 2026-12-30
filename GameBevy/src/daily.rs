@@ -122,6 +122,7 @@ impl Day {
         let mut next = self.clone();
         next.date = self.date.next();
         next.newsreel = vec![News::new(None, Event::DayBegan)];
+        next.battles.clear();
         next.wear_down();
         next.finish_work();
         next.collect_income();

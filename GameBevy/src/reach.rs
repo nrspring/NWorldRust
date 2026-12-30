@@ -16,6 +16,7 @@ use world_view_bevy::{
     cities::City,
     map::WorldMap,
     range_view::Range,
+    region::RegionId,
     roads::{Crossing, RoadKind},
 };
 
@@ -79,6 +80,8 @@ pub struct Works {
     pub cities: Vec<City>,
     /// The middles of the buildings outside of cities, and how far each of them reaches.
     pub buildings: Vec<(Vec2, f32)>,
+    /// The region that nobody can leave, if there is one. In a battle, that is so.
+    pub within: Option<RegionId>,
 }
 
 /// Somebody who wants to go somewhere.
@@ -186,7 +189,12 @@ impl Reach {
                 false => LAND * (1.0 + ROUGH * ground::roughness(map, place)),
             }),
         };
+        let is_outside = |place: Vec2| {
+            let region = works.within;
+            region.is_some() && ground::any_region_at(map, place) != region
+        };
         let price = |place: Vec2, built: Built| match (traveler.means, built) {
+            (_, built) if built != Built::Bridge && is_outside(place) => None,
             (Means::Land | Means::Horse, _) => price(place, built),
             (Means::Water(_), Built::Bridge | Built::Building) => None,
             (Means::Water(sailing), _) => sailing.can_float(map, place).then_some(sailing.price),

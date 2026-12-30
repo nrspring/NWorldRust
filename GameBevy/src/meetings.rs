@@ -1,5 +1,5 @@
-//! Where units of the player's country have met those of others. A sign there offers a battle.
-//! `battle.rs` begins it when the player clicks on that.
+//! Where units of the player's country have met those of others. A sign there offers a battle, but
+//! there is none until the player clicks on that. Then, `battle.rs` begins it.
 //!
 //! All countries in the region take part, each on a side of its own. They need somebody who can
 //! fight for that: a troop, an army with one, or a ship. Everybody else whom they have in the
@@ -70,8 +70,10 @@ impl Plugin for MeetingsPlugin {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Meeting {
     pub region: RegionId,
-    /// The first one is the player's country.
+    /// The first one is the player's country, if that is there.
     pub sides: Vec<Side>,
+    /// Whether the battle has begun already.
+    pub has_begun: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,7 +106,9 @@ impl Info<'_> {
     }
 }
 
-/// Everywhere that the player's country could fight a battle now.
+/// Everywhere that the player's country could begin a battle now, and all battles that go on. The
+/// player can also go on with those of others, because the day doesn't end before that. Where a
+/// battle is resolved, there isn't another one on that day.
 pub fn meetings(day: &Day, map: &WorldMap) -> Vec<Meeting> {
     let Some(player) = day.player else {
         return Vec::new();
@@ -121,12 +125,18 @@ pub fn meetings(day: &Day, map: &WorldMap) -> Vec<Meeting> {
     for (region, there) in &regions {
         let side = |country: CountryId| there.iter().filter(move |it| it.0.country == country);
         let can_fight = |country| side(country).any(|it| it.0.can_fight(day));
-        let Some(region) = RegionId::from_raw(*region).filter(|_| can_fight(player)) else {
+        let battle = day.battle_in(*region);
+        let is_resolved = battle.is_some_and(|it| it.is_resolved);
+        let Some(region) = RegionId::from_raw(*region).filter(|_| !is_resolved) else {
             continue;
         };
+        if battle.is_none() && !can_fight(player) {
+            continue;
+        }
         let others = day.countries.iter().map(|it| it.id);
         let others = others.filter(|it| *it != player && can_fight(*it));
-        let sides = iter::once(player).chain(others).map(|country| {
+        let player = iter::once(player).filter(|it| can_fight(*it));
+        let sides = player.chain(others).map(|country| {
             let sum: Vec2 = side(country).map(|it| it.1).sum();
             Side {
                 country,
@@ -136,7 +146,11 @@ pub fn meetings(day: &Day, map: &WorldMap) -> Vec<Meeting> {
         });
         let sides: Vec<_> = sides.collect();
         if sides.len() > 1 {
-            found.push(Meeting { region, sides });
+            found.push(Meeting {
+                region,
+                sides,
+                has_begun: battle.is_some(),
+            });
         }
     }
     found
@@ -205,11 +219,12 @@ fn spawn_sign(layer: &mut ChildSpawnerCommands, meeting: &Meeting, colors: &[Cou
                 .and_modify(|mut node| node.flex_shrink = 0.0);
             pill.with_children(|pill| {
                 let line = TextLayout::linebreak(LineBreak::NoWrap);
-                // The player's flag is on the left, and all others are on the right.
+                // If the player's country is there, its flag is on the left.
                 for (number, color) in colors.iter().enumerate() {
                     if number == 1 {
                         spawn_swords(pill, 15.0);
-                        pill.spawn((Detail, bold("Battle", 13.0, PAPER), line));
+                        let words = if meeting.has_begun { "Go on" } else { "Battle" };
+                        pill.spawn((Detail, bold(words, 13.0, PAPER), line));
                     }
                     pill.spawn((Detail, small_flag(*color, 11.0)));
                 }

@@ -3,7 +3,10 @@
 //! game waits: the saved game, the map of the world and everything that keeps track of them are put
 //! aside, so nothing can change them. They come back when the player leaves.
 //!
-//! Nothing is decided in a battle yet. All sides only stand there and look at each other.
+//! On land, all sides take turns (`battle_turns.rs`). How far they have got is saved after every
+//! order, so the player can leave and go on later. At sea, they only look at each other. Nothing is
+//! decided in a battle yet, so it is over when the player resolves it. `battle_replay.rs` plays it
+//! again.
 
 use std::mem;
 
@@ -15,14 +18,17 @@ use world_view_bevy::{
     controls::Keys,
     map::{self, WorldMap},
     models::Model,
-    region::RegionId,
+    region::{RegionId, RegionKind},
     region_view::RegionView,
     roads::{Bridge, Road, RoadPlans},
     widgets::{Header, MUTED, PAPER, bold, pill_button, text},
 };
 
 use crate::{
+    battle_replay::{self, BattleReplayPlugin, Film},
+    battle_saves::SavedBattle,
     battle_scene::{BattleScenePlugin, Scene, units_of},
+    battle_turns::{self, BattleTurnsPlugin, Turns, Warrior},
     colors::CountryColor,
     day::Day,
     dialogs::Dialog,
@@ -32,6 +38,7 @@ use crate::{
     ground,
     meetings::{self, Meeting, MeetingsPlugin, meetings, spawn_swords},
     news::{counted, people, place_name},
+    replay,
     units::Unit,
 };
 
@@ -39,10 +46,18 @@ pub struct BattlePlugin;
 
 impl Plugin for BattlePlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((MeetingsPlugin, BattleScenePlugin))
+        app.add_plugins((MeetingsPlugin, BattleScenePlugin, BattleTurnsPlugin))
+            .add_plugins(BattleReplayPlugin)
             .init_resource::<Next>()
             // Nothing else looks at the map at that time.
             .add_systems(First, change)
+            .add_systems(
+                Last,
+                save_orders
+                    .run_if(resource_exists::<Battle>)
+                    .run_if(resource_exists::<Turns>)
+                    .run_if(not(resource_exists::<Film>)),
+            )
             .add_systems(
                 Update,
                 use_key
@@ -55,9 +70,14 @@ impl Plugin for BattlePlugin {
 /// What the player wants.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Change {
-    /// A battle in this region, against everybody else who is there.
+    /// A battle in this region, against everybody else who is there. If it has begun already, it
+    /// goes on.
     Begin(RegionId),
-    /// To go back to the map of the world.
+    /// The battle that was in this region, played again. That is only possible in a replay.
+    Watch(RegionId),
+    /// To go back to the map of the world. The battle can go on later.
+    Leave,
+    /// To resolve the battle. Nobody has to fight for that.
     End,
 }
 
@@ -90,23 +110,32 @@ struct Battle {
     regions: RegionView,
 }
 
-fn use_key(keys: Keys, mut next: ResMut<Next>) {
-    if keys.just_pressed(KeyCode::Escape) {
-        next.0 = Some(Change::End);
+/// As long as a unit is selected, the Escape key is for that.
+fn use_key(keys: Keys, turns: Option<Res<Turns>>, mut next: ResMut<Next>) {
+    let is_busy = turns.is_some_and(|it| it.selected.is_some());
+    if !is_busy && keys.just_pressed(KeyCode::Escape) {
+        next.0 = Some(Change::Leave);
     }
 }
 
 fn change(world: &mut World) {
     match world.resource_mut::<Next>().0.take() {
-        Some(Change::Begin(region)) => _ = begin(world, region),
-        Some(Change::End) => _ = end(world),
+        Some(Change::Begin(region)) => _ = begin(world, region, None),
+        Some(Change::Watch(region)) => {
+            let film = replay::film(world, region.raw());
+            if film.and_then(|it| begin(world, region, Some(it))).is_none() {
+                replay::say(world, "This battle can't be shown anymore");
+            }
+        }
+        Some(Change::Leave) => leave(world, false),
+        Some(Change::End) => leave(world, true),
         None => {}
     }
 }
 
 /// Begins a battle. Without a result, everything stays as it is: there is nobody to fight against
-/// anymore, or the player is busy with something else.
-fn begin(world: &mut World, region: RegionId) -> Option<()> {
+/// anymore, or the player is busy with something else. A `film` comes with the day that it is about.
+fn begin(world: &mut World, region: RegionId, film: Option<(Film, Day)>) -> Option<()> {
     let is_busy = world.resource::<Founding>().step.is_some();
     let mut dialogs = world.query_filtered::<(), With<Dialog>>();
     if is_busy || dialogs.iter(world).next().is_some() {
@@ -114,11 +143,16 @@ fn begin(world: &mut World, region: RegionId) -> Option<()> {
     }
     world.get_resource::<Viewpoint>()?;
     let map = world.get_resource::<WorldMap>()?;
-    let day = world.get_resource::<Game>()?.day();
+    let day = match &film {
+        Some((_, day)) => day,
+        None => world.get_resource::<Game>()?.day(),
+    };
     let mut all = meetings(day, map).into_iter();
     let meeting = all.find(|it| it.region == region)?;
     let scene = Scene::new(day, map, &meeting)?;
-    let bar = Bar::new(day, map, &meeting);
+    let mut bar = Bar::new(day, map, &meeting);
+    bar.has_turns &= film.is_none();
+    let turns = Turns::new(day, &meeting, scene.enlargement.clone());
 
     world.trigger(PutAway);
     world.resource_mut::<InputFocus>().clear();
@@ -140,14 +174,80 @@ fn begin(world: &mut World, region: RegionId) -> Option<()> {
     scene.open(world);
     show_world_ui(world, false);
     bar.spawn(world);
+    if let Some(turns) = turns {
+        battle_turns::spawn_bar(world, &turns, film.is_some());
+        world.insert_resource(turns);
+    }
+    if let Some((film, _)) = film {
+        world.insert_resource(film);
+        _ = world.run_system_cached(battle_replay::begin);
+    }
     world.flush();
     Some(())
+}
+
+/// Writes down how far the battle has got, if that is different by now.
+fn save(battle: &mut Battle, state: SavedBattle) -> Result<(), String> {
+    if battle.game.day().battle_in(state.region) == Some(&state) {
+        return Ok(());
+    }
+    battle.game.change(|day| {
+        day.save_battle(state);
+        Ok(())
+    })
+}
+
+/// Does that after every order. If it isn't possible, it says why, and the next order is another
+/// chance.
+fn save_orders(
+    mut battle: ResMut<Battle>,
+    mut turns: ResMut<Turns>,
+    warriors: Query<&Warrior>,
+    mut failed: Local<Option<SavedBattle>>,
+) {
+    let state = turns.saved(warriors.iter());
+    if failed.as_ref() == Some(&state) {
+        return;
+    }
+    *failed = None;
+    if let Err(why) = save(&mut battle, state.clone()) {
+        turns.trouble = Some(why);
+        *failed = Some(state);
+    }
+}
+
+/// Goes back to the map of the world if the battle can be saved, or taken out of the saved game if
+/// it is over.
+fn leave(world: &mut World, is_over: bool) {
+    let mut warriors = world.query::<&Warrior>();
+    let state = world.get_resource::<Turns>();
+    // Nothing that is played again is saved.
+    let state = state.filter(|_| !world.contains_resource::<Film>());
+    let state = state.map(|it| it.saved(warriors.iter(world)));
+    if let Some(state) = state
+        && let Some(mut battle) = world.get_resource_mut::<Battle>()
+    {
+        let result = match is_over {
+            true => battle.game.change(|day| {
+                day.end_battle(state.region);
+                Ok(())
+            }),
+            false => save(&mut battle, state),
+        };
+        if let Err(why) = result {
+            world.resource_mut::<Turns>().trouble = Some(why);
+            return;
+        }
+    }
+    end(world);
 }
 
 /// Goes back to the map of the world. Everything that belongs to it appears again, because the
 /// saved game is new to all systems that show it.
 fn end(world: &mut World) -> Option<()> {
     let battle: Battle = world.remove_resource()?;
+    battle_turns::end(world);
+    world.remove_resource::<Film>();
     clear_map(world);
     let mut parts = world.query_filtered::<Entity, With<ForBattle>>();
     let parts = parts.iter(world).collect();
@@ -197,6 +297,8 @@ const MOST_STRENGTHS: usize = 4;
 struct Bar {
     title: String,
     sides: Vec<Side>,
+    /// Whether it can be resolved. At sea, there is nothing to do, and a replay changes nothing.
+    has_turns: bool,
 }
 
 struct Side {
@@ -230,6 +332,7 @@ impl Bar {
         Self {
             title: place.map_or("Battle".into(), |it| format!("Battle {it}")),
             sides: meeting.sides.iter().map(side).collect(),
+            has_turns: meeting.region.kind() == RegionKind::Land,
         }
     }
 
@@ -299,11 +402,17 @@ impl Bar {
                     }
                 });
                 bar.spawn(outer(JustifyContent::End)).with_children(|end| {
-                    end.spawn(pill_button())
-                        .with_child((text("Leave the battle", 13.0, PAPER), line()))
-                        .observe(|_: On<Activate>, mut next: ResMut<Next>| {
-                            next.0 = Some(Change::End);
-                        });
+                    let end_it = self
+                        .has_turns
+                        .then_some(("Resolve the battle", Change::End));
+                    let leave = ("Leave the battle", Change::Leave);
+                    for (words, change) in end_it.into_iter().chain([leave]) {
+                        end.spawn(pill_button())
+                            .with_child((text(words, 13.0, PAPER), line()))
+                            .observe(move |_: On<Activate>, mut next: ResMut<Next>| {
+                                next.0 = Some(change);
+                            });
+                    }
                 });
             });
         });
@@ -335,6 +444,7 @@ mod tests {
         },
         game::tests::founded_game,
         meetings::tests::{met, met_with},
+        news::{Event, News},
         people::Somebody,
         radial::Selected,
         subject::Subject,
@@ -373,9 +483,6 @@ mod tests {
     fn a_battle_has_its_own_map() {
         let folder = Folder::new("battle");
         let (mut app, begin) = ready(&folder);
-        let mut files = fs::read_dir(folder.0.join("Saves/Days")).unwrap();
-        let file = files.next().unwrap().unwrap().path();
-        let saved = fs::read(&file).unwrap();
         let before = day(&app).clone();
         let (figures, models) = (count::<Somebody>(&mut app), count::<Model>(&mut app));
         let size = app.world().resource::<WorldMap>().size();
@@ -403,8 +510,9 @@ mod tests {
         assert!(count::<ForBattle>(&mut app) > 0);
 
         press_on_map(&mut app, KeyCode::Escape);
-        assert_eq!(day(&app), &before);
-        assert_eq!(fs::read(&file).unwrap(), saved);
+        // Apart from the battle, nothing is different.
+        assert_eq!(day(&app).battles.len(), 1);
+        assert_eq!(without_battles(&app), before);
         assert!(!app.world().resource::<WorldMap>().has_mist());
         assert_eq!(app.world().resource::<WorldMap>().size(), size);
         let now = app.world().resource::<Viewpoint>().shot().center;
@@ -415,11 +523,76 @@ mod tests {
         assert_eq!(count::<Model>(&mut app), models);
         assert_eq!(count::<City>(&mut app), 1);
 
-        // Another one can begin right after that.
+        // It can go on right after that.
         go(&mut app, begin);
         assert_eq!(count::<Combatant>(&mut app), 4);
         go(&mut app, Change::End);
-        assert_eq!(day(&app), &before);
+        assert!(day(&app).battles[0].is_resolved);
+        assert_eq!(without_battles(&app), before);
+    }
+
+    /// The day as if nobody had ever fought.
+    fn without_battles(app: &App) -> Day {
+        let mut day = day(app).clone();
+        day.battles.clear();
+        let is_other = |it: &News| !matches!(it.event, Event::BattleBegan | Event::BattleEnded);
+        day.newsreel.retain(is_other);
+        day
+    }
+
+    #[test]
+    fn a_battle_is_saved_until_it_ends() {
+        let folder = Folder::new("saved-battle");
+        let (mut app, begin) = ready(&folder);
+        let opened = |folder: &Folder| Game::open(&folder.0).unwrap().day().clone();
+        let game = app.world().resource::<Game>();
+        // Units of two countries are in the same region, but that alone isn't a battle.
+        assert_eq!(game.unfinished(), None);
+
+        // It is there from the beginning, even if the player just closes the game.
+        go(&mut app, begin);
+        assert_eq!(opened(&folder).battles.len(), 1);
+        press_on_map(&mut app, KeyCode::Escape);
+        // This game doesn't know the regions, or it would say where that is.
+        let why = "The battle has to be resolved first.";
+        let date = day(&app).date;
+        let mut game = app.world_mut().resource_mut::<Game>();
+        assert_eq!(game.end_day(), Err(why.into()));
+        assert_eq!(game.day().date, date);
+
+        go(&mut app, begin);
+        go(&mut app, Change::End);
+        assert!(app.world().contains_resource::<Game>());
+        assert!(opened(&folder).battles[0].is_resolved);
+        // There isn't another one on the same day.
+        go(&mut app, begin);
+        assert!(app.world().contains_resource::<Game>());
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.end_day().unwrap();
+        assert_ne!(game.day().date, date);
+        // They are still there, but nobody has to do anything about that.
+        game.end_day().unwrap();
+        go(&mut app, begin);
+        assert!(!app.world().contains_resource::<Game>());
+    }
+
+    #[test]
+    fn the_player_stays_in_a_battle_that_cannot_be_saved() {
+        let folder = Folder::new("battle-full");
+        let (mut app, begin) = ready(&folder);
+        let saves = crate::data_folder::saves(&folder.0);
+        let aside = folder.0.join("Aside");
+        fs::rename(&saves, &aside).unwrap();
+        fs::write(&saves, "").unwrap();
+        go(&mut app, begin);
+        press_on_map(&mut app, KeyCode::Escape);
+        assert!(!app.world().contains_resource::<Game>());
+        let trouble = app.world().resource::<Turns>().trouble.clone();
+        assert!(trouble.unwrap().contains("couldn't be saved"));
+        fs::remove_file(&saves).unwrap();
+        fs::rename(&aside, &saves).unwrap();
+        press_on_map(&mut app, KeyCode::Escape);
+        assert_eq!(day(&app).battles.len(), 1);
     }
 
     #[test]

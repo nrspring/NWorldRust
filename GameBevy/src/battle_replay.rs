@@ -1,0 +1,333 @@
+//! A battle from the recording, played again. It begins from the replay of its day (`replay.rs`),
+//! and goes back to that when the player leaves.
+//!
+//! It is on the same map as the battle was, and shows one order after the other. Units go the way
+//! that they went then. Nothing can change, and nothing is saved.
+
+use bevy::{
+    ecs::system::SystemParam, input_focus::InputFocus, prelude::*, time::Real, ui_widgets::Activate,
+};
+use world_view_bevy::{
+    Step,
+    controls::Keys,
+    map::WorldMap,
+    models::Model,
+    roads::Bridge,
+    widgets::{PAPER, pill_button, text},
+};
+
+use crate::{
+    battle_saves::SavedBattle,
+    battle_scene::{Combatant, sign_of},
+    battle_turns::{Built, Turns, Warrior},
+    day::Day,
+    replay::{PAUSE, SPEEDS},
+    units::{Info, Unit},
+    walks::Walk,
+};
+
+/// How far somebody has to be from where they were before that counts as a move, on the map of the
+/// world and on the one of the battle. Everything below that comes from rounding.
+const MOVED: f32 = 0.002;
+const MOVED_THERE: f32 = 0.05;
+
+pub struct BattleReplayPlugin;
+
+impl Plugin for BattleReplayPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            Update,
+            (use_keys, go_on, show_controls)
+                .chain()
+                .after(Step::Navigate)
+                .before(Step::Show)
+                .run_if(resource_exists::<Film>)
+                .run_if(resource_exists::<Turns>)
+                .run_if(resource_exists::<WorldMap>),
+        );
+    }
+}
+
+/// The battle that is played again. It exists for as long as that is on the screen.
+#[derive(Resource)]
+pub struct Film {
+    /// How the battle was at first and after each order, with what has just happened then.
+    steps: Vec<(SavedBattle, String)>,
+    now: usize,
+    is_playing: bool,
+    speed: usize,
+    /// How long ago the last order was, in seconds.
+    waited: f32,
+}
+
+impl Film {
+    /// The `day` has everybody who was in the battle. There is no film without one.
+    pub fn new(states: Vec<SavedBattle>, day: &Day) -> Option<Self> {
+        let mut steps: Vec<(SavedBattle, String)> = Vec::new();
+        for state in states {
+            let words = match steps.last() {
+                None => "The battle begins".into(),
+                Some((before, _)) => what_happened(before, &state, day),
+            };
+            match steps.last_mut() {
+                // Nobody would see a difference.
+                Some(last) if words.is_empty() => last.0 = state,
+                _ => steps.push((state, words)),
+            }
+        }
+        (!steps.is_empty()).then_some(Self {
+            steps,
+            now: 0,
+            is_playing: true,
+            speed: 0,
+            waited: 0.0,
+        })
+    }
+
+    fn state(&self) -> &SavedBattle {
+        &self.steps[self.now].0
+    }
+
+    pub fn caption(&self) -> &str {
+        &self.steps[self.now].1
+    }
+
+    fn is_at_end(&self) -> bool {
+        self.now + 1 == self.steps.len()
+    }
+}
+
+/// What is different after an order, in words.
+fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
+    let mut words = Vec::new();
+    for warrior in &now.units {
+        let mut units = day.units();
+        let Some(info) = units.find(|it| warrior.unit == it.unit.into()) else {
+            continue;
+        };
+        let mut say = |one: &str, many: &str| {
+            let does = if is_one(&info) { one } else { many };
+            words.push(format!("{} {does}", sign_of(&info)));
+        };
+        let Some(old) = before.warrior(info.unit) else {
+            say("joins in", "join in");
+            continue;
+        };
+        if Vec2::from(old.place).distance(warrior.place.into()) > MOVED {
+            say("moves", "move");
+        }
+        if warrior.has_fought && !old.has_fought {
+            say("fights", "fight");
+        }
+        if warrior.is_entrenched && !old.is_entrenched {
+            say("entrenches", "entrench");
+        }
+    }
+    if (before.turn, before.round) != (now.turn, now.round)
+        && let Some(country) = day.country_by(before.turn)
+    {
+        words.push(format!("{} ends its turn", country.name));
+    }
+    if now.is_resolved && !before.is_resolved {
+        words.push("The battle is over".into());
+    }
+    words.join("  \u{b7}  ")
+}
+
+/// Whether that is a single person or ship, and not a troop with a lot of people.
+fn is_one(info: &Info) -> bool {
+    !matches!(info.unit, Unit::Troop(_))
+}
+
+/// What the player can do.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+enum Control {
+    Back,
+    PlayOrPause,
+    Forward,
+    Speed,
+}
+
+/// Which text of the controls this is.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Label {
+    /// What the button for playing does.
+    Play,
+    Speed,
+    /// How many of the steps have been shown.
+    Count,
+}
+
+/// Adds the controls to the bar in the footer.
+pub fn spawn_controls(row: &mut ChildSpawnerCommands) {
+    row.spawn((Label::Count, text("", 13.0, PAPER)));
+    for control in [
+        Control::Back,
+        Control::PlayOrPause,
+        Control::Forward,
+        Control::Speed,
+    ] {
+        let mut pill = row.spawn((control, pill_button()));
+        pill.entry::<Node>()
+            .and_modify(|mut node| node.flex_shrink = 0.0);
+        pill.with_children(|pill| match control {
+            Control::Back => _ = pill.spawn(text("Back", 13.0, PAPER)),
+            Control::Forward => _ = pill.spawn(text("Forward", 13.0, PAPER)),
+            Control::PlayOrPause => _ = pill.spawn((Label::Play, text("", 13.0, PAPER))),
+            Control::Speed => _ = pill.spawn((Label::Speed, text("", 13.0, PAPER))),
+        })
+        .observe(press);
+    }
+}
+
+fn press(
+    activate: On<Activate>,
+    buttons: Query<&Control>,
+    mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
+) {
+    if let Ok(control) = buttons.get(activate.event_target()) {
+        commands.run_system_cached_with(steer, *control);
+        focus.clear();
+    }
+}
+
+/// They are the same as in the replay of a day.
+fn use_keys(keys: Keys, focus: Res<InputFocus>, mut commands: Commands) {
+    let controls = [
+        (KeyCode::Space, Control::PlayOrPause),
+        (KeyCode::Comma, Control::Back),
+        (KeyCode::Period, Control::Forward),
+    ];
+    for (key, control) in controls {
+        // A button with the focus uses the space bar itself.
+        if keys.just_pressed(key) && (key != KeyCode::Space || focus.get().is_none()) {
+            commands.run_system_cached_with(steer, control);
+        }
+    }
+}
+
+/// Everybody on the battlefield.
+#[derive(SystemParam)]
+pub struct Stage<'w, 's> {
+    turns: ResMut<'w, Turns>,
+    map: Res<'w, WorldMap>,
+    warriors: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static mut Warrior,
+            &'static mut Model,
+            &'static mut Visibility,
+            Option<&'static Walk>,
+        ),
+        With<Combatant>,
+    >,
+    built: Built<'w, 's>,
+    bridges: Query<'w, 's, &'static Bridge>,
+    commands: Commands<'w, 's>,
+}
+
+impl Stage<'_, '_> {
+    /// Shows everything as it is in the film now. If that is because an order has just happened,
+    /// whoever went somewhere does that again.
+    fn show(&mut self, film: &Film, has_happened: bool) {
+        let state = film.state();
+        let there = self.warriors.iter();
+        let there = there.filter(|it| *it.3 != Visibility::Hidden);
+        let there: Vec<_> = there.map(|it| (it.0, it.1.place)).collect();
+        for (figure, mut warrior, mut model, mut visibility, walk) in &mut self.warriors {
+            let Some(saved) = state.warrior(warrior.unit) else {
+                // They only come later.
+                visibility.set_if_neq(Visibility::Hidden);
+                continue;
+            };
+            let was_there = *visibility != Visibility::Hidden;
+            visibility.set_if_neq(Visibility::Inherited);
+            let goal = self.turns.place(saved);
+            let has_moved = goal.distance(warrior.place) > MOVED_THERE;
+            if !has_happened || !was_there {
+                (model.place, model.lift) = (goal, 0.0);
+                self.commands.entity(figure).remove::<Walk>();
+            } else if has_moved {
+                let others = there.iter().filter(|it| it.0 != figure).map(|it| it.1);
+                let reach = self
+                    .turns
+                    .reach_of(&warrior, others, &self.map, &self.built);
+                let found = reach.goal_near(&self.map, goal, 1.0);
+                // They may still be on their way to where they have to be before that.
+                let mut places = walk.map_or(vec![model.place], Walk::rest);
+                places.extend(found.into_iter().flat_map(|it| reach.route(&it)));
+                places.push(goal);
+                let bridges = self.bridges.iter().map(|it| it.crossing).collect();
+                let walk = Walk::new(places, bridges).hurried(SPEEDS[film.speed]);
+                self.commands.entity(figure).insert(walk);
+            }
+            warrior.become_like(saved, goal);
+        }
+        self.turns.show(state);
+    }
+}
+
+/// Shows how the battle began.
+pub fn begin(film: Res<Film>, mut stage: Stage) {
+    stage.show(&film, false);
+}
+
+fn steer(In(control): In<Control>, mut film: ResMut<Film>, mut stage: Stage) {
+    film.waited = 0.0;
+    match control {
+        Control::Back => {
+            film.is_playing = false;
+            film.now = film.now.saturating_sub(1);
+            stage.show(&film, false);
+        }
+        Control::Forward => {
+            film.is_playing = false;
+            if !film.is_at_end() {
+                film.now += 1;
+                stage.show(&film, true);
+            }
+        }
+        Control::PlayOrPause => {
+            film.is_playing = !film.is_playing;
+            if film.is_playing && film.is_at_end() {
+                film.now = 0;
+                stage.show(&film, false);
+            }
+        }
+        Control::Speed => film.speed = (film.speed + 1) % SPEEDS.len(),
+    }
+}
+
+/// Shows the next order when it is time for that.
+fn go_on(time: Res<Time<Real>>, mut film: ResMut<Film>, mut stage: Stage) {
+    // Without this, the controls would look different in every frame.
+    let quiet = film.bypass_change_detection();
+    if !quiet.is_playing {
+        return;
+    }
+    quiet.waited += time.delta_secs() * SPEEDS[quiet.speed];
+    if quiet.waited < PAUSE || stage.warriors.iter().any(|it| it.4.is_some()) {
+        return;
+    }
+    film.waited = 0.0;
+    if !film.is_at_end() {
+        film.now += 1;
+        stage.show(&film, true);
+    }
+    film.is_playing = !film.is_at_end();
+}
+
+fn show_controls(film: Res<Film>, mut labels: Query<(&Label, &mut Text)>) {
+    for (label, mut words) in &mut labels {
+        let now = match label {
+            Label::Play if film.is_playing => "Pause".into(),
+            Label::Play => "Play".into(),
+            Label::Speed => format!("{}×", SPEEDS[film.speed]),
+            Label::Count => format!("{} of {}", film.now + 1, film.steps.len()),
+        };
+        words.set_if_neq(Text(now));
+    }
+}

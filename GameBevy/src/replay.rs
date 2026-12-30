@@ -4,7 +4,8 @@
 //! As long as there is one, the real game is set aside, and a picture of it takes its place. All
 //! that shows the game goes on with that as usual, so the player can look around and click on
 //! things, but nothing can change. `recording.rs` knows what has happened. Units go the way that
-//! they went then, and everything else is just there.
+//! they went then, and everything else is just there. A battle is only news here, but the player can
+//! watch it on its own map (`battle_replay.rs`).
 
 use std::mem;
 
@@ -22,6 +23,7 @@ use world_view_bevy::{
     controls::Keys,
     map::WorldMap,
     models::Model,
+    region::RegionId,
     region_view::RegionView,
     roads::Bridge,
     sight::height_at,
@@ -29,7 +31,8 @@ use world_view_bevy::{
 };
 
 use crate::{
-    battle::PutAway,
+    battle::{Change, Next, PutAway},
+    battle_replay::Film,
     calendar::Date,
     day::Day,
     dialogs::{DialogKeys, Opener},
@@ -46,10 +49,10 @@ use crate::{
 
 /// How long it waits after each action, in seconds. If somebody goes somewhere, it also waits
 /// until they are there.
-const PAUSE: f32 = 1.6;
+pub const PAUSE: f32 = 1.6;
 
 /// How many times as fast it can be.
-const SPEEDS: [f32; 3] = [1.0, 2.0, 4.0];
+pub const SPEEDS: [f32; 3] = [1.0, 2.0, 4.0];
 
 /// How many pieces of news it tells about a single action.
 const MOST_NEWS: usize = 3;
@@ -123,6 +126,8 @@ enum Press {
     Forward,
     PlayOrPause,
     Speed,
+    /// Plays a battle of the day again, on its own map.
+    Watch,
     Leave,
 }
 
@@ -293,7 +298,26 @@ fn spawn_controls(place: &mut ChildSpawnerCommands, days: usize) {
         .spawn(cut)
         .with_child((Label::Caption, bold("", 13.0, PAPER), line()));
     place.spawn((Label::Count, text("", 13.0, MUTED), line()));
+    spawn_button(place, Press::Watch, "Watch the battle");
     spawn_button(place, Press::Leave, "Leave the replay");
+}
+
+/// The battle that was in a region on the day of the replay, with everybody who was in it.
+pub fn film(world: &World, region: u16) -> Option<(Film, Day)> {
+    let replay = world.get_resource::<Replay>()?;
+    let (states, mut day) = replay.playback.as_ref()?.battle_in(region)?;
+    replay.kept.fit(&mut day, world.get_resource::<WorldMap>()?);
+    let mut battles = day.battles.iter_mut();
+    // It wouldn't be on the map otherwise.
+    battles.find(|it| it.region == region)?.is_resolved = false;
+    Some((Film::new(states, &day)?, day))
+}
+
+/// Says something in place of what has just happened.
+pub fn say(world: &mut World, words: &str) {
+    if let Some(mut replay) = world.get_resource_mut::<Replay>() {
+        replay.caption = words.into();
+    }
 }
 
 fn press(
@@ -499,6 +523,7 @@ fn caption(playback: &Playback, day: &Day) -> String {
         return words;
     }
     let what = match playback.changed_part() {
+        Some("battles") => return "A battle goes on".into(),
         Some("countries" | "player") => "A country",
         Some("people") => "Somebody",
         Some("cities") => "A city",
@@ -517,6 +542,7 @@ fn use_presses(
     mut presses: ResMut<Presses>,
     mut replay: Option<ResMut<Replay>>,
     mut stage: Stage,
+    mut next: ResMut<Next>,
     mut view: Option<ResMut<RegionView>>,
     place: Option<Single<(Entity, &mut Node, &mut Visibility), With<Place>>>,
     mut others: Query<(&mut Node, &mut Visibility), (With<NotInReplay>, Without<Place>)>,
@@ -617,6 +643,13 @@ fn use_presses(
                     stage.show(replay, false);
                 }
             }
+            Press::Watch => {
+                let region = replay.playback.as_ref().and_then(Playback::battle);
+                if let Some(region) = region.and_then(RegionId::from_raw) {
+                    replay.is_playing = false;
+                    next.0 = Some(Change::Watch(region));
+                }
+            }
             Press::Speed => replay.speed = (replay.speed + 1) % SPEEDS.len(),
             Press::Leave => {
                 has_replay = false;
@@ -653,6 +686,7 @@ fn go_on(time: Res<Time<Real>>, mut replay: ResMut<Replay>, mut stage: Stage) {
 fn show_controls(
     replay: Res<Replay>,
     mut labels: Query<(&Label, &mut Text)>,
+    mut buttons: Query<(&Press, &mut Node), Without<DaySlider>>,
     sliders: Query<Entity, (With<DaySlider>, With<SliderValue>)>,
     mut parts: Query<
         (&mut Node, Has<Fill>),
@@ -672,6 +706,14 @@ fn show_controls(
             },
         };
         words.set_if_neq(Text(now));
+    }
+    // On most days, there is no battle.
+    let battle = replay.playback.as_ref().and_then(Playback::battle);
+    for (_, mut node) in buttons.iter_mut().filter(|it| *it.0 == Press::Watch) {
+        node.display = match battle {
+            Some(_) => Display::Flex,
+            None => Display::None,
+        };
     }
     for slider in &sliders {
         let value = SliderValue((replay.number + 1) as f32);
@@ -727,7 +769,10 @@ mod tests {
     }
 
     fn ready(folder: &Folder) -> App {
-        let mut app = app(folder);
+        with_replay(app(folder))
+    }
+
+    fn with_replay(mut app: App) -> App {
         app.add_plugins(ReplayPlugin);
         app.world_mut()
             .commands()
@@ -838,6 +883,84 @@ mod tests {
         app.update();
         assert_eq!(day(&app), &days[4]);
         assert_eq!(files(&folder), saved);
+    }
+
+    #[test]
+    fn a_battle_can_be_watched_again() {
+        use crate::battle_turns::{
+            Order, Warrior,
+            tests::{begun, find, go, press_button, select},
+        };
+
+        let folder = Folder::new("replay-battle");
+        let mut app = begun(&folder);
+        let militia = |app: &mut App| find(app, "1,000 militia");
+        let start = militia(&mut app).1.place;
+        select(&mut app, "1,000 militia");
+        let goal = go(&mut app, Vec2::X, 4.0);
+        press_button(&mut app, Order::EndTurn);
+        select(&mut app, "500 archers");
+        press_button(&mut app, Order::Entrench);
+        app.world_mut().resource_mut::<Next>().0 = Some(Change::End);
+        app.update();
+        let moves = day(&app).troops.iter().map(|it| it.moves);
+        // The others in the army of the militia haven't done anything, but they are done too.
+        assert_eq!(moves.collect::<Vec<_>>(), [0.0; 3]);
+
+        let mut app = with_replay(app);
+        let saved = files(&folder);
+        click_on(&mut app, Press::Begin);
+        click_on(&mut app, Press::Forward);
+        let shown = day(&app).clone();
+        click_on(&mut app, Press::Watch);
+        app.update();
+        assert!(!app.world().contains_resource::<Game>());
+        let size = app.world().resource::<WorldMap>().size();
+        app.insert_resource(Viewpoint::new(size, size));
+        let caption = |app: &App| app.world().resource::<Film>().caption().to_owned();
+        assert_eq!(caption(&app), "The battle begins");
+        assert!(militia(&mut app).1.place.distance(start) < 0.01);
+
+        press_on_map(&mut app, KeyCode::Period);
+        assert_eq!(caption(&app), "1,000 militia move");
+        let (figure, warrior): (Entity, Warrior) = militia(&mut app);
+        assert!(warrior.place.distance(goal) < 0.01);
+        assert!(app.world().get::<Walk>(figure).is_some());
+        let expected = [
+            "Aldoria ends its turn",
+            "500 archers entrench",
+            "The battle is over",
+            "The battle is over",
+        ];
+        for expected in expected {
+            press_on_map(&mut app, KeyCode::Period);
+            assert_eq!(caption(&app), expected);
+        }
+        for _ in 0..4 {
+            press_on_map(&mut app, KeyCode::Comma);
+        }
+        assert_eq!(caption(&app), "The battle begins");
+        let place = app.world().get::<Model>(figure).unwrap().place;
+        assert!(place.distance(start) < 0.01);
+        assert!(app.world().get::<Walk>(figure).is_none());
+
+        // Orders are only for real battles.
+        press_on_map(&mut app, KeyCode::Enter);
+        assert_eq!(caption(&app), "The battle begins");
+        // By itself, it gets to the end.
+        press_on_map(&mut app, KeyCode::Space);
+        wait(&mut app, 15.0);
+        assert_eq!(caption(&app), "The battle is over");
+
+        // After that, the replay of the day is where it was.
+        press_on_map(&mut app, KeyCode::Escape);
+        app.update();
+        assert!(!app.world().contains_resource::<Film>());
+        assert_eq!(day(&app), &shown);
+        assert!(!is_live(&mut app));
+        assert_eq!(files(&folder), saved);
+        click_on(&mut app, Press::Leave);
+        assert!(is_live(&mut app));
     }
 
     #[test]

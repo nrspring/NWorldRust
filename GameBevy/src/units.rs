@@ -146,6 +146,10 @@ pub fn tenths(moves: f32) -> f32 {
     (moves * 10.0).round() / 10.0
 }
 
+fn in_battle(name: &str) -> String {
+    format!("{name} is in a battle.")
+}
+
 impl<'a> From<&'a Person> for Info<'a> {
     fn from(person: &'a Person) -> Self {
         Self {
@@ -228,7 +232,7 @@ impl Day {
         }
     }
 
-    /// Says why the player can't send a unit anywhere, if that is so.
+    /// Says why the player can't send a unit anywhere, if that is so. Nobody gets out of a battle.
     pub fn check_leads(&self, unit: &Info) -> Result<(), String> {
         let country = self.country_by(unit.country);
         match country.filter(|it| Some(it.id) != self.player) {
@@ -236,6 +240,7 @@ impl Day {
                 "Only {} can send {} somewhere.",
                 country.name, unit.name
             )),
+            None if self.is_in_battle(unit.unit) => Err(in_battle(unit.name)),
             None => Ok(()),
         }
     }
@@ -328,6 +333,9 @@ impl Day {
             && Some(owner.id) != self.player
         {
             return Err(format!("{} belongs to {}.", info.name, owner.name));
+        }
+        if self.is_in_battle(unit) {
+            return Err(in_battle(info.name));
         }
         let (name, what) = (info.name.to_owned(), info.what.clone());
         let event = match unit {

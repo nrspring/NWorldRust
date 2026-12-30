@@ -1,0 +1,275 @@
+//! The battles of the day, as they are in the saved game. The player can leave one and go on with
+//! it later, but no battle lasts longer than a day: the next day only begins when all of them are
+//! resolved.
+//!
+//! Until then, those who take part can't do anything else. If more units come to the region in the
+//! meantime, they join in. A battle is also over as soon as there are no units of two countries
+//! left in it. `battle_turns.rs` has the battle itself.
+//!
+//! After that, the armies are on the map of the world as before. Whoever has done something in the
+//! battle has no moves left on that day, and neither has anybody else in the same army. Nobody can
+//! fight in that region again until the next day.
+
+use std::collections::HashSet;
+
+use bevy::math::Vec2;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    day::{Day, Place},
+    ids::{ArmyId, CountryId, SomeId},
+    news::{Event, News},
+    units::{Info, Unit},
+};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedBattle {
+    pub region: u16,
+    /// Whether it is over.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_resolved: bool,
+    pub round: u32,
+    /// All countries in the order of their turns, and whose turn it is.
+    pub countries: Vec<CountryId>,
+    pub turn: CountryId,
+    /// How many times as large the region was as on the map of the world.
+    pub scale: f32,
+    pub units: Vec<SavedWarrior>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedWarrior {
+    pub unit: SomeId,
+    /// Where they are in the battle, as a position on the map of the world.
+    pub place: Place,
+    /// How much movement they have left in this turn.
+    pub movement: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_fought: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_entrenched: bool,
+    /// Whether they have done anything in the whole battle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_acted: bool,
+}
+
+/// A position as it is in the saved game. Battles need more digits than the map of the world.
+pub fn rounded(place: Vec2) -> Place {
+    ((place * 10_000.0).round() / 10_000.0).into()
+}
+
+impl SavedBattle {
+    pub fn warrior(&self, unit: Unit) -> Option<&SavedWarrior> {
+        self.units.iter().find(|it| it.unit == unit.into())
+    }
+
+    /// Whether at least two countries still have somebody in it who can fight.
+    fn goes_on(&self, day: &Day) -> bool {
+        let is_there = |it: &Info| {
+            let can_fight = matches!(it.unit, Unit::Troop(_) | Unit::Ship(_));
+            can_fight && (it.place.is_some() || it.army.is_some())
+        };
+        let units = day.units().filter(is_there);
+        let units = units.filter(|it| self.warrior(it.unit).is_some());
+        let mut countries = units.map(|it| it.country);
+        let first = countries.next();
+        first.is_some_and(|first| countries.any(|it| it != first))
+    }
+}
+
+impl Day {
+    pub fn battle_in(&self, region: u16) -> Option<&SavedBattle> {
+        self.battles.iter().find(|it| it.region == region)
+    }
+
+    /// Whether a unit takes part in a battle. For an army, that is so if any of its units does.
+    pub fn is_in_battle(&self, unit: Unit) -> bool {
+        let is_in = |unit: Unit| {
+            let mut battles = self.battles.iter().filter(|it| !it.is_resolved);
+            battles.any(|it| it.warrior(unit).is_some())
+        };
+        match unit {
+            Unit::Army(id) => self.ranks(id).any(|it| is_in(it.unit)),
+            _ => is_in(unit),
+        }
+    }
+
+    /// Begins a battle, or keeps how far it has got.
+    pub fn save_battle(&mut self, battle: SavedBattle) {
+        let mut battles = self.battles.iter_mut();
+        if let Some(before) = battles.find(|it| it.region == battle.region) {
+            *before = battle;
+            return;
+        }
+        let news = News::new(None, Event::BattleBegan);
+        self.newsreel.push(news.in_region(Some(battle.region)));
+        self.battles.push(battle);
+    }
+
+    /// Resolves a battle. Those who have done something in it have no moves left then.
+    pub fn end_battle(&mut self, region: u16) {
+        let mut battles = self.battles.iter_mut();
+        let Some(battle) = battles.find(|it| it.region == region && !it.is_resolved) else {
+            return;
+        };
+        battle.is_resolved = true;
+        let acted = battle.units.iter().filter(|it| it.has_acted);
+        let acted: HashSet<_> = acted.map(|it| it.unit).collect();
+        self.use_up_moves(&acted);
+        let news = News::new(None, Event::BattleEnded);
+        self.newsreel.push(news.in_region(Some(region)));
+    }
+
+    /// Takes all moves from these units, and from everybody who is in an army with one of them.
+    fn use_up_moves(&mut self, units: &HashSet<SomeId>) {
+        let armies = self.units().filter(|it| units.contains(&it.unit.into()));
+        let armies: HashSet<_> = armies.filter_map(|it| it.army).collect();
+        let is_done = |id: SomeId, army: Option<ArmyId>| {
+            units.contains(&id) || army.is_some_and(|it| armies.contains(&it))
+        };
+        let people = self.people.iter_mut();
+        for person in people.filter(|it| is_done(it.id.into(), it.army)) {
+            person.moves = 0.0;
+        }
+        let troops = self.troops.iter_mut();
+        for troop in troops.filter(|it| is_done(it.id.into(), it.army)) {
+            troop.moves = 0.0;
+        }
+        let ships = self.ships.iter_mut();
+        for ship in ships.filter(|it| is_done(it.id.into(), it.army)) {
+            ship.moves = 0.0;
+        }
+    }
+
+    /// Ends the battles that nobody can fight anymore.
+    pub fn end_battles(&mut self) {
+        let over = self.battles.iter().filter(|it| !it.is_resolved);
+        let over = over.filter(|it| !it.goes_on(self));
+        let over: Vec<_> = over.map(|it| it.region).collect();
+        for region in over {
+            self.end_battle(region);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        founding::tests::map,
+        meetings::{
+            meetings,
+            tests::{HERE, countries_in, met, met_with},
+        },
+    };
+
+    fn battle(day: &Day) -> SavedBattle {
+        let mut units = Vec::new();
+        for it in day.units() {
+            match it.unit {
+                Unit::Army(id) => units.extend(day.ranks(id).map(|it| it.unit)),
+                unit => units.push(unit),
+            }
+        }
+        let units = units.into_iter().map(|unit| SavedWarrior {
+            unit: unit.into(),
+            place: Vec2::ONE.into(),
+            movement: 10.0,
+            has_fought: false,
+            is_entrenched: false,
+            has_acted: false,
+        });
+        let countries: Vec<_> = day.countries.iter().map(|it| it.id).collect();
+        SavedBattle {
+            region: HERE.unwrap(),
+            is_resolved: false,
+            round: 1,
+            turn: countries[0],
+            countries,
+            scale: 5.0,
+            units: units.collect(),
+        }
+    }
+
+    #[test]
+    fn nobody_can_do_anything_else_during_a_battle() {
+        let (mut day, _) = met();
+        let army = Unit::Army(day.armies[0].id);
+        let militia = Unit::Troop(day.troops[0].id);
+        let leader = Unit::Person(day.people[0].id);
+        let check = |day: &Day, unit| day.check_leads(&day.unit(unit).unwrap());
+        day.save_battle(battle(&day));
+        for unit in [army, militia, leader] {
+            assert!(check(&day, unit).unwrap_err().ends_with("is in a battle."));
+        }
+        assert!(day.dismiss(militia).is_err());
+        day.end_battle(HERE.unwrap());
+        for unit in [army, militia, leader] {
+            assert_eq!(check(&day, unit), Ok(()));
+        }
+        let events: Vec<_> = day.newsreel.iter().map(|it| &it.event).collect();
+        assert!(events.ends_with(&[&Event::BattleBegan, &Event::BattleEnded]));
+    }
+
+    #[test]
+    fn a_battle_is_over_when_only_one_side_is_left() {
+        let (mut day, _) = met();
+        day.save_battle(battle(&day));
+        day.end_battles();
+        assert!(!day.battles[0].is_resolved);
+        day.troops.pop();
+        day.end_battles();
+        assert!(day.battles[0].is_resolved);
+    }
+
+    #[test]
+    fn whoever_does_something_in_a_battle_does_not_move_on_that_day() {
+        let resolve = |acted: usize| {
+            let (mut day, _) = met();
+            let mut battle = battle(&day);
+            battle.units[acted].has_acted = true;
+            day.save_battle(battle);
+            day.end_battle(HERE.unwrap());
+            day
+        };
+        let moves = |day: &Day, unit: Unit| day.unit(unit).unwrap().moves;
+        // One troop of the army is enough for all of it. It is still the same army.
+        let (before, _) = met();
+        let riders = battle(&before).units.iter().position(|it| {
+            let troop = before.troops.iter().find(|it| it.name == "Riders");
+            it.unit == troop.unwrap().id.into()
+        });
+        let day = resolve(riders.unwrap());
+        assert!(day.troops[..2].iter().all(|it| it.moves == 0.0));
+        assert!(day.troops[..2].iter().all(|it| it.army.is_some()));
+        assert_eq!(moves(&day, Unit::Army(day.armies[0].id)), 0.0);
+        assert!(day.troops[2].moves > 0.0 && day.people[0].moves > 0.0);
+        // On the next day, they can move again.
+        let next = day.next();
+        assert!(next.battles.is_empty());
+        assert!(next.troops[0].moves > 0.0);
+
+        // Without that, a battle costs nothing.
+        let (mut day, _) = met();
+        let before = day.troops.clone();
+        day.save_battle(battle(&day));
+        day.end_battle(HERE.unwrap());
+        assert_eq!(day.troops, before);
+    }
+
+    #[test]
+    fn the_player_can_go_on_with_the_battles_of_others() {
+        let map = map();
+        let (mut day, countries) = met_with(2);
+        day.found_country("Far Away", crate::colors::CountryColor::numbered(5))
+            .unwrap();
+        assert!(meetings(&day, &map).is_empty());
+        day.save_battle(battle(&day));
+        let found = meetings(&day, &map);
+        assert!(found[0].has_begun);
+        assert_eq!(countries_in(&found[0]), countries);
+        // It isn't offered again after it.
+        day.end_battle(HERE.unwrap());
+        assert!(meetings(&day, &map).is_empty());
+    }
+}

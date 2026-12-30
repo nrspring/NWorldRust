@@ -198,6 +198,7 @@ impl Game {
         let result = change(&mut day)?;
         forts::turn_out(&self.day, &mut day);
         day.end_armies();
+        day.end_battles();
         supply::report(&self.day, &mut day);
         name_places(&self.middles, &mut day, self.day.newsreel.len());
         let undo = recording.add(&day, journey).map_err(not_saved)?;
@@ -245,10 +246,25 @@ impl Game {
         next
     }
 
-    /// Goes on to the next day. The file of this one stays as it is from now on.
+    /// Says which battle has to be resolved before the day can end, if there is one. Only those that
+    /// the player has begun count. Units of two countries can also just be in the same region.
+    pub fn unfinished(&self) -> Option<String> {
+        let mut battles = self.day.battles.iter();
+        let region = battles.find(|it| !it.is_resolved)?.region;
+        let middle = self.middle_of(region);
+        let place = middle.and_then(|it| place_name(&self.day.cities, region, it));
+        let place = place.map_or(String::new(), |it| format!(" {it}"));
+        Some(format!("The battle{place} has to be resolved first."))
+    }
+
+    /// Goes on to the next day, unless there is still a battle. The file of this one stays as it is
+    /// from now on.
     pub fn end_day(&mut self) -> Result<(), String> {
         if self.is_picture() {
             return Err(ONLY_A_REPLAY.into());
+        }
+        if let Some(why) = self.unfinished() {
+            return Err(why);
         }
         let next = self.tomorrow();
         // In this order, the game can always go on, wherever this ends.
@@ -301,6 +317,7 @@ fn find_places(day: &mut Day, map: &WorldMap, division: Option<u32>) {
         day.bridges.clear();
         day.roads.clear();
         day.claims.clear();
+        day.battles.clear();
         day.division = division;
         for news in &mut day.newsreel {
             news.region = None;

@@ -28,6 +28,7 @@ use crate::{
     alert,
     battle::ForBattle,
     battle_lines::{Field, Fighter, Formation, ways_out},
+    battle_turns::Warrior,
     buildings, coast,
     coast::Coast,
     colors::CountryColor,
@@ -103,7 +104,16 @@ pub struct Combatant;
 
 /// The place of a name in the window, with the figure that has it.
 #[derive(Component)]
-struct NameOf(Entity);
+pub struct NameOf(pub Entity);
+
+/// What a unit is called in a battle. Nobody has given a name to most troops that says what they
+/// are.
+pub fn sign_of(info: &Info) -> String {
+    match info.unit {
+        Unit::Troop(_) => info.what.clone(),
+        _ => info.name.to_owned(),
+    }
+}
 
 /// A unit with its place on the map.
 struct Someone {
@@ -113,21 +123,18 @@ struct Someone {
     is_besieged: bool,
     look: Look,
     place: Vec2,
+    /// How they take part. Those on the shores only watch.
+    warrior: Option<Warrior>,
 }
 
 impl Someone {
     fn new(day: &Day, info: &Info, place: Vec2, heading: f32) -> Self {
-        // Nobody has given a name to most troops that says what they are.
-        let sign = match info.unit {
-            Unit::Troop(_) => info.what.clone(),
-            _ => info.name.to_owned(),
-        };
         let size = match info.means {
             Means::Land | Means::Horse => CLOSE_UP * info.look.size,
             Means::Water(_) => info.look.size,
         };
         Self {
-            sign,
+            sign: sign_of(info),
             color: color_of(day, info),
             is_besieged: info.is_besieged,
             look: Look {
@@ -136,6 +143,7 @@ impl Someone {
                 ..info.look
             },
             place,
+            warrior: None,
         }
     }
 }
@@ -153,6 +161,7 @@ pub struct Scene {
     /// clockwise from north.
     view: Shot,
     heading: f32,
+    pub enlargement: Enlargement,
 }
 
 /// The units of one side of a battle. Those who are in an army are there instead of it.
@@ -262,21 +271,42 @@ impl Scene {
         let coast = Coast::around(region, day, world);
         let there = only_there(day, region, &coast);
         let smallest = Enlargement::new(world, region)?.with_ways(coast.ways.clone());
+        // If the battle goes on, the map is as large as before.
+        let saved = day.battle_in(region.raw());
+        let smallest = saved
+            .and_then(|it| smallest.larger((it.scale / smallest.scale).max(1.0)))
+            .unwrap_or(smallest);
         let in_the_way = obstacles(&there, world);
         let (enlargement, middles) = formation.find_room(world, smallest, &in_the_way);
         let map = enlargement.draw(world);
         let field_day = day_on(there, world, &map, &enlargement);
         let in_the_way = obstacles(&field_day, &map);
         let field = |region| Field::new(&map, region, in_the_way.clone());
-        let places = field(region).line_up(&formation, &middles);
+        // Those who were there before are where they were.
+        let before = |info: &Info| {
+            let place = saved?.warrior(info.unit)?.place;
+            let place = enlargement.place(place.into());
+            info.means.can_be_at(&map, place).then_some(place)
+        };
+        let before = sides.iter().map(|it| it.iter().map(before).collect());
+        let places = field(region).line_up(&formation, &middles, before.collect());
         let ahead = -*ways.first()?;
         let all_places: Vec<Vec2> = places.iter().flatten().copied().flatten().collect();
 
         let mut everyone = Vec::new();
         for ((units, places), way) in sides.iter().zip(places).zip(&ways) {
-            for (info, place) in units.iter().zip(places) {
+            for (number, (info, place)) in units.iter().zip(places).enumerate() {
                 let heading = heading_to(-*way);
-                everyone.extend(place.map(|it| Someone::new(day, info, it, heading)));
+                everyone.extend(place.map(|place| {
+                    let someone = Someone::new(day, info, place, heading);
+                    let saved = saved.and_then(|it| it.warrior(info.unit));
+                    let mut warrior = Warrior::new(info, &someone.sign, place, saved);
+                    warrior.number = number;
+                    Someone {
+                        warrior: Some(warrior),
+                        ..someone
+                    }
+                }));
             }
         }
 
@@ -313,6 +343,7 @@ impl Scene {
             day: field_day,
             everyone,
             map,
+            enlargement,
         })
     }
 
@@ -325,6 +356,7 @@ impl Scene {
             everyone,
             view,
             heading,
+            ..
         } = self;
         // A marker for a deposit would be the largest thing there.
         world.resource_mut::<Markers>().in_use = map.deposits().copied().collect();
@@ -367,6 +399,9 @@ impl Scene {
         for someone in everyone {
             let figure = figure_of(someone.look, someone.place, someone.color);
             let figure = world.spawn((Combatant, figure)).id();
+            if let Some(warrior) = someone.warrior {
+                world.entity_mut(figure).insert(warrior);
+            }
             world.commands().entity(layer).with_children(|layer| {
                 signs::spawn_sign(
                     layer,
@@ -502,20 +537,24 @@ fn building_place(
 fn show_names(
     viewpoint: Res<Viewpoint>,
     map: Res<WorldMap>,
-    figures: Query<(Entity, &Model, &Shape), With<Combatant>>,
-    mut names: Query<(
-        &NameOf,
-        &Children,
-        &mut UiTransform,
-        &mut ZIndex,
-        &mut Visibility,
-    )>,
+    figures: Query<(Entity, &Model, &Shape, &Visibility), With<Combatant>>,
+    mut names: Query<
+        (
+            &NameOf,
+            &Children,
+            &mut UiTransform,
+            &mut ZIndex,
+            &mut Visibility,
+        ),
+        Without<Combatant>,
+    >,
     mut parts: SignParts,
     mut taken: ResMut<PeopleSigns>,
 ) {
     let eye = viewpoint.eye();
     let mut seen = Vec::new();
-    for (figure, model, shape) in &figures {
+    let figures = figures.iter().filter(|it| *it.3 != Visibility::Hidden);
+    for (figure, model, shape, _) in figures {
         let pose = Pose::new(model, shape, &viewpoint, &map);
         if viewpoint.is_ahead(pose.feet) && !is_behind_land(&map, eye, pose.head) {
             let [feet, head] = [pose.feet, pose.head].map(|it| viewpoint.cursor_at(it));

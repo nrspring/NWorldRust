@@ -9,6 +9,7 @@ use world_view_bevy::{map::Mineral, roads::RoadKind};
 
 use crate::{
     armies::Army,
+    battle_saves::SavedBattle,
     calendar::Date,
     colors::CountryColor,
     forts::Siege,
@@ -66,6 +67,9 @@ pub struct Day {
     /// The regions that countries have without a city there.
     #[serde(default)]
     pub claims: Vec<Claim>,
+    /// The battles that aren't over yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub battles: Vec<SavedBattle>,
     /// Older files only have those that take something from the land, and the oldest ones only
     /// sawmills.
     #[serde(default, alias = "sawmills", alias = "extractors")]
@@ -461,6 +465,7 @@ impl Day {
             ships: Vec::new(),
             armies: Vec::new(),
             claims: Vec::new(),
+            battles: Vec::new(),
             buildings: Vec::new(),
             bridges: Vec::new(),
             roads: Vec::new(),
