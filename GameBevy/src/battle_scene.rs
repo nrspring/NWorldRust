@@ -225,6 +225,13 @@ fn wider_view(places: &[Vec2], others: &[Vec2], ahead: Vec2) -> Shot {
     best.1
 }
 
+/// Turns the view around, so that whoever looks into the direction `ahead` is in front, and has
+/// all of these places and as many of the others as possible in view.
+pub fn look_ahead(viewpoint: &mut Viewpoint, places: &[Vec2], others: &[Vec2], ahead: Vec2) {
+    let view = wider_view(places, others, ahead);
+    viewpoint.fly_around_to(view, TILT, heading_to(ahead));
+}
+
 /// Where a place is in the window, going by what is in view: how far to the right of the middle and
 /// above it, compared to half of the height of the window. This is for flat ground.
 fn in_window(view: Shot, place: Vec2, ahead: Vec2) -> Vec2 {

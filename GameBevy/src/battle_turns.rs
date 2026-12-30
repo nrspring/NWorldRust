@@ -7,6 +7,8 @@
 //! of moving, a unit can fight or entrench. Both take a whole turn. A unit stays entrenched until
 //! it moves, and `battle_earthworks.rs` shows that. Cavalry can't entrench.
 //!
+//! The player always sees the battlefield from behind the side whose turn it is.
+//!
 //! Nothing comes of fighting yet. `battle.rs` saves all of this after every order, and
 //! `battle_saves.rs` has what is in the saved game.
 
@@ -34,10 +36,11 @@ use world_view_bevy::{
 use crate::{
     aim::GOOD,
     battle::ForBattle,
+    battle_lines::ways_out,
     battle_menu,
     battle_replay::{self, Film},
     battle_saves::{SavedBattle, SavedWarrior, rounded},
-    battle_scene::{Combatant, NameOf},
+    battle_scene::{Combatant, NameOf, look_ahead},
     colors::CountryColor,
     day::{Day, MOVES},
     flag::{Cloth, small_flag},
@@ -93,7 +96,7 @@ impl Plugin for BattleTurnsPlugin {
         app.add_systems(
             Update,
             (
-                (use_keys, use_click, find_reach, show_goal)
+                (use_keys, use_click, turn_around, find_reach, show_goal)
                     .chain()
                     // If the battle is played again, nobody gives orders.
                     .run_if(not(resource_exists::<Film>))
@@ -122,6 +125,8 @@ pub struct Turns {
     sides: Vec<Side>,
     now: usize,
     round: u32,
+    /// The side that has its units in front in the window.
+    in_front: usize,
     /// The figure of the unit that gets the orders.
     pub selected: Option<Entity>,
     /// Why the last order wasn't possible.
@@ -131,6 +136,8 @@ pub struct Turns {
 
 struct Side {
     country: CountryId,
+    /// The direction in which the others are when the battle begins.
+    ahead: Vec2,
     name: String,
     color: CountryColor,
 }
@@ -162,9 +169,18 @@ impl Turns {
             None => sides.sort_by_key(|it| Some(*it) != owner),
         }
         let now = saved.and_then(|saved| sides.iter().position(|it| *it == saved.turn));
+        // At first, the player sees the battle like this (`battle_scene.rs`).
+        let in_front = sides.iter().position(|it| *it == meeting.sides[0].country);
+        let places: Vec<_> = meeting.sides.iter().map(|it| it.place).collect();
+        let ways: Vec<_> = meeting.sides.iter().zip(ways_out(&places)).collect();
+        let ahead = |country| {
+            let way = ways.iter().find(|it| it.0.country == country);
+            way.map_or(Vec2::NEG_Y, |it| -it.1)
+        };
         let sides = sides.into_iter().filter_map(|it| day.country_by(it));
         let sides = sides.map(|it| Side {
             country: it.id,
+            ahead: ahead(it.id),
             name: it.name.clone(),
             color: it.color,
         });
@@ -174,6 +190,7 @@ impl Turns {
             sides: sides.collect(),
             now: now.unwrap_or(0),
             round: saved.map_or(1, |it| it.round),
+            in_front: in_front.unwrap_or(0),
             selected: None,
             trouble: None,
             plan: Plan::default(),
@@ -538,6 +555,22 @@ fn use_click(
     turns.trouble = None;
 }
 
+/// Shows the battlefield from the other end when it is somebody else's turn.
+fn turn_around(
+    mut turns: ResMut<Turns>,
+    mut viewpoint: ResMut<Viewpoint>,
+    warriors: Query<&Warrior>,
+    cities: Query<&City>,
+) {
+    if turns.in_front == turns.now {
+        return;
+    }
+    turns.in_front = turns.now;
+    let places: Vec<_> = warriors.iter().map(|it| it.place).collect();
+    let cities: Vec<_> = cities.iter().map(City::middle).collect();
+    look_ahead(&mut viewpoint, &places, &cities, turns.side().ahead);
+}
+
 /// What is on the battlefield that makes a difference for those who move.
 #[derive(SystemParam)]
 pub struct Built<'w, 's> {
@@ -822,6 +855,8 @@ fn show_stances(
 
 #[cfg(test)]
 pub mod tests {
+    use world_view_bevy::camera::Outlook;
+
     use super::*;
     use crate::{
         armies::tests::add_troop,
@@ -1021,6 +1056,28 @@ pub mod tests {
         press_button(&mut app, Order::Fight);
         let archers = find(&mut app, "500 archers").1;
         assert!(archers.has_fought && archers.left == 0.0);
+    }
+
+    #[test]
+    fn everybody_sees_the_battle_from_their_own_side() {
+        let folder = Folder::new("battle-views");
+        let mut app = begun(&folder);
+        let names = ["1,000 militia", "500 archers"];
+        let [own, enemy] = names.map(|it| find(&mut app, it).1.place);
+        // Which of these two is closer to the player, after the view has turned.
+        let is_own_in_front = |app: &mut App| {
+            app.update();
+            let map = map();
+            let mut viewpoint = app.world_mut().resource_mut::<Viewpoint>();
+            viewpoint.advance(10.0, Vec2::ZERO, &Outlook::default(), &map);
+            let [own, enemy] = [own, enemy].map(|it| viewpoint.cursor_at(it.extend(0.0).xzy()));
+            assert!((own.x - enemy.x).abs() < (own.y - enemy.y).abs());
+            own.y > enemy.y
+        };
+        press_button(&mut app, Order::EndTurn);
+        assert!(!is_own_in_front(&mut app));
+        press_button(&mut app, Order::EndTurn);
+        assert!(is_own_in_front(&mut app));
     }
 
     #[test]

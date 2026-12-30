@@ -128,12 +128,19 @@ pub struct Shot {
     pub height: f32,
 }
 
+/// The same angle, from -180 to 180 degrees.
+fn wrapped(angle: f32) -> f32 {
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
 /// A flight to another place that isn't over yet.
 struct Flight {
     from: Shot,
     to: Shot,
     /// How far the view is tilted at both ends of the flight, if that changes on the way.
     tilts: Option<(f32, f32)>,
+    /// The heading at the beginning, and how far the view turns from there, if it does.
+    turns: Option<(f32, f32)>,
     /// Goes from 0 to 1, always at the same speed.
     way: f32,
 }
@@ -148,6 +155,11 @@ impl Flight {
     fn tilt(&self) -> Option<f32> {
         let (from, to) = self.tilts?;
         Some(from.lerp(to, self.share()))
+    }
+
+    fn heading(&self) -> Option<f32> {
+        let (from, turn) = self.turns?;
+        Some(wrapped(from + turn * self.share()))
     }
 
     /// What the view shows at the moment.
@@ -294,6 +306,7 @@ impl Viewpoint {
             from: self.shot(),
             to: shot,
             tilts: None,
+            turns: None,
             way: 0.0,
         });
     }
@@ -308,6 +321,16 @@ impl Viewpoint {
         }
     }
 
+    /// The same, but the view also turns on the way, until this direction is up in the window. That
+    /// is an angle clockwise from north.
+    pub fn fly_around_to(&mut self, shot: Shot, tilt: f32, heading: f32) {
+        self.fly_and_tilt_to(shot, tilt);
+        let turns = (self.heading, wrapped(heading - self.heading));
+        if let Some(flight) = &mut self.flight {
+            flight.turns = Some(turns);
+        }
+    }
+
     pub fn stop_flying(&mut self) {
         self.flight = None;
     }
@@ -315,7 +338,11 @@ impl Viewpoint {
     /// Turns the view clockwise and tilts it toward the horizon.
     pub fn turn(&mut self, heading: f32, tilt: f32) {
         self.settling = false;
-        self.heading = (self.heading + heading + PI).rem_euclid(TAU) - PI;
+        self.heading = wrapped(self.heading + heading);
+        // The user decides about that from now on.
+        if let Some(flight) = &mut self.flight {
+            flight.turns = None;
+        }
         if tilt != 0.0 {
             let tilt = (self.tilt() + tilt).clamp(0.0, MAX_TILT);
             self.extra_tilt = tilt - self.tilts * self.usual_tilt();
@@ -325,6 +352,9 @@ impl Viewpoint {
     /// Starts to turn north again and to tilt as usual.
     pub fn settle(&mut self) {
         self.settling = true;
+        if let Some(flight) = &mut self.flight {
+            flight.turns = None;
+        }
     }
 
     /// Lets the view go on for a moment. `flight` is where the user wants to move, to the right
@@ -355,6 +385,9 @@ impl Viewpoint {
         if let Some(flight) = &mut self.flight {
             flight.way = (flight.way + seconds / FLIGHT).min(1.0);
             let (shot, tilt) = (flight.shot(), flight.tilt());
+            if let Some(heading) = flight.heading() {
+                self.heading = heading;
+            }
             if flight.way == 1.0 {
                 self.flight = None;
             }
@@ -919,5 +952,38 @@ mod tests {
                 assert_near(view.cursor_at(place), cursor);
             }
         }
+    }
+
+    #[test]
+    fn a_flight_can_turn_the_view() {
+        let map = WorldMap::new(200, 150);
+        let start = || {
+            let mut view = Viewpoint::new(Vec2::new(200.0, 150.0), Vec2::new(1000.0, 750.0));
+            view.turn(3.0, 0.0);
+            let center = Vec2::new(100.0, 75.0);
+            let shot = Shot {
+                center,
+                height: 40.0,
+            };
+            view.fly_around_to(shot, 1.0, -3.0);
+            view
+        };
+        let go_on = |view: &mut Viewpoint, seconds: f32| {
+            view.advance(seconds, Vec2::ZERO, &Outlook::default(), &map);
+        };
+        // It takes the shorter way, over the south.
+        let mut view = start();
+        go_on(&mut view, FLIGHT / 2.0);
+        assert!(view.heading.abs() > 3.1, "{}", view.heading);
+        go_on(&mut view, FLIGHT);
+        assert!((view.heading + 3.0).abs() < 1e-3, "{}", view.heading);
+        assert!((view.tilt() - 1.0).abs() < 0.01);
+
+        // The user can turn it on the way.
+        let mut view = start();
+        view.turn(1.0, 0.0);
+        let heading = view.heading;
+        go_on(&mut view, FLIGHT);
+        assert_eq!(view.heading, heading);
     }
 }
