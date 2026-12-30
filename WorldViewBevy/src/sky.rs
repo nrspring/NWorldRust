@@ -1,6 +1,6 @@
 //! The open sea around the map and the sky above it. From straight above, neither shows, and
-//! the map lies on a plain backdrop. A map that is about a single region has mist around it instead
-//! of the sea.
+//! the map lies on a plain backdrop. A map that only shows a part of the world has mist around it
+//! instead of the sea.
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
@@ -16,9 +16,8 @@ use crate::{
     Step,
     camera::Viewpoint,
     grid::smooth_step,
-    map::Terrain,
+    map::{Terrain, WorldMap},
     picture::{SUN, color},
-    region_view::RegionView,
     topography::Topography,
 };
 
@@ -52,7 +51,8 @@ impl Plugin for SkyPlugin {
                 Update,
                 show_air
                     .in_set(Step::Show)
-                    .run_if(resource_exists::<Viewpoint>),
+                    .run_if(resource_exists::<Viewpoint>)
+                    .run_if(resource_exists::<WorldMap>),
             );
     }
 }
@@ -170,11 +170,11 @@ fn spawn_sky(
 fn show_air(
     viewpoint: Res<Viewpoint>,
     topography: Res<Topography>,
-    regions: Res<RegionView>,
+    map: Res<WorldMap>,
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
     let air = topography.air(&viewpoint);
-    let mist = if regions.only.is_some() { 1.0 } else { 0.0 };
+    let mist = if map.has_mist() { 1.0 } else { 0.0 };
     let outdated: Vec<_> = materials
         .iter()
         .filter(|(_, it)| (it.around.air, it.around.mist) != (air, mist))

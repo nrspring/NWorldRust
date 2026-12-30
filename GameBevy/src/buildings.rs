@@ -174,12 +174,11 @@ pub fn color_in(day: &Day, region: Option<u16>) -> TeamColor {
 }
 
 /// A building on the map, as it stands there. It can be larger than usual, by this factor.
-pub fn standing(building: &Building, day: &Day, growth: f32) -> impl Bundle {
+pub fn standing(building: &Building, color: TeamColor, growth: f32) -> impl Bundle {
     let mut model = model_of(building);
     model.size *= growth;
     let mut ground = footprint(building.kind, building.place());
     ground.reach *= growth;
-    let color = color_in(day, Some(building.region));
     (model, color, ground, MakesRoom)
 }
 
@@ -211,7 +210,8 @@ fn show_structures(
     }
     let missing = day.buildings.iter().filter(|it| !there.contains(&it.id));
     for building in missing {
-        commands.spawn((Structure(building.id), standing(building, day, 1.0)));
+        let color = color_in(day, Some(building.region));
+        commands.spawn((Structure(building.id), standing(building, color, 1.0)));
     }
 }
 

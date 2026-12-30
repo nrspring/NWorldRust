@@ -134,6 +134,11 @@ pub fn any_region_at(map: &WorldMap, place: Vec2) -> Option<RegionId> {
     is_on_map(map, place).then(region).flatten()
 }
 
+/// Whether a place isn't in mist.
+pub fn is_in_sight(map: &WorldMap, place: Vec2) -> bool {
+    is_on_map(map, place) && map.is_shown(index_at(map, place))
+}
+
 /// The middle of every region on land, as a map position. That isn't always in the region.
 pub fn middles(map: &WorldMap) -> HashMap<u16, Vec2> {
     let mut sums: HashMap<u16, (Vec2, f32)> = HashMap::new();

@@ -9,7 +9,6 @@ use crate::{
     camera::Viewpoint,
     map::WorldMap,
     picture::MapPictures,
-    region_view::RegionView,
     topography::{self, Topography},
     widgets::{Footer, bar_height},
 };
@@ -106,7 +105,6 @@ fn show_map(
     map: Res<WorldMap>,
     pictures: Res<MapPictures>,
     topography: Res<Topography>,
-    regions: Res<RegionView>,
     mut images: ResMut<Assets<Image>>,
     mut frame: Single<&mut Node, (With<Frame>, Without<Minimap>)>,
     minimap: Single<(&mut Node, &mut ImageNode), With<Minimap>>,
@@ -120,9 +118,9 @@ fn show_map(
         true => images.add(topography::small_picture(&map, (2.0 * size).as_uvec2())),
         false => pictures.colors.clone(),
     };
-    frame.display = match regions.only {
-        None => Display::Flex,
-        Some(_) => Display::None,
+    frame.display = match map.has_mist() {
+        true => Display::None,
+        false => Display::Flex,
     };
 }
 

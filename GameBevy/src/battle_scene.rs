@@ -2,6 +2,8 @@
 //! world, with everything that is built there, and the units of all sides. The units of an army
 //! are there one by one, each with a figure and a name of its own.
 //!
+//! If the battle is at sea, whatever stands on the shores around it is there too.
+//!
 //! All of that is only a picture of the saved game. Nothing in here changes anything in it.
 
 use std::f32::consts::PI;
@@ -9,13 +11,13 @@ use std::f32::consts::PI;
 use bevy::prelude::*;
 use world_view_bevy::{
     Step,
-    camera::{Shot, Viewpoint},
+    camera::{FIELD_OF_VIEW, Shot, Viewpoint},
     cities,
     enlargement::Enlargement,
     figures::Pose,
     map::{self, WorldMap},
     markers::Markers,
-    models::{MakesRoom, Model, Shape},
+    models::{MakesRoom, Model, Shape, TeamColor},
     region::RegionId,
     roads::Bridge,
     sight::is_behind_land,
@@ -26,7 +28,8 @@ use crate::{
     alert,
     battle::ForBattle,
     battle_lines::{Field, Fighter, Formation, ways_out},
-    buildings,
+    buildings, coast,
+    coast::Coast,
     colors::CountryColor,
     day::{Building, BuildingKind, City, Day},
     ground,
@@ -50,6 +53,17 @@ const WIDE: f32 = 0.88;
 const MORE: f32 = 14.0;
 const CLOSEST: f32 = 36.0;
 
+/// How much more is in view because of what is on the shores: in steps like this, and at most so
+/// many of them.
+const WIDER: f32 = 1.08;
+const MOST_STEPS: i32 = 8;
+
+/// Where everybody in the battle has to be in the window then, and where what is on the shores
+/// should be: how far from the middle to the sides, below it and above it at most, compared to half
+/// of the height of the window. There is some space for names above that.
+const FIGHTERS_IN: [f32; 3] = [1.5, 0.84, 0.7];
+const OTHERS_IN: [f32; 3] = [1.4, 0.8, 0.45];
+
 /// How far the middle of the window is on the way from those in front to those at the back. It is
 /// at least this far behind those in front, compared to how much of the map is in view. Otherwise,
 /// there would be a lot of empty space below them if everybody is in long rows.
@@ -62,6 +76,9 @@ const CLOSE_UP: f32 = 2.0;
 /// How far from its place a building can end up, in map pixels, because it would be in the water
 /// there.
 const FARTHEST: i32 = 12;
+
+/// How many places are tried for a city on a shore.
+const TRIES: u8 = 5;
 
 pub struct BattleScenePlugin;
 
@@ -79,7 +96,7 @@ impl Plugin for BattleScenePlugin {
     }
 }
 
-/// Marks the figure of a unit that is in a battle.
+/// Marks the figure of a unit that is in a battle, or that is on a shore next to it.
 #[derive(Component)]
 #[require(MakesRoom)]
 pub struct Combatant;
@@ -88,7 +105,7 @@ pub struct Combatant;
 #[derive(Component)]
 struct NameOf(Entity);
 
-/// A unit with its place in the battle.
+/// A unit with its place on the map.
 struct Someone {
     /// What the sign over them says.
     sign: String,
@@ -98,11 +115,39 @@ struct Someone {
     place: Vec2,
 }
 
+impl Someone {
+    fn new(day: &Day, info: &Info, place: Vec2, heading: f32) -> Self {
+        // Nobody has given a name to most troops that says what they are.
+        let sign = match info.unit {
+            Unit::Troop(_) => info.what.clone(),
+            _ => info.name.to_owned(),
+        };
+        let size = match info.means {
+            Means::Land | Means::Horse => CLOSE_UP * info.look.size,
+            Means::Water(_) => info.look.size,
+        };
+        Self {
+            sign,
+            color: color_of(day, info),
+            is_besieged: info.is_besieged,
+            look: Look {
+                size,
+                heading,
+                ..info.look
+            },
+            place,
+        }
+    }
+}
+
 /// Everything that is there when a battle begins.
 pub struct Scene {
     map: WorldMap,
-    /// The saved game as it is on that map. Only what is in the region is on it.
+    /// The saved game as it is on that map. There is nothing in it that isn't on the map.
     day: Day,
+    /// The colors of the buildings, in the same order. The city that makes somebody the owner of
+    /// a region doesn't have to be on the map.
+    colors: Vec<TeamColor>,
     everyone: Vec<Someone>,
     /// What the player sees first, and the direction that is up in the window then, as an angle
     /// clockwise from north.
@@ -136,14 +181,61 @@ fn view_of(places: &[Vec2], ahead: Vec2) -> Shot {
     }
 }
 
-/// The middles of what nobody can stand on in a region, with how far each reaches from there
-/// during a battle.
-fn obstacles(day: &Day, map: &WorldMap, region: RegionId) -> Vec<(Vec2, f32)> {
-    let region = region.raw();
-    let buildings = day.buildings.iter().filter(|it| it.region == region);
+/// The same with as many of these other places as possible, as long as everybody in the battle can
+/// still be seen well.
+fn wider_view(places: &[Vec2], others: &[Vec2], ahead: Vec2) -> Shot {
+    let first = view_of(places, ahead);
+    let count = |view: Shot, places: &[Vec2], [beside, below, above]: [f32; 3]| {
+        let there = places.iter().filter(|place| {
+            let Vec2 { x, y } = in_window(view, **place, ahead);
+            x.abs() <= beside && (-below..=above).contains(&y)
+        });
+        there.count()
+    };
+    // It is better than nothing if one of them can be seen, but there is no space for its name.
+    let rate = |view: Shot| count(view, others, OTHERS_IN) + count(view, others, FIGHTERS_IN);
+    let mut best = (rate(first), first);
+    for step in 0..=MOST_STEPS {
+        let height = first.height * WIDER.powi(step);
+        // The closest ones to where it was come first.
+        let shifts = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5].map(|it| 0.1 * it as f32 * height);
+        for forward in shifts {
+            for beside in shifts {
+                let shift = forward * ahead + beside * ahead.perp();
+                let view = Shot {
+                    center: first.center + shift,
+                    height,
+                };
+                let found = rate(view);
+                if found > best.0 && count(view, places, FIGHTERS_IN) == places.len() {
+                    best = (found, view);
+                }
+            }
+        }
+    }
+    best.1
+}
+
+/// Where a place is in the window, going by what is in view: how far to the right of the middle and
+/// above it, compared to half of the height of the window. This is for flat ground.
+fn in_window(view: Shot, place: Vec2, ahead: Vec2) -> Vec2 {
+    let offset = place - view.center;
+    let forward = offset.dot(ahead);
+    let half = (FIELD_OF_VIEW / 2.0).tan();
+    let depth = view.height / 2.0 + half * forward * TILT.sin();
+    Vec2::new(offset.dot(ahead.perp()), forward * TILT.cos()) / depth.max(1.0)
+}
+
+fn middle_of(places: &[Vec2]) -> Vec2 {
+    let sum: Vec2 = places.iter().sum();
+    sum / places.len().max(1) as f32
+}
+
+/// The middles of what nobody can stand on, with how far each reaches from there during a battle.
+fn obstacles(day: &Day, map: &WorldMap) -> Vec<(Vec2, f32)> {
+    let buildings = day.buildings.iter();
     let buildings = buildings.map(|it| (it.place(), CLOSE_UP * buildings::reach(it.kind)));
-    let cities = day.cities.iter().filter(|it| it.region == Some(region));
-    let cities = cities.filter_map(|it| city_on(map, it));
+    let cities = day.cities.iter().filter_map(|it| city_on(map, it));
     let cities = cities.map(|it| (it.middle(), it.reach()));
     buildings.chain(cities).collect()
 }
@@ -167,47 +259,57 @@ impl Scene {
         });
         let formation = Formation::new(ways.iter().copied().zip(fighters).collect());
 
-        let smallest = Enlargement::new(world, region)?;
-        let in_the_way = obstacles(day, world, region);
+        let coast = Coast::around(region, day, world);
+        let there = only_there(day, region, &coast);
+        let smallest = Enlargement::new(world, region)?.with_ways(coast.ways.clone());
+        let in_the_way = obstacles(&there, world);
         let (enlargement, middles) = formation.find_room(world, smallest, &in_the_way);
         let map = enlargement.draw(world);
-        let field_day = day_on(day, world, &map, &enlargement);
-        let field = Field::new(&map, region, obstacles(&field_day, &map, region));
-        let places = field.line_up(&formation, &middles);
+        let field_day = day_on(there, world, &map, &enlargement);
+        let in_the_way = obstacles(&field_day, &map);
+        let field = |region| Field::new(&map, region, in_the_way.clone());
+        let places = field(region).line_up(&formation, &middles);
         let ahead = -*ways.first()?;
         let all_places: Vec<Vec2> = places.iter().flatten().copied().flatten().collect();
-        let view = view_of(&all_places, ahead);
 
         let mut everyone = Vec::new();
         for ((units, places), way) in sides.iter().zip(places).zip(&ways) {
             for (info, place) in units.iter().zip(places) {
+                let heading = heading_to(-*way);
+                everyone.extend(place.map(|it| Someone::new(day, info, it, heading)));
+            }
+        }
+
+        // Those on the shores look at the middle of the battle, wherever they are.
+        let middle = middle_of(&all_places);
+        let mut taken = all_places.clone();
+        let cities = field_day.cities.iter();
+        let mut others: Vec<Vec2> = cities.map(City::place).collect();
+        for unit in &coast.units {
+            let place = day.unit(*unit).and_then(|it| it.place);
+            let region = place.and_then(|it| ground::any_region_at(world, it));
+            let (Some(place), Some(region)) = (place, region) else {
+                continue;
+            };
+            let place = enlargement.place(place);
+            let way = (place - middle).normalize_or(ahead);
+            let units = units_of(day, &[*unit]);
+            let fighters = units.iter().map(|it| Fighter::new(day, it)).collect();
+            let places = field(region).stand_around(place, fighters, way, &mut taken);
+            for (info, place) in units.iter().zip(places) {
                 let Some(place) = place else {
                     continue;
                 };
-                // Nobody has given a name to most troops that says what they are.
-                let sign = match info.unit {
-                    Unit::Troop(_) => info.what.clone(),
-                    _ => info.name.to_owned(),
-                };
-                everyone.push(Someone {
-                    sign,
-                    color: color_of(day, info),
-                    is_besieged: info.is_besieged,
-                    look: Look {
-                        size: match info.means {
-                            Means::Land | Means::Horse => CLOSE_UP * info.look.size,
-                            Means::Water(_) => info.look.size,
-                        },
-                        heading: heading_to(-*way),
-                        ..info.look
-                    },
-                    place,
-                });
+                everyone.push(Someone::new(day, info, place, heading_to(-way)));
+                others.push(place);
             }
         }
+        let buildings = field_day.buildings.iter();
+        let colors = buildings.map(|it| buildings::color_in(day, Some(it.region)));
         Some(Self {
-            view,
+            view: wider_view(&all_places, &others, ahead),
             heading: heading_to(ahead),
+            colors: colors.collect(),
             day: field_day,
             everyone,
             map,
@@ -219,6 +321,7 @@ impl Scene {
         let Self {
             map,
             day,
+            colors,
             everyone,
             view,
             heading,
@@ -244,8 +347,8 @@ impl Scene {
             };
             world.spawn((on_map, sign));
         }
-        for building in &day.buildings {
-            world.spawn(buildings::standing(building, &day, CLOSE_UP));
+        for (building, color) in day.buildings.iter().zip(colors) {
+            world.spawn(buildings::standing(building, color, CLOSE_UP));
         }
         for bridge in &day.bridges {
             world.spawn(Bridge::new(bridge.crossing()));
@@ -283,36 +386,80 @@ fn city_on(map: &WorldMap, city: &City) -> Option<cities::City> {
     cities::City::new(map, city.place(), city.seed, city.population)
 }
 
-/// The saved game with only what is built in a region, where that is on the `map` of it.
-fn day_on(day: &Day, world: &WorldMap, map: &WorldMap, enlargement: &Enlargement) -> Day {
+/// The saved game with only what is built in a region and on the shores around it.
+fn only_there(day: &Day, region: RegionId, coast: &Coast) -> Day {
     let mut day = day.clone();
-    let region = enlargement.region.raw();
-    day.cities.retain(|it| it.region == Some(region));
-    for city in &mut day.cities {
-        let place = enlargement.place(city.place());
-        (city.x, city.y) = place.into();
-    }
+    let region = region.raw();
+    day.cities
+        .retain(|it| it.region == Some(region) || coast.cities.contains(&it.id));
+    day.buildings
+        .retain(|it| it.region == region || coast.buildings.contains(&it.id));
+    day.bridges.retain(|it| it.regions.contains(&region));
+    day.roads.retain(|it| it.region == region);
+    day
+}
+
+/// The same day with everything where it is on the `map` of the region.
+fn day_on(mut day: Day, world: &WorldMap, map: &WorldMap, enlargement: &Enlargement) -> Day {
     day.buildings.retain_mut(|building| {
-        let is_there = building.region == region;
-        let place = is_there.then(|| building_place(building, world, map, enlargement));
-        let place = place.flatten();
+        let place = building_place(building, world, map, enlargement);
         if let Some(place) = place {
             (building.x, building.y) = place.into();
         }
         place.is_some()
     });
+    for city in &mut day.cities {
+        let is_on_shore = city.region != Some(enlargement.region.raw());
+        let place = match is_on_shore {
+            true => place_on_shore(city, &day.buildings, world, map, enlargement),
+            false => enlargement.place(city.place()),
+        };
+        (city.x, city.y) = place.into();
+    }
     let crossings: Vec<_> = day.bridges.iter().map(|it| it.crossing()).collect();
     let mut crossings = enlargement.bridges(map, &crossings).into_iter();
     day.bridges.retain_mut(|bridge| {
         let there = crossings.next().flatten();
-        let there = there.filter(|_| bridge.regions.contains(&region));
         if let Some(crossing) = &there {
             *bridge = bridge.moved(crossing);
         }
         there.is_some()
     });
-    day.roads.retain(|it| it.region == region);
     day
+}
+
+/// Where a city is that stands on a shore. While the way to the water gets a lot longer, the city
+/// is as large as before. So that it is still at the water then, it moves closer to that, unless
+/// there is something else.
+fn place_on_shore(
+    city: &City,
+    buildings: &[Building],
+    world: &WorldMap,
+    map: &WorldMap,
+    enlargement: &Enlargement,
+) -> Vec2 {
+    let place = enlargement.place(city.place());
+    let reach = city_on(world, city).map_or(0.0, |it| it.reach());
+    let water = coast::closest(world, city.place(), 2.0 * coast::FARTHEST, |it| {
+        !world.is_land(it)
+    });
+    let Some(water) = water else {
+        return place;
+    };
+    let beyond = (water.distance(city.place()) - reach).max(0.0);
+    let water = enlargement.place(water);
+    let share = (reach + beyond * enlargement.scale) / water.distance(place).max(1.0);
+    let closest = water.lerp(place, share.min(1.0));
+    let tries = (0..TRIES).map(|it| closest.lerp(place, f32::from(it) / f32::from(TRIES)));
+    let mut tries = tries.filter(|it| {
+        let there = cities::City::new(map, *it, city.seed, city.population);
+        let is_free = |city: &cities::City| {
+            let mut others = buildings.iter();
+            others.all(|it| city.distance(it.place()) > CLOSE_UP * buildings::reach(it.kind))
+        };
+        there.as_ref().is_some_and(is_free)
+    });
+    tries.next().unwrap_or(place)
 }
 
 /// Where a building is on the map of its region.
@@ -324,7 +471,15 @@ fn building_place(
 ) -> Option<Vec2> {
     let place = enlargement.place(building.place());
     if building.kind == BuildingKind::Shipyard {
-        return shores::places_near(map, place).next();
+        // The shore is a lot further away from there than before.
+        let there = building.place();
+        let water = coast::closest(world, there, coast::FARTHEST, |it| !world.is_land(it));
+        // It begins at the edge of that pixel.
+        let shore = water.map_or(there, |it| it.move_towards(there, 0.5));
+        let mut places = shores::places_near(map, enlargement.place(shore));
+        if let Some(place) = places.next() {
+            return Some(place);
+        }
     }
     // Deposits aren't larger there than anywhere else.
     let mut deposits = world.deposits();
@@ -400,10 +555,15 @@ fn show_names(
 
 #[cfg(test)]
 mod tests {
-    use world_view_bevy::roads::{RoadKind, RoadPlans};
+    use world_view_bevy::{
+        camera::Outlook,
+        roads::{RoadKind, RoadPlans},
+    };
 
     use super::*;
     use crate::{
+        armies::tests::add_troop,
+        coast::tests::{at_sea, map as shores_map, regions},
         day::{self, RoadEnd, tests::GROUND},
         founding::tests::map,
         ids::BuildingId,
@@ -412,6 +572,7 @@ mod tests {
             tests::{HERE, met, met_with},
         },
         roads::tests as rivers,
+        troops::TroopKind,
     };
 
     #[test]
@@ -487,13 +648,142 @@ mod tests {
         let world = map();
         let enlargement = Enlargement::new(&world, RegionId::from_raw(region).unwrap()).unwrap();
         let map = enlargement.draw(&world);
-        let there = day_on(&day, &world, &map, &enlargement);
+        let there = only_there(&day, enlargement.region, &Coast::default());
+        let there = day_on(there, &world, &map, &enlargement);
         assert_eq!((there.cities.len(), there.buildings.len()), (1, 1));
         let place = enlargement.place(GROUND.place);
         assert!(there.cities[0].place().distance(place) < 0.1);
         let place = enlargement.place(spot);
         assert!(there.buildings[0].place().distance(place) < 0.1);
         assert!(city_on(&map, &there.cities[0]).is_some());
+    }
+
+    #[test]
+    fn what_is_on_the_shores_is_on_the_map_of_a_battle_at_sea() {
+        let world = shores_map();
+        let [land, _, sea] = regions();
+        let mut day = at_sea();
+        let archers = add_troop(&mut day, "Archers", TroopKind::Archers, 100);
+        let militia = Unit::Troop(day.troops[0].id);
+        let army = day.form_army(militia, "1st Army", Some(land.raw()));
+        let here = [Some(land.raw()); 2];
+        day.join_army(archers, army.unwrap(), here).unwrap();
+        let before = Scene::new(&day, &world, &meetings(&day, &world)[0]).unwrap();
+        assert_eq!(before.everyone.len(), 2);
+        assert!(before.day.cities.is_empty());
+
+        day.armies[0].place = Vec2::new(97.0, 50.0).into();
+        day.cities[0].x = 95.0;
+        let fort = Vec2::new(98.0, 100.0);
+        day.build(BuildingKind::Fort, fort, 0.0, land.raw())
+            .unwrap();
+        let found = &meetings(&day, &world)[0];
+        assert_eq!((found.region, found.sides.len()), (sea, 2));
+        let scene = Scene::new(&day, &world, found).unwrap();
+        assert!(scene.map.width() > before.map.width());
+        // Both ships are first, and then the two units of the army. They look at the ships.
+        let signs: Vec<_> = scene.everyone.iter().map(|it| it.sign.as_str()).collect();
+        assert_eq!(signs, ["Aurora", "Aurora", "1,000 militia", "100 archers"]);
+        let region_at = |place: Vec2| {
+            assert!(ground::is_in_sight(&scene.map, place), "{place}");
+            ground::any_region_at(&scene.map, place)
+        };
+        let middle = middle_of(&[scene.everyone[0].place, scene.everyone[1].place]);
+        for ship in &scene.everyone[..2] {
+            assert_eq!(region_at(ship.place), Some(sea));
+        }
+        for someone in &scene.everyone[2..] {
+            assert_eq!(region_at(someone.place), Some(land));
+            let way = Vec2::from_angle(someone.look.heading - PI / 2.0);
+            let ahead = (middle - someone.place).normalize();
+            assert!(way.dot(ahead) > 0.8, "{way} {ahead}");
+        }
+
+        // The city is still at the water.
+        let city = city_on(&scene.map, &scene.day.cities[0]).unwrap();
+        assert_eq!(region_at(city.middle()), Some(land));
+        let is_water = |index| !scene.map.is_land(index);
+        let water = coast::closest(&scene.map, city.middle(), 100.0, is_water).unwrap();
+        assert!(water.distance(city.middle()) < city.reach() + 5.0);
+        // The fort has the color of its owner.
+        assert_eq!(region_at(scene.day.buildings[0].place()), Some(land));
+        let color = day.country_by(day.cities[0].country).unwrap().color;
+        assert_eq!(scene.colors, [TeamColor(color.into())]);
+    }
+
+    #[test]
+    fn shipyards_are_still_at_the_water() {
+        let world = shores_map();
+        let [land, sea, _] = regions();
+        let mut day = at_sea();
+        // The second one is as far from the shore as in older files.
+        for (x, y) in [(99.15, 40.0), (98.0, 80.0)] {
+            let place = Vec2::new(x, y);
+            let shipyard = day.build(BuildingKind::Shipyard, place, 0.0, land.raw());
+            shipyard.unwrap();
+            // There can only be one in a region.
+            day.buildings.last_mut().unwrap().kind = BuildingKind::Fort;
+        }
+        for building in &mut day.buildings {
+            building.kind = BuildingKind::Shipyard;
+        }
+        let coast = Coast::around(sea, &day, &world);
+        assert_eq!(coast.buildings.len(), 2);
+        let enlargement = Enlargement::new(&world, sea)
+            .unwrap()
+            .with_ways(coast.ways.clone());
+        for enlargement in [enlargement.clone(), enlargement.larger(1.15).unwrap()] {
+            let map = enlargement.draw(&world);
+            let there = only_there(&day, sea, &coast);
+            let there = day_on(there, &world, &map, &enlargement);
+            assert_eq!(there.buildings.len(), 2);
+            for (building, before) in there.buildings.iter().zip(&day.buildings) {
+                assert!(shores::is_at_sea(&map, building.place()));
+                let before = enlargement.place(before.place());
+                assert!((building.place().y - before.y).abs() < 8.0);
+            }
+        }
+    }
+
+    #[test]
+    fn more_is_in_view_as_long_as_it_is_not_too_far_away() {
+        let places = [Vec2::new(50.0, 50.0), Vec2::new(90.0, 50.0)];
+        let view = |others: &[Vec2]| wider_view(&places, others, Vec2::X);
+        let first = view(&[]);
+        assert_eq!(first, view_of(&places, Vec2::X));
+        // It only has to move a bit to the side for this one, and to be larger for both.
+        let near = Vec2::new(70.0, 85.0);
+        let moved = view(&[Vec2::new(900.0, 50.0), near]);
+        assert!(moved.center.y > first.center.y);
+        assert_eq!(moved, view(&[near]));
+        let wider = view(&[Vec2::new(70.0, 98.0), Vec2::new(70.0, 2.0)]);
+        assert!(wider.height > moved.height && wider.height < 2.0 * first.height);
+    }
+
+    #[test]
+    fn places_are_in_the_window_where_they_should_be() {
+        let view = Shot {
+            center: Vec2::new(50.0, 50.0),
+            height: 60.0,
+        };
+        let mut viewpoint = Viewpoint::new(Vec2::splat(100.0), Vec2::new(1500.0, 900.0));
+        let ahead = Vec2::new(0.6, -0.8);
+        viewpoint.turn(heading_to(ahead), 0.0);
+        viewpoint.fly_and_tilt_to(view, TILT);
+        let map = WorldMap::new(100, 100);
+        for _ in 0..600 {
+            viewpoint.advance(1.0 / 60.0, Vec2::ZERO, &Outlook::default(), &map);
+        }
+        for place in [
+            Vec2::new(50.0, 50.0),
+            Vec2::new(70.0, 40.0),
+            Vec2::new(40.0, 55.0),
+        ] {
+            let Vec2 { x, y } = in_window(view, place, ahead);
+            let there = viewpoint.cursor_at(place.extend(0.0).xzy());
+            let expected = Vec2::new(750.0 + 450.0 * x, 450.0 - 450.0 * y);
+            assert!(there.distance(expected) < 2.0, "{there} {expected}");
+        }
     }
 
     #[test]
@@ -516,7 +806,8 @@ mod tests {
 
         let enlargement = Enlargement::new(&world, regions[0]).unwrap();
         let map = enlargement.draw(&world);
-        let there = day_on(&day, &world, &map, &enlargement);
+        let there = only_there(&day, regions[0], &Coast::default());
+        let there = day_on(there, &world, &map, &enlargement);
         assert_eq!((there.bridges.len(), there.roads.len()), (1, 1));
         let bridge = &there.bridges[0];
         assert!(bridge.width > 4.0 * crossing.width);

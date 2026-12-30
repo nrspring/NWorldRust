@@ -22,6 +22,7 @@ mod camps;
 mod cards;
 mod cheats;
 mod claims;
+mod coast;
 mod colors;
 mod country_areas;
 mod country_dialog;

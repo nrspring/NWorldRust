@@ -25,7 +25,7 @@ const MARGIN: f32 = 1.05;
 const MAX_SCALE: f32 = 32.0;
 
 /// The angle between the upper and the lower edge of the view.
-const FIELD_OF_VIEW: f32 = FRAC_PI_4;
+pub const FIELD_OF_VIEW: f32 = FRAC_PI_4;
 
 /// How far the camera tilts by itself, and how far zoomed in it is when it has done so. That is
 /// far enough to see the horizon.

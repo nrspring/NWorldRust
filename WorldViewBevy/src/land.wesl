@@ -62,8 +62,8 @@ struct Look {
     /// to show.
     range_corner: vec2<f32>,
     range_size: vec2<f32>,
-    /// The number of the only region that shows, or 0 if all of them do.
-    only_region: u32,
+    /// 1 if some of the map is in mist, and otherwise 0. The regions there have the number 0.
+    has_mist: u32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> look: Look;

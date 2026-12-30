@@ -423,6 +423,8 @@ pub struct WorldMap {
     /// Up to which distance from land water is shallow, for each width.
     reaches: [u16; 256],
     regions: Arc<RegionMap>,
+    /// Which pixels one can see, unless that is all of them. The rest is in mist.
+    shown: Option<Vec<bool>>,
     /// From which height on there is snow, in map pixels.
     snow_line: f32,
 }
@@ -455,6 +457,7 @@ impl WorldMap {
             widths_seed: None,
             reaches: [0; 256],
             regions: Arc::default(),
+            shown: None,
             snow_line: SNOW_LINE * (pixels as f32).sqrt(),
         }
     }
@@ -689,6 +692,21 @@ impl WorldMap {
     pub fn set_regions(&mut self, regions: Arc<RegionMap>) {
         assert!(regions.is_empty() || regions.ids().len() == self.elevations.len());
         self.regions = regions;
+    }
+
+    /// Hides everything in mist, except for these pixels. There is nothing but mist around the map
+    /// then, and no minimap. This takes a map with regions, because it is drawn along with them.
+    pub fn show_only(&mut self, shown: Vec<bool>) {
+        assert_eq!(shown.len(), self.regions.ids().len());
+        self.shown = Some(shown);
+    }
+
+    pub fn has_mist(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    pub fn is_shown(&self, index: usize) -> bool {
+        self.shown.as_ref().is_none_or(|it| it[index])
     }
 
     /// From which height on there is snow in the mountains, in map pixels.

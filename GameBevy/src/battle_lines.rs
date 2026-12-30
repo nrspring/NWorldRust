@@ -8,6 +8,7 @@
 use std::{
     collections::VecDeque,
     f32::consts::{PI, TAU},
+    iter,
 };
 
 use bevy::prelude::*;
@@ -56,6 +57,9 @@ const CHOICES: usize = 200;
 
 /// How far around the place where somebody should be there could be another one, in map pixels.
 const AROUND: [f32; 3] = [1.0, 8.0, 30.0];
+
+/// How close together they stand if there isn't enough room at all, compared to the usual space.
+const TIGHTEST: f32 = 0.2;
 
 /// What there is to know about somebody who needs a place.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -149,7 +153,7 @@ impl Formation {
         let middles: Vec<Vec2> = middles.collect();
 
         let most = self.places().count() / EXCEPTIONS;
-        let mut best = (usize::MAX, smallest, Vec::new());
+        let mut best = (usize::MAX, smallest.clone(), Vec::new());
         let mut next = Some(smallest);
         while let Some(enlargement) = next.filter(|_| best.0 > most) {
             let obstacles = obstacles.iter();
@@ -159,7 +163,7 @@ impl Formation {
                 obstacles: obstacles
                     .map(|(middle, reach)| (enlargement.place(*middle), *reach))
                     .collect(),
-                enlargement: Some(enlargement),
+                enlargement: Some(&enlargement),
             };
             for middle in middles.iter().map(|it| enlargement.place(*it)) {
                 let mut without = 0;
@@ -168,7 +172,7 @@ impl Formation {
                     without <= best.0
                 });
                 if has_room && without < best.0 {
-                    best = (without, enlargement, Vec::new());
+                    best = (without, enlargement.clone(), Vec::new());
                 }
                 if has_room && enlargement == best.1 {
                     best.2.push(middle);
@@ -188,7 +192,7 @@ pub struct Field<'a> {
     /// there.
     obstacles: Vec<(Vec2, f32)>,
     /// If the map is still the one of the world, this leads to it.
-    enlargement: Option<Enlargement>,
+    enlargement: Option<&'a Enlargement>,
 }
 
 impl<'a> Field<'a> {
@@ -206,6 +210,7 @@ impl<'a> Field<'a> {
         let is_inside = |place: Vec2| {
             let place = self.enlargement.map_or(place, |it| it.origin(place));
             ground::any_region_at(self.map, place) == Some(self.region)
+                && ground::is_in_sight(self.map, place)
         };
         let around = [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y];
         let mut obstacles = self.obstacles.iter();
@@ -229,18 +234,46 @@ impl<'a> Field<'a> {
     /// all.
     pub fn line_up(&self, formation: &Formation, middles: &[Vec2]) -> Vec<Vec<Option<Vec2>>> {
         let middle = self.best_middle(formation, middles);
-        let mut taken: Vec<Vec2> = Vec::new();
-        let sides = formation.sides.iter().map(|side| {
-            let mut found = vec![None; side.fighters.len()];
-            for (number, place) in &side.places {
-                let means = side.fighters[*number].means;
-                let place = self.place_near(middle + place, means, &taken);
-                taken.extend(place);
-                found[*number] = place;
-            }
-            found
-        });
-        sides.collect()
+        let mut taken = Vec::new();
+        let sides = formation.sides.iter();
+        sides
+            .map(|it| self.places_for(it, middle, &mut taken))
+            .collect()
+    }
+
+    /// The places of everybody on one side, apart from those that are `taken` already.
+    fn places_for(&self, side: &Side, middle: Vec2, taken: &mut Vec<Vec2>) -> Vec<Option<Vec2>> {
+        let mut found = vec![None; side.fighters.len()];
+        for (number, place) in &side.places {
+            let means = side.fighters[*number].means;
+            let place = self.place_near(middle + place, means, taken);
+            taken.extend(place);
+            found[*number] = place;
+        }
+        found
+    }
+
+    /// The same for some who aren't in the battle and stand around a place of their own. Their
+    /// front row looks at the battle, and `way` is the direction that leads away from that. If
+    /// possible, they stay together and don't mix with those whose places are `taken` already.
+    pub fn stand_around(
+        &self,
+        place: Vec2,
+        fighters: Vec<Fighter>,
+        way: Vec2,
+        taken: &mut Vec<Vec2>,
+    ) -> Vec<Option<Vec2>> {
+        let formation = Formation::new(vec![(way, fighters)]);
+        let steps = || (-4..=4).map(|it| 5.0 * it as f32);
+        let steps = steps().flat_map(|y| steps().map(move |x| Vec2::new(x, y)));
+        let middles: Vec<Vec2> = steps.map(|it| place - NEAREST * way + it).collect();
+        let others = taken.iter().map(|it| (*it, SPACE / 2.0));
+        let with_others = Self {
+            obstacles: self.obstacles.iter().copied().chain(others).collect(),
+            ..*self
+        };
+        let middle = with_others.best_middle(&formation, &middles);
+        self.places_for(&formation.sides[0], middle, taken)
     }
 
     /// The one where most have a good place. If there is none, it is the middle of the map.
@@ -278,7 +311,7 @@ impl<'a> Field<'a> {
         };
         // If there isn't enough room for all, they stand closer together.
         let farthest = AROUND[AROUND.len() - 1];
-        let near = [0.8, 0.45, 0.2].into_iter().find_map(|share| {
+        let near = [0.8, 0.45, TIGHTEST].into_iter().find_map(|share| {
             // Everything that is further away than that is worse.
             let mut found = AROUND.into_iter().map(|it| (it, best(share * SPACE, it)));
             let found = found.find_map(|(reach, it)| {
@@ -286,7 +319,14 @@ impl<'a> Field<'a> {
             });
             Some(found?.1)
         });
-        near.or_else(|| Some(best(0.0, self.map.size().max_element())?.1))
+        near.or_else(|| {
+            // It takes long to look at the whole map, so that comes last.
+            let whole = self.map.size().max_element();
+            let reaches = iter::successors(Some(2.0 * farthest), |it| Some(2.0 * it));
+            let mut reaches = reaches.take_while(|it| *it < whole);
+            let found = reaches.find_map(|it| best(TIGHTEST * SPACE, it));
+            Some(found.or_else(|| best(0.0, whole))?.1)
+        })
     }
 }
 
@@ -587,6 +627,46 @@ mod tests {
     }
 
     #[test]
+    fn others_stand_around_a_place_of_their_own() {
+        let map = map(10, |_| false);
+        let field = Field::new(&map, region(1), Vec::new());
+        let place = Vec2::new(80.0, 60.0);
+        let mut taken = Vec::new();
+        let places = all(&field.stand_around(place, army(), Vec2::X, &mut taken));
+        // The front row is there, and the archers are behind that.
+        assert!(places[2].distance(place) < SPACE);
+        assert!((places[4].x - places[2].x - ROWS_APART).abs() < 1.5);
+        // The next ones stand next to them, and all of them are together.
+        let more = all(&field.stand_around(place, army(), Vec2::X, &mut taken));
+        assert_eq!(taken.len(), 14);
+        assert_apart(&taken, 0.45 * SPACE);
+        assert!(middle_of(&more).distance(middle_of(&places)) > 1.5 * SPACE);
+
+        // A single one is right there, unless there is something in the way.
+        let single = |field: &Field| {
+            let single = vec![fighter(None)];
+            let found = field.stand_around(place, single, Vec2::X, &mut Vec::new());
+            found[0].unwrap().distance(place)
+        };
+        assert!(single(&field) < 1.0);
+        let field = Field::new(&map, region(1), vec![(place, 5.0)]);
+        assert!((6.0..12.0).contains(&single(&field)));
+    }
+
+    #[test]
+    fn even_a_crowd_has_places_on_a_small_island() {
+        // The region has 10 x 10 pixels.
+        let map = map(55, |_| false);
+        let field = Field::new(&map, region(1), Vec::new());
+        let mut taken = Vec::new();
+        for _ in 0..3 {
+            field.stand_around(MIDDLE, army(), Vec2::Y, &mut taken);
+        }
+        assert_eq!(taken.len(), 21);
+        assert!(taken.iter().all(|it| field.is_free(*it)));
+    }
+
+    #[test]
     fn everybody_has_the_same_neighbors_as_before() {
         let [north, east, south, west] = [
             Vec2::new(50.0, 40.0),
@@ -616,7 +696,7 @@ mod tests {
         let mut last = 0.0;
         for count in [1, 4, 12] {
             let formation = opposite(Vec2::X, armies(count), armies(count));
-            let (enlargement, middles) = formation.find_room(&world, smallest, &[]);
+            let (enlargement, middles) = formation.find_room(&world, smallest.clone(), &[]);
             match count {
                 1 => assert_eq!(enlargement, smallest),
                 _ => assert!(enlargement.scale > last, "{count}"),
@@ -632,7 +712,7 @@ mod tests {
         // It also grows if a city takes up most of the region.
         let formation = opposite(Vec2::X, army(), army());
         let city = (MIDDLE, 45.0);
-        let (enlargement, _) = formation.find_room(&world, smallest, &[city]);
+        let (enlargement, _) = formation.find_room(&world, smallest.clone(), &[city]);
         assert!(enlargement.scale > smallest.scale);
     }
 

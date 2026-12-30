@@ -62,9 +62,6 @@ pub struct RegionView {
     pub offered: Option<(RegionId, Color)>,
     /// Whether the B key turns the lines on and off. A program can have another use for it.
     pub has_key: bool,
-    /// The only region that shows, if the map is about a single one. There is nothing but mist
-    /// around it then, and no minimap.
-    pub only: Option<RegionId>,
 }
 
 impl Default for RegionView {
@@ -77,7 +74,6 @@ impl Default for RegionView {
             shows_owners: true,
             offered: None,
             has_key: true,
-            only: None,
         }
     }
 }

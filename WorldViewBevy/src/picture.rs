@@ -297,10 +297,11 @@ fn draw_regions(
             image: pictures.regions.clone(),
             level: 0,
             area: map.area(),
-            bytes: regions
-                .ids()
-                .iter()
-                .flat_map(|it| it.raw().to_le_bytes())
+            // No region has the number 0. That stands for the mist.
+            bytes: (0..)
+                .zip(regions.ids())
+                .map(|(index, it)| if map.is_shown(index) { it.raw() } else { 0 })
+                .flat_map(u16::to_le_bytes)
                 .collect(),
         });
     }

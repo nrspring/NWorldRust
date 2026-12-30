@@ -1,5 +1,5 @@
 //! Everything around the map: the open sea and the sky above it. It fills the whole window,
-//! behind the map. Around a single region, there is mist instead of the sea.
+//! behind the map. Around a part of the world, there is mist instead of the sea.
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::view_transformations::position_ndc_to_world;

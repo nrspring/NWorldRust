@@ -4,8 +4,8 @@
 //! Shores, woods and hills are where they were, only several times as large. Between the pixels of
 //! the other map, everything changes smoothly, with some irregular bends, so that one can't see how
 //! large those were. The land around the region is still there for a bit, because roads and shores
-//! go on in it, but it gets lower and lower. A program that shows such a map sets
-//! `RegionView::only`, and then there is mist over all of that.
+//! go on in it, but it gets lower and lower, and it is in mist. If there is something out there
+//! that one should see, the map can also show what is around that.
 
 use std::sync::Arc;
 
@@ -31,8 +31,12 @@ const SCALES: (f32, f32) = (5.0, 12.0);
 /// The longest side that a map gets, in map pixels.
 const LONGEST: f32 = 900.0;
 
-/// How much space there is around the region, in map pixels. The mist takes less than that.
+/// How much space there is around everything that shows, in map pixels. The mist takes less than
+/// that.
 const MARGIN: f32 = 14.0;
+
+/// How far one can see around a line to another place, in pixels of the other map.
+const AROUND: f32 = 6.0;
 
 /// How far shores and other borders are from where they would be without any bends, in pixels of
 /// the other map, and how many bends there are for each of those.
@@ -45,12 +49,15 @@ const WAVES: (f32, f32) = (0.3, 1.0);
 const WAVE: f32 = 16.0;
 
 /// Where a map of a single region comes from, and how much larger everything is on it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Enlargement {
     pub region: RegionId,
     /// How many times as large as before.
     pub scale: f32,
-    /// Where the region is on the other map.
+    /// The lines that lead from the region to other places that one can see, as positions on the
+    /// other map.
+    ways: Vec<[Vec2; 2]>,
+    /// Where all of that is on the other map.
     area: Rect,
     /// Its north-west corner, as a position on the other map. That can be outside of it.
     corner: Vec2,
@@ -76,13 +83,24 @@ impl Enlargement {
         let (least, most) = SCALES;
         let scale = (WIDTH / (pixels as f32).sqrt()).clamp(least, most);
         let scale = scale.min(largest_scale(area));
-        Some(Self::at_scale(region, area, scale))
+        Some(Self::at_scale(region, Vec::new(), area, scale))
     }
 
-    fn at_scale(region: RegionId, area: Rect, scale: f32) -> Self {
+    /// A map that also shows what is around these lines. They lead from the region to other places
+    /// on the other map.
+    pub fn with_ways(self, ways: Vec<[Vec2; 2]>) -> Self {
+        let around = |place: &Vec2| Rect::from_center_half_size(*place, Vec2::splat(AROUND));
+        let areas = ways.iter().flatten().map(around);
+        let area = areas.fold(self.area, |area, it| area.union(it));
+        let scale = self.scale.min(largest_scale(area));
+        Self::at_scale(self.region, ways, area, scale)
+    }
+
+    fn at_scale(region: RegionId, ways: Vec<[Vec2; 2]>, area: Rect, scale: f32) -> Self {
         Self {
             region,
             scale,
+            ways,
             area,
             corner: area.min - MARGIN / scale,
             size: (area.size() * scale + 2.0 * MARGIN).ceil().as_uvec2(),
@@ -94,7 +112,19 @@ impl Enlargement {
     pub fn larger(&self, times: f32) -> Option<Self> {
         let scale = self.scale * times;
         let is_possible = scale <= largest_scale(self.area);
-        is_possible.then(|| Self::at_scale(self.region, self.area, scale))
+        is_possible.then(|| Self::at_scale(self.region, self.ways.clone(), self.area, scale))
+    }
+
+    /// Whether one can see what is on a pixel of the other map.
+    fn shows(&self, map: &WorldMap, pixel: UVec2) -> bool {
+        let place = pixel.as_vec2() + 0.5;
+        let is_near = |[from, to]: &[Vec2; 2]| {
+            let way = to - from;
+            let share = (place - from).dot(way) / way.length_squared().max(1e-6);
+            (from + share.clamp(0.0, 1.0) * way).distance(place) <= AROUND
+        };
+        map.region_at(map.index(pixel.x, pixel.y)) == Some(self.region)
+            || self.ways.iter().any(is_near)
     }
 
     /// Where a position on the other map is on this one.
@@ -124,6 +154,7 @@ impl Enlargement {
         relief.cover = Cover::mild(count);
         let mut paint = vec![Paint::default(); count];
         let mut ids = Vec::with_capacity(count);
+        let mut shown = Vec::with_capacity(count);
         let pixels = (0..height).flat_map(|y| (0..width).map(move |x| UVec2::new(x, y)));
         for (index, pixel) in pixels.enumerate() {
             let place = self.origin(pixel.as_vec2() + 0.5);
@@ -134,9 +165,12 @@ impl Enlargement {
             let region = near.region(is_land);
             land.push(is_land);
             ids.push(region);
+            let share_shown = near.share(|it| it.is_shown);
+            let is_shown = region == self.region || share_shown >= 0.5;
+            shown.push(is_shown);
 
-            // Outside of the region, it goes down to the sea.
-            let clear = smooth_step(0.0, 0.45, near.share(|it| it.region == self.region));
+            // In the mist, it goes down to the sea.
+            let clear = smooth_step(0.0, 0.45, share_shown);
             if !is_land {
                 paint[index].depth =
                     match near.share(|it| it.is_shallow) >= near.share(|it| it.is_deep) {
@@ -165,17 +199,16 @@ impl Enlargement {
             relief.fresh[index] = fresh as u8;
             relief.cover.dryness[index] = near.sum(|it| it.dryness) as u8;
             relief.cover.coldness[index] = near.sum(|it| it.coldness) as u8;
-            relief.cover.woods[index] =
-                region == self.region && near.share(|it| it.is_wooded) >= 0.5;
+            relief.cover.woods[index] = is_shown && near.share(|it| it.is_wooded) >= 0.5;
         }
 
         let mut new = WorldMap::new(width, height);
         new.set_layers(land, relief, paint);
         new.set_regions(Arc::new(RegionMap::new(ids)));
-        let deposits = map.deposits().filter(|it| {
-            let index = map.index(it.x, it.y);
-            map.region_at(index) == Some(self.region)
-        });
+        new.show_only(shown);
+        let deposits = map
+            .deposits()
+            .filter(|it| self.shows(map, UVec2::new(it.x, it.y)));
         let moved = deposits.map(|it| {
             let UVec2 { x, y } = self.place(it.center()).as_uvec2();
             Deposit { x, y, ..*it }
@@ -212,6 +245,7 @@ fn largest_scale(area: Rect) -> f32 {
 #[derive(Clone, Copy)]
 struct Pixel {
     region: RegionId,
+    is_shown: bool,
     landform: Landform,
     is_land: bool,
     is_shallow: bool,
@@ -240,7 +274,7 @@ impl Source {
         // Bends can lead out of it a bit, and all of its places need neighbors.
         const SPARE: i32 = 3;
 
-        let Enlargement { region, corner, .. } = *enlargement;
+        let Enlargement { region, corner, .. } = enlargement;
         let first = corner.floor().as_ivec2() - SPARE;
         let last = enlargement
             .origin(enlargement.size.as_vec2())
@@ -266,11 +300,12 @@ impl Source {
                 let is_land = map.is_land(index);
                 let there = map.region_at(index).filter(|_| nearest == place);
                 let elevation = f32::from(map.elevations()[index]);
-                if there == Some(region) {
+                if there == Some(*region) {
                     lowest = lowest.min(elevation);
                 }
                 Pixel {
                     region: there.unwrap_or(outside(is_land)),
+                    is_shown: there.is_some() && enlargement.shows(map, pixel),
                     landform: map.landform(index),
                     is_land,
                     is_shallow: terrain == Some(Terrain::ShallowWater),
@@ -523,6 +558,41 @@ mod tests {
         let index = index_at(&new, larger.place(place));
         assert_eq!(new.region_at(index), Some(coast));
         assert!(first.larger(9.0).is_none());
+    }
+
+    #[test]
+    fn a_map_can_show_more_than_the_region() {
+        let (map, [sea, coast, inland]) = world();
+        let small = Enlargement::new(&map, sea).unwrap();
+        let is_shown = |enlargement: &Enlargement, new: &WorldMap, x: f32, y: f32| {
+            new.is_shown(index_at(new, enlargement.place(Vec2::new(x, y))))
+        };
+        let new = small.draw(&map);
+        assert!(new.has_mist() && !map.has_mist());
+        assert!(is_shown(&small, &new, 10.0, 28.0));
+        assert!(!is_shown(&small, &new, 22.0, 28.0));
+
+        // Somebody is a bit inland.
+        let place = Vec2::new(26.0, 28.0);
+        let ways = vec![[Vec2::new(19.5, 28.0), place]];
+        let large = small.clone().with_ways(ways);
+        assert_eq!(large.region, sea);
+        let new = large.draw(&map);
+        for x in [10.0, 22.0, 26.0, 30.0] {
+            assert!(is_shown(&large, &new, x, 28.0), "{x}");
+        }
+        // The rest of the land is as it was before.
+        assert!(!is_shown(&large, &new, 34.0, 28.0));
+        assert!(!is_shown(&large, &new, 22.0, 45.0));
+        let at = |x: f32, y: f32| index_at(&new, large.place(Vec2::new(x, y)));
+        assert_eq!(new.region_at(at(26.0, 28.0)), Some(coast));
+        assert_eq!(new.region_at(at(26.0, 18.0)), Some(inland));
+        assert!(new.cover_at(at(23.0, 23.0)).is_wooded);
+        assert!(!new.cover_at(at(23.0, 10.0)).is_wooded);
+        // It is as high above the sea as it should be, and the deposit there shows too.
+        let height = f32::from(new.elevations()[at(24.0, 28.0)]) / ELEVATIONS_PER_PIXEL;
+        assert!((height / large.scale - 7.8).abs() < 0.3, "{height}");
+        assert_eq!(new.deposits().count(), 1);
     }
 
     #[test]

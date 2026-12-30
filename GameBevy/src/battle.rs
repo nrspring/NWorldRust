@@ -1,7 +1,7 @@
-//! Battles. Each has a map of its own, with nothing but the region where all sides have met
-//! (`battle_scene.rs`). While there is one, the rest of the game waits: the saved game, the map of
-//! the world and everything that keeps track of them are put aside, so nothing can change them.
-//! They come back when the player leaves.
+//! Battles. Each has a map of its own, with nothing but the region where all sides have met, and
+//! the shores around it if that is at sea (`battle_scene.rs`). While there is one, the rest of the
+//! game waits: the saved game, the map of the world and everything that keeps track of them are put
+//! aside, so nothing can change them. They come back when the player leaves.
 //!
 //! Nothing is decided in a battle yet. All sides only stand there and look at each other.
 
@@ -126,7 +126,6 @@ fn begin(world: &mut World, region: RegionId) -> Option<()> {
         has_borders: false,
         shows_owners: false,
         has_key: false,
-        only: Some(region),
         ..default()
     };
     let battle = Battle {
@@ -387,11 +386,8 @@ mod tests {
         let center = app.world().resource::<Viewpoint>().shot().center;
 
         go(&mut app, begin);
-        let Change::Begin(region) = begin else {
-            unreachable!()
-        };
         assert!(!app.world().contains_resource::<Game>());
-        assert_eq!(app.world().resource::<RegionView>().only, Some(region));
+        assert!(app.world().resource::<WorldMap>().has_mist());
         assert_ne!(app.world().resource::<WorldMap>().size(), size);
         assert_eq!(app.world().resource::<Selected>().0, None);
         // Two units from the army, the leader, and those from the other country.
@@ -408,7 +404,7 @@ mod tests {
         press_on_map(&mut app, KeyCode::Escape);
         assert_eq!(day(&app), &before);
         assert_eq!(fs::read(&file).unwrap(), saved);
-        assert_eq!(app.world().resource::<RegionView>().only, None);
+        assert!(!app.world().resource::<WorldMap>().has_mist());
         assert_eq!(app.world().resource::<WorldMap>().size(), size);
         let now = app.world().resource::<Viewpoint>().shot().center;
         assert_eq!(now, center);
