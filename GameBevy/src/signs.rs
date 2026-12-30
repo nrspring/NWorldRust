@@ -258,8 +258,43 @@ pub fn place_in(room: Rect, foot: Vec2, size: Vec2, taken: &[Rect]) -> Rect {
         is_in.then_some((line.length(), place))
     });
     let best = places.min_by(|a, b| a.0.total_cmp(&b.0));
+    let best = best.map(|it| it.1);
+    let best = best.or_else(|| place_anywhere(room, Vec2::new(foot.x, lowest), size, taken));
     // Without any room at all, it is better in front of another one than out of the window.
-    best.map_or(rect(foot.x, room.min.y + size.y), |it| it.1)
+    best.unwrap_or(rect(foot.x, room.min.y + size.y))
+}
+
+/// The closest free place for a box that should have the middle of its lower edge at `wanted`, also
+/// if that is further down.
+fn place_anywhere(room: Rect, wanted: Vec2, size: Vec2, taken: &[Rect]) -> Option<Rect> {
+    let space = Vec2::new(size.x / 2.0, size.y);
+    let columns = (room.width() / STEP) as i32;
+    let rows = (room.height() / STEP) as i32;
+    let mut best: Option<(f32, Rect)> = None;
+    for row in 0..=rows {
+        let down = row as f32 * STEP;
+        if best.is_some_and(|it| it.0 <= down) {
+            break;
+        }
+        for column in (0..=columns).flat_map(|it| [it, -it]) {
+            let way = Vec2::new(column as f32 * STEP, down);
+            if best.is_some_and(|it| it.0 <= way.length()) {
+                break;
+            }
+            let bottom = wanted + way;
+            let place = Rect::from_corners(bottom - space, bottom + space.with_y(0.0));
+            let around = place.inflate(SPACE - 0.5);
+            let is_free = || !taken.iter().any(|it| overlap(around, *it));
+            if room.contains(place.min) && room.contains(place.max) && is_free() {
+                best = Some((way.length(), place));
+            }
+        }
+    }
+    best.map(|it| it.1)
+}
+
+fn overlap(a: Rect, b: Rect) -> bool {
+    a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
 }
 
 /// What moves an anchor to a place in the window.
@@ -311,6 +346,17 @@ mod tests {
         let place = place_in(room, Vec2::new(600.0, 50.0), size, &[]);
         assert_eq!(place.min.y, 36.0);
         assert_eq!(place_in(room, foot, size, &[room]).min.y, 36.0);
+
+        // If everything above them is full, they go further down.
+        let foot = Vec2::new(600.0, 80.0);
+        let mut taken = Vec::new();
+        for _ in 0..30 {
+            let place = place_in(room, foot, size, &taken);
+            assert!(taken.iter().all(|it| !overlap(place, *it)), "{place:?}");
+            assert!(room.contains(place.min) && room.contains(place.max));
+            taken.push(place);
+        }
+        assert!(taken.iter().any(|it| it.min.y > foot.y));
     }
 
     #[test]

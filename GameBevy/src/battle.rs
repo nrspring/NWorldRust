@@ -26,7 +26,9 @@ use world_view_bevy::{
 };
 
 use crate::{
+    battle_clash::BattleClashPlugin,
     battle_earthworks::BattleEarthworksPlugin,
+    battle_first,
     battle_menu::BattleMenuPlugin,
     battle_naming,
     battle_replay::{self, BattleReplayPlugin, Film},
@@ -55,6 +57,7 @@ impl Plugin for BattlePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((MeetingsPlugin, BattleScenePlugin, BattleTurnsPlugin))
             .add_plugins((BattleReplayPlugin, BattleMenuPlugin, BattleEarthworksPlugin))
+            .add_plugins(BattleClashPlugin)
             .init_resource::<Next>()
             // Nothing else looks at the map at that time.
             .add_systems(First, change)
@@ -110,7 +113,7 @@ pub struct PutAway;
 pub struct NotInBattle;
 
 /// Marks what is only there during a battle, apart from what is on the map.
-#[derive(Component)]
+#[derive(Component, Default)]
 pub struct ForBattle;
 
 /// Everything that waits until the battle is over.
@@ -169,6 +172,9 @@ fn begin(world: &mut World, region: RegionId, film: Option<(Film, Day)>) -> Opti
         bar.title = name.into();
     }
     let turns = Turns::new(day, &meeting, scene.enlargement.clone());
+    let saved = day.battle_in(region.raw());
+    let is_new = film.is_none() && saved.is_none_or(SavedBattle::is_untouched);
+    let owner = day.owner_of(region.raw()).map(|it| it.id);
 
     world.trigger(PutAway);
     world.resource_mut::<InputFocus>().clear();
@@ -192,6 +198,10 @@ fn begin(world: &mut World, region: RegionId, film: Option<(Film, Day)>) -> Opti
     bar.spawn(world);
     if let Some(turns) = turns {
         battle_turns::spawn_bar(world, &turns, film.is_some());
+        if is_new {
+            let day = world.resource::<Battle>().game.day().clone();
+            battle_first::spawn(&mut world.commands(), &day, &turns.countries(), owner);
+        }
         world.insert_resource(turns);
     }
     if let Some((film, _)) = film {
@@ -510,9 +520,10 @@ mod tests {
 
     use super::*;
     use crate::{
+        battle_first::WhoIsFirst,
         battle_scene::Combatant,
         data_folder::tests::Folder,
-        dialogs::tests::words_in,
+        dialogs::{Close, tests::words_in},
         founding::{
             Step as Doing,
             tests::{app, day, map, press_on_map},
@@ -547,6 +558,11 @@ mod tests {
         app.world_mut().resource_mut::<Next>().0 = Some(change);
         app.update();
         app.update();
+        // The owner of the region goes first.
+        if count::<WhoIsFirst>(app) > 0 {
+            app.world_mut().trigger(Close);
+            app.update();
+        }
     }
 
     fn count<T: Component>(app: &mut App) -> usize {

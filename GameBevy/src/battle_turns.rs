@@ -37,6 +37,7 @@ use world_view_bevy::{
 use crate::{
     aim::GOOD,
     battle::ForBattle,
+    battle_clash::{Clash, Fighting, Party},
     battle_combat::{self, ARM, Dice, Fighter, VOLLEYS, fight, forecast},
     battle_lines::ways_out,
     battle_menu,
@@ -299,6 +300,34 @@ impl Turns {
             means: warrior.means,
         };
         Reach::new(map, &works, traveler)
+    }
+
+    /// Who takes part, in the order of their turns.
+    pub fn countries(&self) -> Vec<CountryId> {
+        self.sides.iter().map(|it| it.country).collect()
+    }
+
+    pub fn color_of(&self, country: CountryId) -> CountryColor {
+        let side = self.sides.iter().find(|it| it.country == country);
+        side.map_or(CountryColor::numbered(9), |it| it.color)
+    }
+
+    /// Lets this country go first. The others stay in the same order. That is only for the
+    /// beginning of a battle.
+    pub fn let_begin(&mut self, country: CountryId) {
+        let in_front = self.sides[self.in_front].country;
+        self.sides.sort_by_key(|it| it.country != country);
+        self.now = 0;
+        let mut sides = self.sides.iter();
+        self.in_front = sides.position(|it| it.country == in_front).unwrap_or(0);
+        self.select(None);
+    }
+
+    /// Says what came of an attack, unless there is something else to say by now.
+    pub fn tell(&mut self, report: String) {
+        if self.trouble.is_none() && self.giving_up.is_none() {
+            self.report = Some(report);
+        }
     }
 
     fn side(&self) -> &Side {
@@ -723,16 +752,16 @@ fn split(
 fn attack(
     In(figures): In<[Entity; 2]>,
     mut turns: ResMut<Turns>,
-    mut warriors: Query<(&mut Warrior, &mut Model)>,
+    mut warriors: Query<&mut Warrior>,
     map: Res<WorldMap>,
+    mut commands: Commands,
 ) {
-    for (mut warrior, _) in &mut warriors {
+    for mut warrior in &mut warriors {
         if warrior.lost > 0 {
             warrior.lost = 0;
         }
     }
-    let Ok([(mut own, mut model), (mut other, mut other_model)]) = warriors.get_many_mut(figures)
-    else {
+    let Ok([mut own, mut other]) = warriors.get_many_mut(figures) else {
         return;
     };
     let (Some(first), Some(second)) = (own.fighter(&map), other.fighter(&map)) else {
@@ -746,25 +775,33 @@ fn attack(
     turns.attacks += 1;
     own.volleys -= u32::from(first.shoots_at(&second));
     other.volleys -= u32::from(second.shoots_at(&first));
-    let target = other.name.clone();
+    let names = [own.name.clone(), other.name.clone()];
     own.lose(killed[0]);
     other.lose(killed[1]);
-    // They look at each other. Those behind earthworks can't turn these around.
-    let way = other.place - own.place;
-    for (warrior, model, way) in [(&own, &mut model, way), (&other, &mut other_model, -way)] {
-        if !warrior.is_entrenched && way != Vec2::ZERO {
-            model.heading = way.x.atan2(-way.y);
-        }
-    }
     let lost = killed.map(|it| grouped(it.into()));
-    let report = format!("You kill {} of {target}, and lose {}.", lost[1], lost[0]);
-    let selected = turns.selected.filter(|_| !own.is_out());
-    turns.select(selected);
-    turns.report = Some(report);
+    let report = format!(
+        "You kill {} of {}, and lose {}.",
+        lost[1], names[1], lost[0]
+    );
+    // They are done for this turn, and their buttons would be in front of what happens.
+    turns.select(None);
+    let shoots = [first.shoots_at(&second), second.shoots_at(&first)];
+    let [name, other_name] = names;
+    let party = |number: usize, name: String, warrior: &Warrior| Party {
+        figure: figures[number],
+        name,
+        color: turns.color_of(warrior.country),
+        killed: killed[number],
+        left: warrior.members.unwrap_or(0),
+        shoots: shoots[number],
+    };
+    let parties = [party(0, name, &own), party(1, other_name, &other)];
+    Clash::new(parties, 1.0, Some(report)).begin(&mut commands);
 }
 
-/// Those who were killed or have surrendered aren't on the battlefield anymore.
-fn take_away(mut warriors: Query<(&Warrior, &mut Visibility)>) {
+/// Those who were killed or have surrendered aren't on the battlefield anymore, as soon as nothing
+/// is shown about that.
+fn take_away(mut warriors: Query<(&Warrior, &mut Visibility), Without<Fighting>>) {
     for (warrior, mut visibility) in &mut warriors {
         if warrior.is_out() {
             visibility.set_if_neq(Visibility::Hidden);
@@ -1165,6 +1202,7 @@ fn add_powers(
 fn show_powers(
     turns: Res<Turns>,
     warriors: Query<&Warrior>,
+    fighting: Query<(), With<Fighting>>,
     names: Query<(Entity, &NameOf)>,
     children: Query<&Children>,
     mut powers: Query<(&Power, &mut Node, Option<&mut Text>)>,
@@ -1173,6 +1211,9 @@ fn show_powers(
         let Ok(warrior) = warriors.get(*figure) else {
             continue;
         };
+        if fighting.contains(*figure) {
+            continue;
+        }
         let has_turn = warrior.country == turns.side().country;
         for part in children.iter_descendants(name) {
             let Ok((power, mut node, words)) = powers.get_mut(part) else {
@@ -1209,6 +1250,7 @@ fn show_stances(
     turns: Res<Turns>,
     firing: Res<FiringRange>,
     warriors: Query<&Warrior>,
+    fighting: Query<(), With<Fighting>>,
     names: Query<(Entity, &NameOf)>,
     children: Query<&Children>,
     mut words: Query<(&mut Text, &mut TextColor), With<Words>>,
@@ -1217,6 +1259,9 @@ fn show_stances(
         let Ok(warrior) = warriors.get(*figure) else {
             continue;
         };
+        if fighting.contains(*figure) {
+            continue;
+        }
         let can_act = warrior.country == turns.side().country
             && (warrior.left > 0.0 || warrior.has_target(warriors.iter()));
         let selected = turns.selected.and_then(|it| warriors.get(it).ok());
@@ -1253,12 +1298,13 @@ pub mod tests {
     use crate::{
         armies::tests::add_troop,
         battle::{Change, Next},
+        battle_clash::tests::wait,
         battle_naming::{NameField, Victor},
         data_folder::tests::Folder,
         day::Claim,
         dialogs::{
-            Dialog,
-            tests::{click, find as find_one, is_open, words_in},
+            Close, Dialog,
+            tests::{click, click_row, find as find_one, is_open, words_in},
         },
         founding::tests::{app, click_at, day, map, press_on_map},
         game::{Game, tests::founded_game},
@@ -1293,7 +1339,55 @@ pub mod tests {
         app.insert_resource(Viewpoint::new(size, size));
         app.update();
         app.update();
+        // The owner of the region goes first.
+        app.world_mut().trigger(Close);
+        app.update();
         app
+    }
+
+    /// Lets the first unit attack the other from this far away.
+    pub fn fight_at(app: &mut App, names: [&str; 2], distance: f32) {
+        let enemy = find(app, names[1]).1.place;
+        put(app, names[0], enemy - distance * Vec2::X);
+        select(app, names[0]);
+        press_button(app, Order::Fight);
+        app.update();
+    }
+
+    #[test]
+    fn the_player_chooses_who_goes_first() {
+        let folder = Folder::new("battle-first");
+        let mut app = begun(&folder);
+        let leave_and_come_back = |app: &mut App| {
+            press_on_map(app, KeyCode::Escape);
+            press_on_map(app, KeyCode::Escape);
+            let region = RegionId::from_raw(day(app).battles[0].region).unwrap();
+            app.world_mut().resource_mut::<Next>().0 = Some(Change::Begin(region));
+            app.update();
+            let size = app.world().resource::<WorldMap>().size();
+            app.insert_resource(Viewpoint::new(size, size));
+            app.update();
+        };
+        // Nobody has done anything yet, so there is the same question again.
+        let [own, enemy] = turns(&app).countries()[..] else {
+            panic!("There are two sides.");
+        };
+        leave_and_come_back(&mut app);
+        assert!(is_open(&mut app));
+        click_row(&mut app, enemy);
+        assert!(!is_open(&mut app));
+        assert_eq!(turns(&app).countries(), [enemy, own]);
+        assert_eq!(turns(&app).side().country, enemy);
+        select(&mut app, "500 archers");
+        press_button(&mut app, Order::Entrench);
+
+        leave_and_come_back(&mut app);
+        assert!(!is_open(&mut app));
+        assert_eq!(turns(&app).side().country, enemy);
+        press_button(&mut app, Order::EndTurn);
+        assert_eq!((turns(&app).side().country, turns(&app).round), (own, 1));
+        press_button(&mut app, Order::EndTurn);
+        assert_eq!((turns(&app).side().country, turns(&app).round), (enemy, 2));
     }
 
     fn turns(app: &App) -> &Turns {
@@ -1507,6 +1601,9 @@ pub mod tests {
         assert!(left < 1_000 && others_left < 500, "{left} {others_left}");
         assert_eq!(now.name, format!("{left} militia"));
         assert_eq!((now.lost, other.lost), (1_000 - left, 500 - others_left));
+        // The footer says that when it has been shown.
+        assert!(turns(&app).report.is_none());
+        wait(&mut app, 2.5);
         assert!(turns(&app).report.is_some());
         // Only once in a turn.
         press_on_map(&mut app, KeyCode::KeyF);

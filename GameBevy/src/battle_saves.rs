@@ -97,6 +97,12 @@ impl SavedBattle {
         self.units.iter().find(|it| it.unit == unit.into())
     }
 
+    /// Whether nobody has done anything yet, so that it doesn't matter who goes first.
+    pub fn is_untouched(&self) -> bool {
+        let is_first = self.countries.first() == Some(&self.turn);
+        self.round == 1 && is_first && !self.units.iter().any(|it| it.has_acted)
+    }
+
     /// How many have split off from a unit in this battle.
     pub fn parts_of(&self, unit: Unit) -> usize {
         let units = self.units.iter();
