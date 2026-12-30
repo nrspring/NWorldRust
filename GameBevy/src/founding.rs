@@ -6,6 +6,7 @@
 //! `placing.rs` for that of the leader. Everything that the player builds later goes the same way:
 //! `build_dialog.rs` begins with it, and `roads.rs` and `buildings.rs` are for what isn't there at
 //! the beginning. `destroying.rs` is for the opposite, `roadblocks.rs` for closing roads,
+//! `region_naming.rs` for giving names to regions,
 //! and `army_drop.rs` and `fleet_drop.rs` for cheats.
 //! Another country that the player founds later only needs a name and a color.
 
@@ -45,6 +46,7 @@ use crate::{
     names::{LONG, SHORT, initials},
     palette::{Palette, spawn_palette},
     placing::PlacingPlugin,
+    region_naming::RegionNamingPlugin,
     roadblocks::RoadblocksPlugin,
     roads::RoadsPlugin,
     site::{Draft, SitePlugin},
@@ -57,7 +59,7 @@ impl Plugin for FoundingPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((CardsPlugin, AimPlugin))
             .add_plugins((SitePlugin, PlacingPlugin, RoadsPlugin, BuildingsPlugin))
-            .add_plugins((RoadblocksPlugin, DestroyingPlugin))
+            .add_plugins((RoadblocksPlugin, DestroyingPlugin, RegionNamingPlugin))
             .add_plugins((ArmyDropPlugin, FleetDropPlugin))
             .init_resource::<Founding>()
             .add_systems(
@@ -111,6 +113,8 @@ pub enum Step {
     Roadblock,
     /// The same for what should be gone.
     Destroy,
+    /// Clicking on regions that should have a name. This goes on as well.
+    Names,
 }
 
 impl Step {
@@ -126,7 +130,8 @@ impl Step {
             | Self::DropArmy
             | Self::DropFleet
             | Self::Roadblock
-            | Self::Destroy => true,
+            | Self::Destroy
+            | Self::Names => true,
         }
     }
 

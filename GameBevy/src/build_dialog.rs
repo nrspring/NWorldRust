@@ -5,7 +5,8 @@
 //! While they are busy on the map, the button says with what, and another click or the B key ends
 //! that. If something can't be there, it says why next to the button.
 //!
-//! The dialog also has buttons for repairing and destroying what is there, and for roadblocks.
+//! The dialog also has buttons for repairing and destroying what is there, for roadblocks, and for
+//! giving names to regions.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -31,6 +32,7 @@ use crate::{
     founding::{Founding, GoBack, Step},
     game::{Game, can_change},
     moves::Travel,
+    region_naming::Naming,
     roadblocks::Blocking,
     roads::Problem,
     tiles,
@@ -247,6 +249,7 @@ fn busy_with(step: Option<Step>, day: &Day) -> Option<String> {
         Step::DropFleet => "Dropping a fleet".into(),
         Step::Roadblock => "Blocking roads".into(),
         Step::Destroy => "Destroying".into(),
+        Step::Names => "Naming regions".into(),
         Step::Country | Step::Person | Step::CityName => return None,
     })
 }
@@ -291,7 +294,7 @@ fn show_problem(
     aim: Res<Aim>,
     problem: Res<Problem>,
     travel: Res<Travel>,
-    (destroying, blocking): (Res<Destroying>, Res<Blocking>),
+    (destroying, blocking, naming): (Res<Destroying>, Res<Blocking>, Res<Naming>),
     trouble: Single<(&mut Text, &mut TextColor), With<Trouble>>,
 ) {
     let why = match founding.step {
@@ -303,7 +306,13 @@ fn show_problem(
         None => travel.trouble.as_ref(),
         _ => problem.0.as_ref(),
     };
-    let notes = [&aim.note, &destroying.note, &blocking.note, &travel.note];
+    let notes = [
+        &aim.note,
+        &destroying.note,
+        &blocking.note,
+        &naming.note,
+        &travel.note,
+    ];
     let note = notes.into_iter().find_map(Option::as_ref);
     let (content, wanted) = match (why, note) {
         (Some(why), _) => (why.as_str(), WARNING),
@@ -390,6 +399,7 @@ fn open(
                 repairs.insert(InteractionDisabled);
             }
             spawn_step_button(row, Step::Destroy, "Destroy something");
+            spawn_step_button(row, Step::Names, "Name regions");
             // The others are on the other side.
             row.spawn(Node {
                 flex_grow: 1.0,

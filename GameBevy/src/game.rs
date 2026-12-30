@@ -25,7 +25,7 @@ use crate::{
     data_folder,
     day::{self, Bridge, Day, Place, RoadEnd},
     forts, ground, json,
-    news::{Event, News, place_name},
+    news::{Event, News, place_by_city, place_name},
     production::Order,
     recording::{Journey, Playback, Recording},
     supply,
@@ -252,7 +252,7 @@ impl Game {
         let mut battles = self.day.battles.iter();
         let region = battles.find(|it| !it.is_resolved)?.region;
         let middle = self.middle_of(region);
-        let place = middle.and_then(|it| place_name(&self.day.cities, region, it));
+        let place = middle.and_then(|it| place_name(&self.day, region, it));
         let place = place.map_or(String::new(), |it| format!(" {it}"));
         Some(format!("The battle{place} has to be resolved first."))
     }
@@ -284,7 +284,15 @@ fn find_places(day: &mut Day, map: &WorldMap, division: Option<u32>) {
     let count = |day: &Day| {
         let [buildings, bridges] = [day.buildings.len(), day.bridges.len()];
         let units = day.troops.len() + day.ships.len();
-        [buildings, bridges, day.roads.len(), day.claims.len(), units]
+        let names = day.region_names.len();
+        [
+            buildings,
+            bridges,
+            day.roads.len(),
+            day.claims.len(),
+            names,
+            units,
+        ]
     };
     let before = count(day);
     for city in &mut day.cities {
@@ -317,6 +325,7 @@ fn find_places(day: &mut Day, map: &WorldMap, division: Option<u32>) {
         day.bridges.clear();
         day.roads.clear();
         day.claims.clear();
+        day.region_names.clear();
         day.battles.clear();
         day.division = division;
         for news in &mut day.newsreel {
@@ -332,13 +341,15 @@ fn find_places(day: &mut Day, map: &WorldMap, division: Option<u32>) {
     };
     day.roads.retain(|road| road.ends.iter().all(has_bridge));
     let after = count(day);
-    let [buildings, bridges, roads, claims, units] = array::from_fn(|it| before[it] - after[it]);
+    let [buildings, bridges, roads, claims, names, units] =
+        array::from_fn(|it| before[it] - after[it]);
     if before != after {
         let event = Event::LandChanged {
             buildings,
             bridges,
             roads,
             claims,
+            names,
             units,
         };
         day.newsreel.push(News::new(None, event));
@@ -352,9 +363,18 @@ pub fn can_change(game: Option<Res<Game>>) -> bool {
 
 /// Says in the newsreel where things have happened. The first items know that already.
 fn name_places(middles: &HashMap<u16, Vec2>, day: &mut Day, known: usize) {
-    for news in day.newsreel.iter_mut().skip(known) {
-        let region = news.region.filter(|it| middles.contains_key(it));
-        news.place = region.and_then(|it| place_name(&day.cities, it, middles[&it]));
+    let place_of = |news: &News| {
+        let region = news.region?;
+        let middle = *middles.get(&region)?;
+        match news.event {
+            // Its new name would say nothing about where it is.
+            Event::RegionNamed { .. } => place_by_city(&day.cities, region, middle),
+            _ => place_name(day, region, middle),
+        }
+    };
+    let places: Vec<_> = day.newsreel.iter().skip(known).map(place_of).collect();
+    for (news, place) in day.newsreel.iter_mut().skip(known).zip(places) {
+        news.place = place;
     }
 }
 

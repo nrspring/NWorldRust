@@ -8,7 +8,10 @@
 
 use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
-use world_view_bevy::roads::RoadKind;
+use world_view_bevy::{
+    region::{RegionId, RegionKind},
+    roads::RoadKind,
+};
 
 use crate::{
     battle_report::in_sentence,
@@ -153,6 +156,13 @@ pub enum Event {
         from: CountryId,
     },
     RegionClaimed,
+    /// A region has got a name, or another one than before, or it has none anymore.
+    RegionNamed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
     BattleBegan,
     /// The country is the one that has won, if there is one.
     BattleEnded {
@@ -317,6 +327,8 @@ pub enum Event {
         bridges: usize,
         roads: usize,
         claims: usize,
+        #[serde(default)]
+        names: usize,
         /// Troops and ships.
         #[serde(default)]
         units: usize,
@@ -436,7 +448,26 @@ impl News {
                 let from = name_of(Some(*from));
                 format!("The player switches from {from} to {country}")
             }
-            Event::RegionClaimed => format!("{country} claims a region{place}"),
+            // A place that is in something is in a region with a name.
+            Event::RegionClaimed => match place.strip_prefix(" in ") {
+                Some(name) => format!("{country} claims {name}"),
+                None => format!("{country} claims a region{place}"),
+            },
+            Event::RegionNamed { name, before } => {
+                let kind = self.region.and_then(RegionId::from_raw).map(|it| it.kind());
+                let what = match (before, kind) {
+                    (Some(before), _) => capitalized(&in_sentence(before)),
+                    (None, Some(RegionKind::Mountains)) => "A mountain range".into(),
+                    (None, Some(RegionKind::DeepWater | RegionKind::ShallowWater)) => {
+                        "A part of the sea".into()
+                    }
+                    (None, _) => format!("The region{place}"),
+                };
+                match name {
+                    Some(name) => format!("{what} is now called {}", in_sentence(name)),
+                    None => format!("{what} has no name anymore"),
+                }
+            }
             Event::BattleBegan => format!("A battle begins{place}"),
             Event::BattleEnded { name: None, .. } => format!("The battle{place} is over"),
             Event::BattleEnded {
@@ -565,6 +596,7 @@ impl News {
                 bridges,
                 roads,
                 claims,
+                names,
                 units,
             } => {
                 let gone = [
@@ -572,6 +604,7 @@ impl News {
                     (*bridges, "bridge"),
                     (*roads, "road"),
                     (*claims, "claimed region"),
+                    (*names, "region name"),
                     (*units, "unit"),
                 ];
                 let gone = gone.into_iter().filter(|it| it.0 > 0);
@@ -633,9 +666,17 @@ pub fn counted(count: usize, noun: &str) -> String {
     }
 }
 
-/// Where a region is, in a way that is easy to understand: near the city in it, or in some
-/// direction from the closest one. `middle` is the middle of the region.
-pub fn place_name(cities: &[City], region: u16, middle: Vec2) -> Option<String> {
+/// Where a region is, in a way that is easy to understand: by its own name if the player has given
+/// it one, or otherwise by the closest city. `middle` is the middle of the region.
+pub fn place_name(day: &Day, region: u16, middle: Vec2) -> Option<String> {
+    match day.region_name(region) {
+        Some(name) => Some(format!("in {}", in_sentence(name))),
+        None => place_by_city(&day.cities, region, middle),
+    }
+}
+
+/// The same without its own name: near the city in it, or in some direction from the closest one.
+pub fn place_by_city(cities: &[City], region: u16, middle: Vec2) -> Option<String> {
     if let Some(city) = cities.iter().find(|it| it.region == Some(region)) {
         return Some(format!("near {}", city.name));
     }
@@ -680,7 +721,7 @@ mod tests {
         let day = founded();
         let city = &day.cities[0];
         let region = GROUND.region.unwrap();
-        let name = |region, way: Vec2| place_name(&day.cities, region, city.place() + way);
+        let name = |region, way: Vec2| place_by_city(&day.cities, region, city.place() + way);
         assert_eq!(name(region, Vec2::X).unwrap(), "near Port Aldor");
         for (way, expected) in [
             ([5.0, 0.0], "east"),
@@ -697,14 +738,22 @@ mod tests {
             let name = name(region + 1, way.into()).unwrap();
             assert_eq!(name, format!("{expected} of Port Aldor"));
         }
-        assert_eq!(place_name(&[], region, Vec2::ONE), None);
+        assert_eq!(place_by_city(&[], region, Vec2::ONE), None);
 
         // The closest one counts.
         let mut other = city.clone();
         (other.name, other.x, other.region) = ("Aldhaven".into(), city.x + 50.0, Some(3));
         let cities = [city.clone(), other];
-        let name = place_name(&cities, 4, city.place() + 30.0 * Vec2::X);
+        let name = place_by_city(&cities, 4, city.place() + 30.0 * Vec2::X);
         assert_eq!(name.unwrap(), "west of Aldhaven");
+
+        // Nothing is better than its own name.
+        let mut day = day.clone();
+        day.name_region(region, "The Downs").unwrap();
+        let name = place_name(&day, region, city.place());
+        assert_eq!(name.unwrap(), "in the Downs");
+        let name = place_name(&day, region + 1, city.place() + Vec2::X);
+        assert_eq!(name.unwrap(), "east of Port Aldor");
     }
 
     #[test]
@@ -720,6 +769,27 @@ mod tests {
             (
                 Event::RegionClaimed,
                 "Borduria claims a region west of Port Aldor",
+            ),
+            (
+                Event::RegionNamed {
+                    name: Some(name("Tux Valley")),
+                    before: None,
+                },
+                "The region west of Port Aldor is now called Tux Valley",
+            ),
+            (
+                Event::RegionNamed {
+                    name: Some(name("Fox Valley")),
+                    before: Some(name("The Downs")),
+                },
+                "The Downs is now called Fox Valley",
+            ),
+            (
+                Event::RegionNamed {
+                    name: None,
+                    before: Some(name("Fox Valley")),
+                },
+                "Fox Valley has no name anymore",
             ),
             (
                 Event::BattleEnded {
@@ -784,6 +854,7 @@ mod tests {
                     bridges: 0,
                     roads: 1,
                     claims: 0,
+                    names: 0,
                     units: 3,
                 },
                 "The land isn't the same anymore. Lost: 2 buildings, 1 road, 3 units",

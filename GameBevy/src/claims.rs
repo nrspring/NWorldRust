@@ -15,12 +15,13 @@ use world_view_bevy::{
 
 use crate::{
     battle::PutAway,
+    battle_report::in_sentence,
     cards::{spawn_buttons, spawn_low_card, spawn_low_title},
     colors::CountryColor,
     day::{Country, Day},
     dialogs::DialogKeys,
     flag::small_flag,
-    founding::Founding,
+    founding::{self, Founding},
     game::{Game, can_change},
     ground,
     menus::{Menu, ShowMenus},
@@ -161,7 +162,8 @@ fn ask(
         let region = RegionId::from_raw(question.region)?;
         Some((region, country.color.into()))
     });
-    if view.offered != offered {
+    // While the player gives names to regions, this is for the one that they point at.
+    if view.offered != offered && founding.step != Some(founding::Step::Names) {
         view.offered = offered;
     }
 
@@ -176,7 +178,8 @@ fn ask(
         }
     }
     if let (Some(card), Some((_, unit, country))) = (card.filter(|_| !is_there), wanted) {
-        spawn_question(&mut commands, card, unit.name, country);
+        let region = day.region_name(card.0.region);
+        spawn_question(&mut commands, card, unit.name, region, country);
     }
 }
 
@@ -187,7 +190,13 @@ fn put_away(_: On<PutAway>, cards: Query<Entity, With<Card>>, mut commands: Comm
     }
 }
 
-fn spawn_question(commands: &mut Commands, card: Card, unit: &str, country: &Country) {
+fn spawn_question(
+    commands: &mut Commands,
+    card: Card,
+    unit: &str,
+    region: Option<&str>,
+    country: &Country,
+) {
     let row = Node {
         margin: UiRect::top(px(7)),
         align_items: AlignItems::Center,
@@ -201,8 +210,12 @@ fn spawn_question(commands: &mut Commands, card: Card, unit: &str, country: &Cou
         min_width: px(0),
         ..default()
     };
+    let place = match region {
+        Some(name) => format!("{}, which belongs to nobody", in_sentence(name)),
+        None => "a region that belongs to nobody".into(),
+    };
     let question = format!(
-        "{unit} has come to a region that belongs to nobody. Should it belong to {}?",
+        "{unit} has come to {place}. Should it belong to {}?",
         country.name
     );
     spawn_low_card(commands, card, (), |card| {

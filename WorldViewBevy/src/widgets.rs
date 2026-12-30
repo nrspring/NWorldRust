@@ -641,10 +641,16 @@ pub fn switch_for(name: impl Bundle, key: impl Into<String>) -> impl Bundle {
 }
 
 fn show_switches(
-    mut switches: Query<(&Hovered, Has<Checked>, &mut BackgroundColor, &Children)>,
+    mut switches: Query<(
+        &Hovered,
+        Has<Checked>,
+        Has<InteractionDisabled>,
+        &mut BackgroundColor,
+        &Children,
+    )>,
     mut tracks: Query<(&mut Node, &mut BackgroundColor), (With<Track>, Without<Hovered>)>,
 ) {
-    for (hovered, is_on, mut background, children) in &mut switches {
+    for (hovered, is_on, is_locked, mut background, children) in &mut switches {
         for child in children {
             let Ok((mut track, mut color)) = tracks.get_mut(*child) else {
                 continue;
@@ -656,8 +662,12 @@ fn show_switches(
             if track.justify_content != side {
                 track.justify_content = side;
             }
+            let fill = match is_locked {
+                true => fill.with_alpha(0.4 * fill.alpha()),
+                false => fill,
+            };
             color.set_if_neq(BackgroundColor(fill));
-            background.set_if_neq(BackgroundColor(match hovered.get() {
+            background.set_if_neq(BackgroundColor(match hovered.get() && !is_locked {
                 true => MUTED.with_alpha(0.14),
                 false => Color::NONE,
             }));

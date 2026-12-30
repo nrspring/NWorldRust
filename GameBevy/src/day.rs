@@ -67,6 +67,9 @@ pub struct Day {
     /// The regions that countries have without a city there.
     #[serde(default)]
     pub claims: Vec<Claim>,
+    /// What the player has called regions, on land or at sea. Most have no name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub region_names: Vec<RegionName>,
     /// The battles that aren't over yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub battles: Vec<SavedBattle>,
@@ -83,7 +86,7 @@ pub struct Day {
     #[serde(default)]
     pub roads: Vec<Road>,
     /// Tells how the map is divided into regions. Roads lead from one to the other, so they only
-    /// mean something as long as this is the same. That is also so for claims.
+    /// mean something as long as this is the same. That is also so for claims and names.
     #[serde(default)]
     pub division: Option<u32>,
     /// What has happened on this day, the oldest first. Files from before there was a newsreel
@@ -186,6 +189,13 @@ impl City {
 pub struct Claim {
     pub region: u16,
     pub country: CountryId,
+}
+
+/// What a region is called.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RegionName {
+    pub region: u16,
+    pub name: String,
 }
 
 /// A building outside of the cities, such as a mine or a barracks. It doesn't say whose it is,
@@ -468,6 +478,7 @@ impl Day {
             ships: Vec::new(),
             armies: Vec::new(),
             claims: Vec::new(),
+            region_names: Vec::new(),
             battles: Vec::new(),
             battle_names: Vec::new(),
             buildings: Vec::new(),
@@ -532,6 +543,12 @@ impl Day {
         let claim = self.claims.iter().find(|it| it.region == region);
         let country = city.map(|it| it.country);
         self.country_by(country.or(claim.map(|it| it.country))?)
+    }
+
+    /// What the player has called a region, if they have.
+    pub fn region_name(&self, region: u16) -> Option<&str> {
+        let named = self.region_names.iter().find(|it| it.region == region);
+        named.map(|it| it.name.as_str())
     }
 
     /// All regions that belong to a country.
@@ -770,6 +787,31 @@ impl Day {
         }
         self.claims.push(Claim { region, country });
         let news = News::new(Some(country), Event::RegionClaimed);
+        self.newsreel.push(news.in_region(Some(region)));
+        Ok(())
+    }
+
+    /// Gives a region a name, or another one than before. It makes no difference whose region it
+    /// is. Without any name, it is as if it never had one.
+    pub fn name_region(&mut self, region: u16, typed: &str) -> Result<(), String> {
+        let before = self.region_name(region).map(String::from);
+        let name = match typed.trim() {
+            "" if before.is_some() => None,
+            _ => Some(names::tidy(typed, SHORT, "a name for the region")?),
+        };
+        if name == before {
+            return Ok(());
+        }
+        if let Some(name) = &name {
+            let mut others = self.region_names.iter().filter(|it| it.region != region);
+            if others.any(|it| it.name.to_lowercase() == name.to_lowercase()) {
+                return Err(format!("There is another region called {name} already."));
+            }
+        }
+        self.region_names.retain(|it| it.region != region);
+        let named = name.clone().map(|name| RegionName { region, name });
+        self.region_names.extend(named);
+        let news = News::new(self.player, Event::RegionNamed { name, before });
         self.newsreel.push(news.in_region(Some(region)));
         Ok(())
     }

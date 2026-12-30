@@ -7,7 +7,7 @@ use crate::{
     battle_saves::SavedBattle,
     day::Day,
     ids::CountryId,
-    news::{closest_city, place_name},
+    news::{closest_city, place_by_city},
     troops::TroopKind,
 };
 
@@ -108,10 +108,13 @@ const ORDINALS: [&str; 9] = [
 /// region. None of the names belongs to another battle already.
 pub fn suggestions(day: &Day, region: u16, middle: Vec2) -> Vec<String> {
     let mut names = Vec::new();
+    if let Some(name) = day.region_name(region) {
+        names.push(format!("Battle of {}", in_sentence(name)));
+    }
     if let Some(city) = closest_city(&day.cities, region, middle) {
         names.push(format!("Battle of {}", city.name));
     }
-    if let Some(place) = place_name(&day.cities, region, middle) {
+    if let Some(place) = place_by_city(&day.cities, region, middle) {
         names.push(format!("Battle {place}"));
     }
     if let Some(owner) = day.owner_of(region) {
@@ -168,6 +171,13 @@ mod tests {
         let expected = ["Battle of Port Aldor", "Battle east of Port Aldor"];
         let there = place + 9.0 * Vec2::X;
         assert_eq!(suggestions(&day, region + 1, there), expected);
+
+        // The name of the region itself is even better.
+        let mut named = day.clone();
+        named.name_region(region + 1, "The Downs").unwrap();
+        let names = suggestions(&named, region + 1, there);
+        assert_eq!(names[0], "Battle of the Downs");
+        assert_eq!(names[1..], expected);
 
         // Names aren't used twice, however somebody has written them.
         day.battle_names = vec!["battle of port aldor".into()];

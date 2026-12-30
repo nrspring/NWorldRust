@@ -396,7 +396,7 @@ impl Bar {
         let region = meeting.region.raw();
         let middle = ground::middles(map).get(&region).copied();
         let middle = middle.unwrap_or(meeting.middle());
-        let place = place_name(&day.cities, region, middle);
+        let place = place_name(day, region, middle);
         let side = |side: &meetings::Side| {
             let country = day.country_by(side.country);
             let units = units_of(day, &side.units);

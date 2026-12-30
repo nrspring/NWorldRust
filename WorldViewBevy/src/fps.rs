@@ -20,6 +20,10 @@ const BARS: usize = 20;
 /// Height of the graph in window pixels.
 const GRAPH_HEIGHT: f32 = 12.0;
 
+/// How wide the number is at least, in window pixels. That is enough for three digits, so that what
+/// is next to it stays where it is.
+const NUMBER_WIDTH: f32 = 24.0;
+
 /// Shows the badge at the bottom of the window.
 pub struct FpsPlugin;
 
@@ -69,6 +73,12 @@ pub fn spawn_badge(parent: &mut ChildSpawnerCommands) {
     let mut number = text("--", 13.0, PAPER);
     // Digits of equal width keep the number from shaking.
     number.1.font_features = FontFeatures::from([FontFeatureTag::TABULAR_FIGURES]);
+    let number_box = Node {
+        min_width: px(NUMBER_WIDTH),
+        flex_shrink: 0.0,
+        justify_content: JustifyContent::End,
+        ..default()
+    };
     let graph = Node {
         height: px(GRAPH_HEIGHT),
         margin: UiRect::left(px(3)),
@@ -81,7 +91,7 @@ pub fn spawn_badge(parent: &mut ChildSpawnerCommands) {
         .spawn((pill(), Pickable::IGNORE))
         .with_children(|badge| {
             badge.spawn((Light, light()));
-            badge.spawn((Number, number));
+            badge.spawn(number_box).with_child((Number, number));
             badge.spawn(text("FPS", 10.0, MUTED));
             badge.spawn(graph).with_children(|graph| {
                 for index in 0..BARS {
