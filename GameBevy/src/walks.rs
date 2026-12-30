@@ -68,6 +68,14 @@ impl Walk {
         }
     }
 
+    /// The same way, but they are so many times as fast.
+    pub fn hurried(self, times: f32) -> Self {
+        Self {
+            time: self.time / times,
+            ..self
+        }
+    }
+
     pub fn goal(&self) -> Option<Vec2> {
         self.places.last().map(|it| it.1)
     }

@@ -1,6 +1,7 @@
 //! The bar along the bottom of the window. From the left, it has the frame rate, the menu for
-//! overlays, the one for cheats, and the button for building. During a battle, there is only the
-//! frame rate.
+//! overlays, the one for cheats, and the buttons for building and for the replay. That has its
+//! controls there too, in place of everything that changes the game. During a battle, there is only
+//! the frame rate.
 
 use bevy::prelude::*;
 use world_view_bevy::{
@@ -13,6 +14,7 @@ use crate::{
     build_dialog::{BuildDialogPlugin, spawn_build_button},
     cheats::{CheatsPlugin, spawn_cheat_menu},
     overlays::{OverlaysPlugin, spawn_overlay_menu},
+    replay::{NotInReplay, spawn_place, spawn_replay_button},
 };
 
 /// How high it is, in window pixels.
@@ -44,10 +46,15 @@ fn spawn_footer(mut commands: Commands) {
     };
     commands.spawn(footer(HEIGHT)).with_children(|footer| {
         spawn_badge(footer);
+        let live = rest.clone();
         footer.spawn((NotInBattle, rest)).with_children(|rest| {
             spawn_overlay_menu(rest);
-            spawn_cheat_menu(rest);
-            spawn_build_button(rest);
+            rest.spawn((NotInReplay, live)).with_children(|live| {
+                spawn_cheat_menu(live);
+                spawn_replay_button(live);
+                spawn_build_button(live);
+            });
+            spawn_place(rest);
         });
     });
 }

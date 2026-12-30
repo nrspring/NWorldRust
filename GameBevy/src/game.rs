@@ -4,10 +4,14 @@
 //! In the folder for saved games, `game.json` says which day it is, and there is a file for every
 //! day that there ever was. All are JSON files with a version, so that other programs can read
 //! them too. `recording.rs` also keeps every single change.
+//!
+//! While the player looks at what has been (`replay.rs`), there is a picture of the game in its
+//! place. It shows some earlier day like the real one, but nothing in it can change.
 
 use std::{
     array,
     collections::{HashMap, HashSet},
+    iter,
     path::{Path, PathBuf},
 };
 
@@ -23,7 +27,7 @@ use crate::{
     forts, ground, json,
     news::{Event, News, place_name},
     production::Order,
-    recording::{Journey, Recording},
+    recording::{Journey, Playback, Recording},
     supply,
     units::Means,
 };
@@ -35,13 +39,16 @@ const DAYS: &str = "Days";
 /// The version of the first one.
 const VERSION: u32 = 1;
 
+const ONLY_A_REPLAY: &str = "This is a replay, so nothing can change.";
+
 /// It exists as soon as the player has chosen the data folder.
 #[derive(Resource, Debug)]
 pub struct Game {
     /// The folder with the files.
     folder: PathBuf,
     day: Day,
-    recording: Recording,
+    /// A picture of the game has none.
+    recording: Option<Recording>,
     /// The middle of each region on the map, which is empty until `survey` has seen that.
     middles: HashMap<u16, Vec2>,
 }
@@ -85,23 +92,8 @@ impl Game {
         }
 
         let file = day_file(&folder, date);
-        // In files of another version, everything else can be different too.
-        #[derive(Deserialize)]
-        struct Version {
-            version: u32,
-        }
-        if let Some(Version { version }) = json::read(&file)? {
-            check(&file, version, day::VERSION)?;
-        }
-        let day = match json::read::<Day>(&file)? {
-            Some(day) if day.date == date => day,
-            Some(day) => {
-                return Err(format!(
-                    "{} is damaged: it is about {}.",
-                    file.display(),
-                    day.date
-                ));
-            }
+        let day = match read_day(&file, date)? {
+            Some(day) => day,
             None if main.is_some() => {
                 // An empty world would hide that everything is gone.
                 return Err(format!("{} is missing.", file.display()));
@@ -120,7 +112,7 @@ impl Game {
         Ok(Self {
             folder,
             day,
-            recording,
+            recording: Some(recording),
             middles: HashMap::new(),
         })
     }
@@ -128,6 +120,51 @@ impl Game {
     /// The current day.
     pub fn day(&self) -> &Day {
         &self.day
+    }
+
+    /// A picture of this game that has another day in it.
+    pub fn picture(&self, day: Day) -> Self {
+        Self {
+            folder: self.folder.clone(),
+            day,
+            recording: None,
+            middles: self.middles.clone(),
+        }
+    }
+
+    /// Whether this is only a picture of the game, because there is a replay.
+    pub fn is_picture(&self) -> bool {
+        self.recording.is_none()
+    }
+
+    /// Where the middle of a region is, as a map position.
+    pub fn middle_of(&self, region: u16) -> Option<Vec2> {
+        self.middles.get(&region).copied()
+    }
+
+    /// All days that can be played again, the first one first. The last one is the current day.
+    pub fn days(&self) -> Vec<Date> {
+        let days = iter::successors(Some(Date::FIRST), |it| Some(it.next()));
+        let days = days.take_while(|it| *it <= self.day.date);
+        let has_file = |it: &Date| {
+            Recording::file(&self.folder, *it).exists() || day_file(&self.folder, *it).exists()
+        };
+        days.filter(has_file).collect()
+    }
+
+    /// Everything that has happened on a day. If nobody has recorded that, it only has how the day
+    /// ended.
+    pub fn playback(&self, date: Date) -> Result<Playback, String> {
+        let why = match Playback::open(&self.folder, date) {
+            Ok(Some(playback)) => return Ok(playback),
+            Ok(None) => None,
+            Err(why) => Some(why),
+        };
+        match (read_day(&day_file(&self.folder, date), date), why) {
+            (Ok(Some(day)), _) => Playback::still(&day),
+            (_, Some(why)) | (Err(why), None) => Err(why),
+            (Ok(None), None) => Err(format!("Nothing is left of {date}.")),
+        }
     }
 
     /// Changes something about the current day. If that isn't possible or can't be saved,
@@ -154,27 +191,22 @@ impl Game {
         journey: Option<Journey>,
         change: impl FnOnce(&mut Day) -> Result<T, String>,
     ) -> Result<T, String> {
+        let Some(recording) = &mut self.recording else {
+            return Err(ONLY_A_REPLAY.into());
+        };
         let mut day = self.day.clone();
         let result = change(&mut day)?;
         forts::turn_out(&self.day, &mut day);
         day.end_armies();
         supply::report(&self.day, &mut day);
-        self.name_places(&mut day, self.day.newsreel.len());
-        let undo = self.recording.add(&day, journey).map_err(not_saved)?;
+        name_places(&self.middles, &mut day, self.day.newsreel.len());
+        let undo = recording.add(&day, journey).map_err(not_saved)?;
         if let Err(why) = json::write(&day_file(&self.folder, day.date), &day) {
-            self.recording.take_back(undo);
+            recording.take_back(undo);
             return Err(not_saved(why));
         }
         self.day = day;
         Ok(result)
-    }
-
-    /// Says in the newsreel where things have happened. The first items know that already.
-    fn name_places(&self, day: &mut Day, known: usize) {
-        for news in day.newsreel.iter_mut().skip(known) {
-            let region = news.region.filter(|it| self.middles.contains_key(it));
-            news.place = region.and_then(|it| place_name(&day.cities, it, self.middles[&it]));
-        }
     }
 
     /// Finds out which regions the cities and other buildings are in on this map. Somebody may have
@@ -185,91 +217,39 @@ impl Game {
     pub fn survey(&mut self, map: &WorldMap) -> Result<(), String> {
         self.middles = ground::middles(map);
         let division = Some(ground::division(map));
-        let find_places = |day: &mut Day| {
-            let count = |day: &Day| {
-                let [buildings, bridges] = [day.buildings.len(), day.bridges.len()];
-                let units = day.troops.len() + day.ships.len();
-                [buildings, bridges, day.roads.len(), day.claims.len(), units]
-            };
-            let before = count(day);
-            for city in &mut day.cities {
-                city.region = ground::region_at(map, city.place());
-            }
-            for person in &mut day.people {
-                let can_stand = |place| ground::check(map, place).is_ok();
-                person.place = person.place.filter(|it| can_stand((*it).into()));
-            }
-            let can_be = |means: Means, place: Place| means.can_be_at(map, place.into());
-            day.troops.retain(|it| can_be(Means::Land, it.place));
-            day.ships
-                .retain(|it| can_be(Means::Water(it.kind.into()), it.place));
-            let troops: HashSet<_> = day.troops.iter().map(|it| it.id).collect();
-            for building in &mut day.buildings {
-                building.work = building.work.filter(|work| match work.order {
-                    Order::Training { troop } => troops.contains(&troop),
-                    Order::Ship { kind, place, .. } => can_be(Means::Water(kind.into()), place),
-                });
-            }
-            let mut taken = HashSet::new();
-            day.buildings.retain_mut(|building| {
-                let (kind, place) = (building.kind, building.place());
-                let is_good =
-                    ground::check(map, place).is_ok() && buildings::can_stay(map, building);
-                let region = ground::region_at(map, place).filter(|_| is_good);
-                building.region = region.unwrap_or(building.region);
-                region.is_some_and(|region| taken.insert((kind, region)))
-            });
-            if day.division != division {
-                day.bridges.clear();
-                day.roads.clear();
-                day.claims.clear();
-                day.division = division;
-                for news in &mut day.newsreel {
-                    news.region = None;
-                }
-            }
-            // Its river can be gone on its own.
-            let is_needed = |it: &Bridge| ground::is_fresh_water(map, Vec2::new(it.x, it.y));
-            day.bridges.retain(is_needed);
-            let has_bridge = |end: &RoadEnd| match end {
-                RoadEnd::Bridge(id) => day.bridges.iter().any(|it| it.id == *id),
-                RoadEnd::Middle | RoadEnd::Border(_) => true,
-            };
-            day.roads.retain(|road| road.ends.iter().all(has_bridge));
-            let after = count(day);
-            let [buildings, bridges, roads, claims, units] =
-                array::from_fn(|it| before[it] - after[it]);
-            if before != after {
-                let event = Event::LandChanged {
-                    buildings,
-                    bridges,
-                    roads,
-                    claims,
-                    units,
-                };
-                day.newsreel.push(News::new(None, event));
-            }
-        };
         let mut day = self.day.clone();
-        find_places(&mut day);
+        find_places(&mut day, map, division);
         if day == self.day {
             return Ok(());
         }
         self.change(|day| {
-            find_places(day);
+            find_places(day, map, division);
             Ok(())
         })
+    }
+
+    /// Does the same for a day from before, if that was on another map. The game has to know this
+    /// one already. Nobody has to know what is gone.
+    pub fn fit(&self, day: &mut Day, map: &WorldMap) {
+        if day.division.is_some() && day.division != self.day.division {
+            let count = day.newsreel.len();
+            find_places(day, map, self.day.division);
+            day.newsreel.truncate(count);
+        }
     }
 
     /// How the next day would begin if this one ended now.
     pub fn tomorrow(&self) -> Day {
         let mut next = self.day.next();
-        self.name_places(&mut next, 0);
+        name_places(&self.middles, &mut next, 0);
         next
     }
 
     /// Goes on to the next day. The file of this one stays as it is from now on.
     pub fn end_day(&mut self) -> Result<(), String> {
+        if self.is_picture() {
+            return Err(ONLY_A_REPLAY.into());
+        }
         let next = self.tomorrow();
         // In this order, the game can always go on, wherever this ends.
         json::write(&day_file(&self.folder, self.day.date), &self.day)
@@ -277,9 +257,107 @@ impl Game {
             .map_err(not_saved)?;
         let recording = Recording::begin(&self.folder, &next).map_err(not_saved)?;
         json::write(&self.folder.join(MAIN), &Main::new(next.date)).map_err(not_saved)?;
-        self.recording = recording;
+        self.recording = Some(recording);
         self.day = next;
         Ok(())
+    }
+}
+
+/// Does for a day what `Game::survey` says.
+fn find_places(day: &mut Day, map: &WorldMap, division: Option<u32>) {
+    let count = |day: &Day| {
+        let [buildings, bridges] = [day.buildings.len(), day.bridges.len()];
+        let units = day.troops.len() + day.ships.len();
+        [buildings, bridges, day.roads.len(), day.claims.len(), units]
+    };
+    let before = count(day);
+    for city in &mut day.cities {
+        city.region = ground::region_at(map, city.place());
+    }
+    for person in &mut day.people {
+        let can_stand = |place| ground::check(map, place).is_ok();
+        person.place = person.place.filter(|it| can_stand((*it).into()));
+    }
+    let can_be = |means: Means, place: Place| means.can_be_at(map, place.into());
+    day.troops.retain(|it| can_be(Means::Land, it.place));
+    day.ships
+        .retain(|it| can_be(Means::Water(it.kind.into()), it.place));
+    let troops: HashSet<_> = day.troops.iter().map(|it| it.id).collect();
+    for building in &mut day.buildings {
+        building.work = building.work.filter(|work| match work.order {
+            Order::Training { troop } => troops.contains(&troop),
+            Order::Ship { kind, place, .. } => can_be(Means::Water(kind.into()), place),
+        });
+    }
+    let mut taken = HashSet::new();
+    day.buildings.retain_mut(|building| {
+        let (kind, place) = (building.kind, building.place());
+        let is_good = ground::check(map, place).is_ok() && buildings::can_stay(map, building);
+        let region = ground::region_at(map, place).filter(|_| is_good);
+        building.region = region.unwrap_or(building.region);
+        region.is_some_and(|region| taken.insert((kind, region)))
+    });
+    if day.division != division {
+        day.bridges.clear();
+        day.roads.clear();
+        day.claims.clear();
+        day.division = division;
+        for news in &mut day.newsreel {
+            news.region = None;
+        }
+    }
+    // Its river can be gone on its own.
+    let is_needed = |it: &Bridge| ground::is_fresh_water(map, Vec2::new(it.x, it.y));
+    day.bridges.retain(is_needed);
+    let has_bridge = |end: &RoadEnd| match end {
+        RoadEnd::Bridge(id) => day.bridges.iter().any(|it| it.id == *id),
+        RoadEnd::Middle | RoadEnd::Border(_) => true,
+    };
+    day.roads.retain(|road| road.ends.iter().all(has_bridge));
+    let after = count(day);
+    let [buildings, bridges, roads, claims, units] = array::from_fn(|it| before[it] - after[it]);
+    if before != after {
+        let event = Event::LandChanged {
+            buildings,
+            bridges,
+            roads,
+            claims,
+            units,
+        };
+        day.newsreel.push(News::new(None, event));
+    }
+}
+
+/// Whether there is a game that the player can change. That is a condition for systems.
+pub fn can_change(game: Option<Res<Game>>) -> bool {
+    game.is_some_and(|it| !it.is_picture())
+}
+
+/// Says in the newsreel where things have happened. The first items know that already.
+fn name_places(middles: &HashMap<u16, Vec2>, day: &mut Day, known: usize) {
+    for news in day.newsreel.iter_mut().skip(known) {
+        let region = news.region.filter(|it| middles.contains_key(it));
+        news.place = region.and_then(|it| place_name(&day.cities, it, middles[&it]));
+    }
+}
+
+/// Reads the file of a day, if there is one.
+fn read_day(file: &Path, date: Date) -> Result<Option<Day>, String> {
+    // In files of another version, everything else can be different too.
+    #[derive(Deserialize)]
+    struct Version {
+        version: u32,
+    }
+    if let Some(Version { version }) = json::read(file)? {
+        check(file, version, day::VERSION)?;
+    }
+    match json::read::<Day>(file)? {
+        Some(day) if day.date != date => Err(format!(
+            "{} is damaged: it is about {}.",
+            file.display(),
+            day.date
+        )),
+        day => Ok(day),
     }
 }
 

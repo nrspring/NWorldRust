@@ -152,7 +152,12 @@ fn find_meetings(game: Res<Game>, map: Res<WorldMap>, mut all: ResMut<Meetings>)
         let country = day.country_by(side.country);
         country.map_or(CountryColor::numbered(9), |it| it.color)
     };
-    let found = meetings(day, &map).into_iter();
+    // There are no battles in a replay.
+    let found = match game.is_picture() {
+        true => Vec::new(),
+        false => meetings(day, &map),
+    };
+    let found = found.into_iter();
     let found = found.map(|it| (it.sides.iter().map(color).collect(), it));
     all.set_if_neq(Meetings(found.map(|(colors, it)| (it, colors)).collect()));
 }

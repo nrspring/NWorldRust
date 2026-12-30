@@ -29,7 +29,7 @@ use crate::{
     destroying::Destroying,
     dialogs::{Close, scrolling, spawn_close_button, spawn_dialog, spawn_heading},
     founding::{Founding, GoBack, Step},
-    game::Game,
+    game::{Game, can_change},
     moves::Travel,
     roadblocks::Blocking,
     roads::Problem,
@@ -54,7 +54,7 @@ impl Plugin for BuildDialogPlugin {
                 (
                     use_key
                         .run_if(resource_exists::<Founding>)
-                        .run_if(resource_exists::<Game>),
+                        .run_if(can_change),
                     focus_first,
                     show_state.run_if(resource_exists::<Founding>),
                     show_problem

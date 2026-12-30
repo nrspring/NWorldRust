@@ -65,6 +65,7 @@ impl Plugin for FoundingPlugin {
                 (
                     use_key_on_map.before(Phase::Navigate).before(DialogKeys),
                     begin.run_if(resource_added::<Game>),
+                    give_up.run_if(resource_exists::<Game>),
                     show_step
                         .run_if(resource_exists::<Game>)
                         .run_if(resource_changed::<Founding>),
@@ -194,6 +195,13 @@ pub struct GoBack;
 
 fn begin(game: Res<Game>, mut founding: ResMut<Founding>) {
     founding.step = Step::after(game.day());
+}
+
+/// In a replay, there is nothing to do.
+fn give_up(game: Res<Game>, mut founding: ResMut<Founding>) {
+    if game.is_picture() && founding.step.is_some() {
+        founding.step = None;
+    }
 }
 
 fn show_step(

@@ -21,7 +21,7 @@ use crate::{
     dialogs::DialogKeys,
     flag::small_flag,
     founding::Founding,
-    game::Game,
+    game::{Game, can_change},
     ground,
     menus::{Menu, ShowMenus},
     people::{ShowPeople, Somebody},
@@ -53,7 +53,7 @@ impl Plugin for ClaimsPlugin {
                         .after(ShowPeople)
                         .before(Step::Draw),
                 )
-                    .run_if(resource_exists::<Game>)
+                    .run_if(can_change)
                     .run_if(resource_exists::<WorldMap>),
             )
             .add_observer(answer)
@@ -180,7 +180,7 @@ fn ask(
     }
 }
 
-/// The questions are asked again after the battle.
+/// The questions are asked again after the battle or the replay.
 fn put_away(_: On<PutAway>, cards: Query<Entity, With<Card>>, mut commands: Commands) {
     for card in &cards {
         commands.entity(card).despawn();

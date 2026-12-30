@@ -135,7 +135,7 @@ fn find_reach(
     mut view: ResMut<RangeView>,
 ) {
     let found = match selected.0 {
-        Some(Subject::Unit(unit)) => reach_of(game.day(), unit, &map, &built),
+        Some(Subject::Unit(unit)) if !game.is_picture() => reach_of(game.day(), unit, &map, &built),
         _ => None,
     };
     let (reach, note) = match found {

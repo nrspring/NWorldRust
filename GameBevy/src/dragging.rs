@@ -21,7 +21,7 @@ use crate::{
     day::{Building, BuildingKind, Day},
     dialogs::{Close, grouped, spawn_dialog, spawn_heading, spawn_tiles},
     founding::Founding,
-    game::Game,
+    game::{Game, can_change},
     ground,
     ids::{ArmyId, BuildingId, TroopId},
     moves::Travel,
@@ -72,7 +72,7 @@ impl Plugin for DraggingPlugin {
                         .after(Phase::Navigate)
                         .before(Aiming::Show),
                 )
-                    .run_if(resource_exists::<Game>)
+                    .run_if(can_change)
                     .run_if(resource_exists::<Viewpoint>)
                     .run_if(resource_exists::<WorldMap>),
             );

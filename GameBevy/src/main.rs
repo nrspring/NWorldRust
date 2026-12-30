@@ -68,6 +68,7 @@ mod raising;
 mod ranks;
 mod reach;
 mod recording;
+mod replay;
 mod roadblocks;
 mod roads;
 mod rules;
@@ -109,6 +110,7 @@ use palette::PalettePlugin;
 use people::PeoplePlugin;
 use pins::PinsPlugin;
 use radial::RadialPlugin;
+use replay::ReplayPlugin;
 use towns::TownsPlugin;
 use world_view_bevy::{WorldViewPlugin, model_files::ModelFilesPlugin};
 
@@ -135,7 +137,7 @@ fn main() {
                 DialogsPlugin,
                 PalettePlugin,
                 (RadialPlugin, DraggingPlugin, BattlePlugin),
-                (BlurPlugin, AlertPlugin, PinsPlugin),
+                (BlurPlugin, AlertPlugin, PinsPlugin, ReplayPlugin),
             ),
             OpeningPlugin {
                 settings: settings::file(),

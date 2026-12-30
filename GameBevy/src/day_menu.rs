@@ -149,11 +149,12 @@ fn begin_next_day(
     }
 }
 
-/// Before the first day can end, the player needs everything to begin with.
+/// Before the first day can end, the player needs everything to begin with. In a replay, no day
+/// can.
 fn lock_menu(game: Res<Game>, mut menu: Single<&mut Menu, With<DayMenu>>) {
-    let is_early = game.day().missing().is_some();
-    if menu.is_locked != is_early {
-        menu.is_locked = is_early;
+    let is_locked = game.day().missing().is_some() || game.is_picture();
+    if menu.is_locked != is_locked {
+        menu.is_locked = is_locked;
     }
 }
 

@@ -66,7 +66,8 @@ pub enum Change {
 pub struct Next(pub Option<Change>);
 
 /// The map of the world goes away for a while, and the saved game with it. Whatever still shows
-/// something about them has to stop that right now.
+/// something about them has to stop that right now. The same goes for the beginning and the end of a
+/// replay, although only the saved game is another one then.
 #[derive(Event)]
 pub struct PutAway;
 

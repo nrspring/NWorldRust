@@ -8,6 +8,7 @@
 //!
 //! `game.rs` writes down every change here. If something else has changed the saved game, such as
 //! a version from before there were recordings, that becomes an action too when the game goes on.
+//! `replay.rs` shows all of it again.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -20,7 +21,13 @@ use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{calendar::Date, day::Day, ground, ids::SomeId, units::Unit};
+use crate::{
+    calendar::Date,
+    day::{self, Day},
+    ground,
+    ids::SomeId,
+    units::Unit,
+};
 
 /// The folder with the files of all days.
 const FOLDER: &str = "Recordings";
@@ -66,6 +73,14 @@ impl Journey {
             unit: unit.into(),
             route: route.collect(),
         }
+    }
+
+    pub fn is_of(&self, unit: Unit) -> bool {
+        self.unit == unit.into()
+    }
+
+    pub fn route(&self) -> impl Iterator<Item = Vec2> {
+        self.route.iter().copied().map(Vec2::from)
     }
 }
 
@@ -155,6 +170,15 @@ fn find<'a>(mut value: &'a mut Value, way: &[Key]) -> Option<&'a mut Value> {
 }
 
 impl Change {
+    /// The list or the value of the day that it is in, such as "troops".
+    fn part(&self) -> Option<&str> {
+        let (Self::Set { way, .. } | Self::Unset { way } | Self::Splice { way, .. }) = self;
+        match way.first()? {
+            Key::Name(name) => Some(name),
+            Key::Number(_) => None,
+        }
+    }
+
     /// Does it again. There is nothing if it doesn't fit.
     fn apply(&self, day: &mut Value) -> Option<()> {
         match self {
@@ -230,6 +254,131 @@ impl Content {
     }
 }
 
+/// The recording of a day that is played again. It is between two actions, or at one of the ends.
+/// Nothing in here writes anything.
+pub struct Playback {
+    first: Value,
+    actions: Vec<Action>,
+    /// Everything as it is now, after so many actions.
+    now: Value,
+    done: usize,
+    /// How much news there was before the last one of them.
+    known: usize,
+}
+
+impl Playback {
+    /// Reads the recording of a day, if there is one. `saves` is the folder for saved games.
+    pub fn open(saves: &Path, date: Date) -> Result<Option<Self>, String> {
+        let file = Recording::file(saves, date);
+        let Some(Content { start, actions, .. }) = Content::read(&file)? else {
+            return Ok(None);
+        };
+        let playback = Self::new(start.day, actions);
+        match playback.day() {
+            Ok(day) if day.version == day::VERSION && day.date == date => Ok(Some(playback)),
+            Ok(_) => Err(format!("{} is about something else.", file.display())),
+            Err(why) => Err(format!("{} is damaged: {why}", file.display())),
+        }
+    }
+
+    /// A day on which nothing happens.
+    pub fn still(day: &Day) -> Result<Self, String> {
+        Ok(Self::new(value_of(day)?, Vec::new()))
+    }
+
+    fn new(first: Value, actions: Vec<Action>) -> Self {
+        let now = first.clone();
+        let known = news_in(&now);
+        Self {
+            first,
+            actions,
+            now,
+            done: 0,
+            known,
+        }
+    }
+
+    /// How everything is now.
+    pub fn day(&self) -> Result<Day, String> {
+        Day::deserialize(&self.now).map_err(|it| it.to_string())
+    }
+
+    /// How many actions there are, and how many of them have been done.
+    pub fn count(&self) -> usize {
+        self.actions.len()
+    }
+
+    pub fn done(&self) -> usize {
+        self.done
+    }
+
+    /// Does the next action. If it doesn't fit, it and all after it are left out, because nobody
+    /// can say what they did. The result is whether there was one.
+    pub fn go_on(&mut self) -> bool {
+        let Some(action) = self.actions.get(self.done) else {
+            return false;
+        };
+        let mut now = self.now.clone();
+        let fits = action.changes.iter().all(|it| it.apply(&mut now).is_some());
+        if !fits || Day::deserialize(&now).is_err() {
+            self.actions.truncate(self.done);
+            return false;
+        }
+        self.known = news_in(&self.now);
+        self.now = now;
+        self.done += 1;
+        true
+    }
+
+    /// Takes the last action back. The result is whether there was one.
+    pub fn go_back(&mut self) -> bool {
+        let Some(before) = self.done.checked_sub(1) else {
+            return false;
+        };
+        self.rewind();
+        while self.done < before && self.go_on() {}
+        true
+    }
+
+    /// Goes to the end of the day.
+    pub fn go_to_end(&mut self) {
+        while self.go_on() {}
+    }
+
+    /// Goes back to how the day began.
+    pub fn rewind(&mut self) {
+        self.now = self.first.clone();
+        self.done = 0;
+        self.known = news_in(&self.now);
+    }
+
+    fn last(&self) -> Option<&Action> {
+        self.actions.get(self.done.checked_sub(1)?)
+    }
+
+    /// How many items of the newsreel were there before the last action.
+    pub fn known_news(&self) -> usize {
+        self.known
+    }
+
+    /// The way that somebody went in the last action.
+    pub fn journey(&self) -> Option<&Journey> {
+        self.last()?.journey.as_ref()
+    }
+
+    /// The first thing that the last action has changed, such as "troops". That is for when there
+    /// is no news about it.
+    pub fn changed_part(&self) -> Option<&str> {
+        let mut parts = self.last()?.changes.iter().filter_map(Change::part);
+        parts.next()
+    }
+}
+
+fn news_in(day: &Value) -> usize {
+    let news = day.get("newsreel").and_then(Value::as_array);
+    news.map_or(0, Vec::len)
+}
+
 /// The recording of the current day, which goes on.
 #[derive(Debug)]
 pub struct Recording {
@@ -272,7 +421,7 @@ fn cannot_write(file: &Path, error: io::Error) -> String {
 }
 
 impl Recording {
-    fn file(saves: &Path, date: Date) -> PathBuf {
+    pub fn file(saves: &Path, date: Date) -> PathBuf {
         let name = Path::new(&date.file_name()).with_extension("jsonl");
         saves.join(FOLDER).join(name)
     }
