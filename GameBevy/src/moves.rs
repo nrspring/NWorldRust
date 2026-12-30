@@ -25,6 +25,7 @@ use crate::{
     placing,
     radial::Selected,
     reach::{Goal, Reach, Traveler, Works},
+    recording::Journey,
     roads::SavedRoad,
     subject::Subject,
     units::Unit,
@@ -206,7 +207,11 @@ pub fn send(
     let heading = last_heading(&route).unwrap_or_default();
     let Goal { place, cost, .. } = goal;
     let region = ground::region_at(&map, place);
-    if let Err(why) = game.change(|day| day.move_unit(id, place, heading, region, cost)) {
+    let journey = Journey::new(id, &route);
+    let result = game.change_on_the_way(journey, |day| {
+        day.move_unit(id, place, heading, region, cost)
+    });
+    if let Err(why) = result {
         travel.trouble = Some(why);
         return;
     }

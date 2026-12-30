@@ -3,7 +3,7 @@
 //!
 //! In the folder for saved games, `game.json` says which day it is, and there is a file for every
 //! day that there ever was. All are JSON files with a version, so that other programs can read
-//! them too.
+//! them too. `recording.rs` also keeps every single change.
 
 use std::{
     array,
@@ -23,6 +23,7 @@ use crate::{
     forts, ground, json,
     news::{Event, News, place_name},
     production::Order,
+    recording::{Journey, Recording},
     supply,
     units::Means,
 };
@@ -40,6 +41,7 @@ pub struct Game {
     /// The folder with the files.
     folder: PathBuf,
     day: Day,
+    recording: Recording,
     /// The middle of each region on the map, which is empty until `survey` has seen that.
     middles: HashMap<u16, Vec2>,
 }
@@ -114,9 +116,11 @@ impl Game {
             // This comes last, so that there is always a day to go on with.
             json::write(&folder.join(MAIN), &Main::new(date))?;
         }
+        let recording = Recording::open(&folder, &day)?;
         Ok(Self {
             folder,
             day,
+            recording,
             middles: HashMap::new(),
         })
     }
@@ -133,13 +137,34 @@ impl Game {
         &mut self,
         change: impl FnOnce(&mut Day) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.change_and_record(None, change)
+    }
+
+    /// The same for somebody who goes somewhere. The recording has their way too.
+    pub fn change_on_the_way<T>(
+        &mut self,
+        journey: Journey,
+        change: impl FnOnce(&mut Day) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.change_and_record(Some(journey), change)
+    }
+
+    fn change_and_record<T>(
+        &mut self,
+        journey: Option<Journey>,
+        change: impl FnOnce(&mut Day) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut day = self.day.clone();
         let result = change(&mut day)?;
         forts::turn_out(&self.day, &mut day);
         day.end_armies();
         supply::report(&self.day, &mut day);
         self.name_places(&mut day, self.day.newsreel.len());
-        json::write(&day_file(&self.folder, day.date), &day).map_err(not_saved)?;
+        let undo = self.recording.add(&day, journey).map_err(not_saved)?;
+        if let Err(why) = json::write(&day_file(&self.folder, day.date), &day) {
+            self.recording.take_back(undo);
+            return Err(not_saved(why));
+        }
         self.day = day;
         Ok(result)
     }
@@ -249,8 +274,10 @@ impl Game {
         // In this order, the game can always go on, wherever this ends.
         json::write(&day_file(&self.folder, self.day.date), &self.day)
             .and_then(|()| json::write(&day_file(&self.folder, next.date), &next))
-            .and_then(|()| json::write(&self.folder.join(MAIN), &Main::new(next.date)))
             .map_err(not_saved)?;
+        let recording = Recording::begin(&self.folder, &next).map_err(not_saved)?;
+        json::write(&self.folder.join(MAIN), &Main::new(next.date)).map_err(not_saved)?;
+        self.recording = recording;
         self.day = next;
         Ok(())
     }

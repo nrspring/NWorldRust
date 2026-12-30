@@ -67,6 +67,7 @@ mod radial;
 mod raising;
 mod ranks;
 mod reach;
+mod recording;
 mod roadblocks;
 mod roads;
 mod rules;
