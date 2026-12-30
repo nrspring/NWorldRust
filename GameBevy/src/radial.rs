@@ -29,6 +29,7 @@ use crate::{
     building_dialog::{self, BuildingDialogPlugin},
     building_signs,
     buildings::Structure,
+    crowds::{self, Crowds},
     dialogs::DialogKeys,
     flag::small_flag,
     footer,
@@ -331,13 +332,21 @@ fn use_click(
     founding: Res<Founding>,
     mut clicks: Clicks,
     subjects: Subjects,
-    travel: Res<Travel>,
+    (travel, crowds): (Res<Travel>, Res<Crowds>),
     mut selected: ResMut<Selected>,
     mut commands: Commands,
 ) {
     let Some(cursor) = clicks.next(founding.step.is_none()) else {
         return;
     };
+    // A name that several share opens a list of them.
+    if subjects.figure_at(cursor).is_none()
+        && let Some(Subject::Unit(unit)) = subjects.unit_at(cursor)
+        && let Some(crowd) = crowds.led_by(unit)
+    {
+        commands.run_system_cached_with(crowds::open, crowd.clone());
+        return;
+    }
     let there = subjects.right_at(cursor);
     let goal = there.is_none().then(|| subjects.goal_at(cursor, &travel));
     if let Some(goal) = goal.flatten() {

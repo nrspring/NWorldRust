@@ -1,6 +1,7 @@
-//! The units of the saved game on the map: individuals, troops, armies and ships. While they are
-//! near enough, their names are over them. When the cursor is on one of the figures, it says who
-//! that is and what they are. `formations.rs` has the other figures of an army.
+//! The units of the saved game on the map: individuals, troops, armies and ships. Their names are
+//! over them, as far as `crowds.rs` has something to say about them from where the player looks.
+//! When the cursor is on one of the figures, it says who that is and what they are. On a name that
+//! several of them share, it lists them. `formations.rs` has the other figures of an army.
 
 use bevy::{ecs::system::SystemParam, prelude::*, text::LineBreak};
 use world_view_bevy::widgets::WithTheMap;
@@ -21,6 +22,7 @@ use crate::{
     alert::{self, Alert},
     battle::PutAway,
     colors::CountryColor,
+    crowds::{self, Candidate, Crowd, Crowds, Range},
     day::Day,
     flag::{Cloth, small_flag},
     formations::{Companion, FormationsPlugin},
@@ -53,6 +55,7 @@ impl Plugin for PeoplePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PeopleSigns>()
             .init_resource::<Pointed>()
+            .init_resource::<Crowds>()
             .add_plugins(FormationsPlugin)
             .add_observer(put_away)
             .add_systems(Startup, (spawn_label, spawn_layer))
@@ -287,6 +290,19 @@ fn show_label(
     mut name: Single<&mut Text, With<LabelName>>,
     mut title: Single<&mut Text, (With<LabelTitle>, Without<LabelName>)>,
     mut flag: Single<&mut Cloth, With<LabelFlag>>,
+    (crowds, anchors, plates): (
+        Res<Crowds>,
+        Query<&Anchor>,
+        Query<
+            (
+                &ComputedNode,
+                &UiGlobalTransform,
+                &InheritedVisibility,
+                &ChildOf,
+            ),
+            With<Plate>,
+        >,
+    ),
 ) {
     let (mut transform, mut visibility) = label.into_inner();
     // Whoever drags somebody there wants to know something else.
@@ -299,25 +315,49 @@ fn show_label(
         let unit = game.day().unit(id).filter(|_| !is_selected)?;
         Some((unit, pose))
     });
+    // A name that several share says who they are.
+    let crowd = cursor.and_then(|cursor| {
+        plates
+            .iter()
+            .find_map(|(node, transform, is_shown, parent)| {
+                let scale = node.inverse_scale_factor();
+                if !is_shown.get() || !node.contains_point(*transform, cursor / scale) {
+                    return None;
+                }
+                let Anchor(leader) = anchors.get(parent.parent()).ok()?;
+                let top = transform.translation.y - node.size().y / 2.0;
+                Some((crowds.led_by(*leader)?, top * scale))
+            })
+    });
     let id = found.as_ref().map(|it| it.0.unit);
+    let id = id.filter(|_| crowd.is_none());
     if pointed.0 != id {
         pointed.0 = id;
     }
-    let Some((unit, pose)) = found else {
+    let day = game.day();
+    let (country, head) = if let Some((crowd, top)) = crowd {
+        let leader = crowd.units.first().and_then(|it| day.unit(*it));
+        let country = leader.and_then(|it| day.country_by(it.country));
+        name.set_if_neq(Text(crowds::words(day, crowd)));
+        title.set_if_neq(Text(crowds::list(day, crowd)));
+        let x = cursor.map_or(0.0, |it| it.x);
+        (country, Vec2::new(x, top))
+    } else if let Some((unit, pose)) = found {
+        let country = day.country_by(unit.country);
+        name.set_if_neq(Text(unit.name.into()));
+        title.set_if_neq(Text(match country {
+            Some(country) => format!("{}  \u{b7}  {}", unit.what, country.name),
+            None => unit.what,
+        }));
+        (country, viewpoint.cursor_at(pose.head))
+    } else {
         visibility.set_if_neq(Visibility::Hidden);
         return;
     };
-    let country = game.day().country_by(unit.country);
-    name.set_if_neq(Text(unit.name.into()));
-    title.set_if_neq(Text(match country {
-        Some(country) => format!("{}  \u{b7}  {}", unit.what, country.name),
-        None => unit.what,
-    }));
     if let Some(country) = country {
         flag.set_if_neq(Cloth(country.color));
     }
 
-    let head = viewpoint.cursor_at(pose.head);
     let half = plate.size().x * plate.inverse_scale_factor() / 2.0;
     let farthest = pointer.window_size().x - EDGE - half;
     let x = head.x.min(farthest).max(EDGE + half);
@@ -346,8 +386,10 @@ fn put_away(
     mut label: Single<&mut Visibility, With<Label>>,
     mut pointed: ResMut<Pointed>,
     mut taken: ResMut<PeopleSigns>,
+    mut crowds: ResMut<Crowds>,
     mut commands: Commands,
 ) {
+    crowds.0.clear();
     for anchor in &anchors {
         commands.entity(anchor).despawn();
     }
@@ -379,34 +421,55 @@ fn show_signs(
     mut icons: Query<&mut Node, (With<SiegeIcon>, Without<Stem>)>,
     mut words: Query<&mut Text, With<Words>>,
     mut cloths: Query<&mut Cloth>,
-    mut taken: ResMut<PeopleSigns>,
+    (mut taken, mut crowds): (ResMut<PeopleSigns>, ResMut<Crowds>),
     mut commands: Commands,
 ) {
     let day = game.day();
     let eye = viewpoint.eye();
     let place = |(who, model, shape): (Unit, &Model, &Shape)| {
         let pose = Pose::new(model, shape, &viewpoint, &map);
-        let is_seen =
-            !pose.is_far && viewpoint.is_ahead(pose.feet) && !is_behind_land(&map, eye, pose.head);
+        // Where the figure is too small to be made out, only some have a name.
+        let range = match viewpoint.is_ahead(pose.feet) {
+            true => Range::of(pose.is_far, viewpoint.scale_at(pose.feet)),
+            false => Range::Far,
+        };
+        let is_seen = range.shows(who)
+            && viewpoint.is_ahead(pose.feet)
+            && !is_behind_land(&map, eye, pose.head);
         let ends = [pose.feet, pose.head].map(|it| viewpoint.cursor_at(it));
         let breadth = pose.breadth * viewpoint.scale_at(pose.feet);
-        is_seen.then_some((who, ends, breadth))
+        is_seen.then_some((who, ends, breadth, range))
     };
-    // Everybody who can be seen and isn't far away, the nearest first.
+    // Everybody who can be seen and can have a name, the nearest first.
     let first = figures.first.iter();
     let first = first.map(|(who, model, shape)| (who.0, model, shape));
-    let mut seen: Vec<(Unit, [Vec2; 2], f32)> = first.filter_map(place).collect();
-    seen.sort_by(|(_, [a, _], _), (_, [b, _], _)| b.y.total_cmp(&a.y));
+    let mut seen: Vec<(Unit, [Vec2; 2], f32, Range)> = first.filter_map(place).collect();
+    seen.sort_by(|(_, [a, _], ..), (_, [b, _], ..)| b.y.total_cmp(&a.y));
     // No name is in front of anybody.
     let others = figures.companions().filter_map(place);
     let figures_covered = seen.iter().copied().chain(others);
-    let figures_covered = figures_covered.map(|(_, [feet, head], breadth)| {
+    let figures_covered = figures_covered.map(|(_, [feet, head], breadth, _)| {
         let half = 0.7 * breadth;
         Rect::new(head.x - half, head.y, head.x + half, feet.y)
     });
     let mut covered: Vec<Rect> = figures_covered.collect();
     let figures_covered = covered.len();
     covered.extend(&labels.0);
+    // The one that is selected has its name in the labels around it.
+    let candidates = seen.iter().filter_map(|&(unit, [_, head], _, range)| {
+        let country = day.unit(unit)?.country;
+        let is_selected = selected.0 == Some(Subject::Unit(unit));
+        (!is_selected).then_some(Candidate {
+            unit,
+            country,
+            head,
+            range,
+        })
+    });
+    let all: Vec<Crowd> = crowds::gather(candidates.collect());
+    let shared = all.iter().filter(|it| it.units.len() > 1).cloned();
+    crowds.set_if_neq(Crowds(shared.collect()));
+    let leader_of = |unit: Unit| all.iter().find(|it| it.units.first() == Some(&unit));
     let mut names = Vec::new();
 
     for (anchor, Anchor(id), parts, _, mut visibility) in &mut anchors {
@@ -416,20 +479,31 @@ fn show_signs(
             continue;
         };
         let color = color_of(day, &unit);
+        let crowd = leader_of(*id);
+        // Without a name of their own at the moment, it is kept as it would be.
+        let says = match crowd {
+            Some(crowd) => crowds::words(day, crowd),
+            None => unit.sign().into_owned(),
+        };
+        let is_besieged = crowd.map_or(unit.is_besieged, |crowd| {
+            let mut units = crowd.units.iter().filter_map(|it| day.unit(*it));
+            units.any(|it| it.is_besieged)
+        });
         for part in children.iter_descendants(anchor) {
             if let Ok(mut words) = words.get_mut(part)
-                && words.0 != unit.sign()
+                && words.0 != says
             {
-                words.0 = unit.sign().into();
+                words.0.clone_from(&says);
             }
             if let Ok(mut cloth) = cloths.get_mut(part) {
                 cloth.set_if_neq(Cloth(color));
             }
             if let Ok(mut icon) = icons.get_mut(part) {
-                show_siege(&mut icon, unit.is_besieged);
+                show_siege(&mut icon, is_besieged);
             }
         }
-        if !seen.iter().any(|it| it.0 == *id) {
+        // Those without a crowd of their own are in another one, or have no name from there.
+        if crowd.is_none() {
             visibility.set_if_neq(Visibility::Hidden);
         }
         let plate = parts.iter().find_map(|it| plates.get(it).ok());
@@ -440,7 +514,10 @@ fn show_signs(
         ));
     }
 
-    for (id, [_, head], _) in &seen {
+    for (id, [_, head], ..) in &seen {
+        if leader_of(*id).is_none() && selected.0 != Some(Subject::Unit(*id)) {
+            continue;
+        }
         let Some((_, anchor, Some(size))) = names.iter().find(|it| it.0 == *id) else {
             continue;
         };

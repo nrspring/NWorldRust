@@ -1,6 +1,6 @@
-//! The part of an army's dialog that says who is in it, and who else is close enough. This is where
-//! the player changes that. `armies.rs` has the rules for it, and `mustering.rs` is for how an army
-//! begins.
+//! The part of an army's or a fleet's dialog that says who is in it, and who else is close enough.
+//! This is where the player changes that. `armies.rs` has the rules for it, and `mustering.rs` is
+//! for how one begins.
 
 use bevy::{input_focus::InputFocus, prelude::*, ui_widgets::Activate};
 use world_view_bevy::{
@@ -16,7 +16,8 @@ use crate::{
     game::Game,
     ground,
     ids::ArmyId,
-    units::{Info, Unit},
+    ships::Sailing,
+    units::{Info, Means, Unit},
 };
 
 pub struct RanksPlugin;
@@ -55,7 +56,7 @@ struct BreakUp(ArmyId);
 
 /// Adds this part to a dialog. The lists are filled in the next frame, and again whenever something
 /// has changed.
-pub fn spawn_ranks(dialog: &mut ChildSpawnerCommands, army: ArmyId) {
+pub fn spawn_ranks(dialog: &mut ChildSpawnerCommands, army: ArmyId, at_sea: bool) {
     let part = Node {
         flex_shrink: 0.0,
         margin: UiRect::top(px(20)),
@@ -82,7 +83,11 @@ pub fn spawn_ranks(dialog: &mut ChildSpawnerCommands, army: ArmyId) {
         part.spawn(both).with_children(|both| {
             both.spawn(side.clone()).with_children(|side| {
                 side.spawn(title.clone()).with_children(|title| {
-                    title.spawn(bold("In this army", 15.0, PAPER));
+                    let heading = match at_sea {
+                        true => "In this fleet",
+                        false => "In this army",
+                    };
+                    title.spawn(bold(heading, 15.0, PAPER));
                     title
                         .spawn((BreakUp(army), button(Look::Quiet)))
                         .with_child(text("Break it up", 13.0, PAPER))
@@ -96,8 +101,16 @@ pub fn spawn_ranks(dialog: &mut ChildSpawnerCommands, army: ArmyId) {
                 spawn_list(side, List::Outside(army));
             });
         });
-        let words = "Nobody loses any moves by coming or going. You can also drag troops and \
-                     people onto an army on the map.";
+        let words = match at_sea {
+            true => {
+                "No ship loses any moves by coming or going. You can also drag ships onto a \
+                 fleet on the map."
+            }
+            false => {
+                "Nobody loses any moves by coming or going. You can also drag troops and people \
+                 onto an army on the map."
+            }
+        };
         part.spawn(text(words, 13.0, MUTED));
     });
 }
@@ -110,11 +123,9 @@ fn spawn_list(side: &mut ChildSpawnerCommands, list: List) {
 fn others<'a>(day: &'a Day, map: &WorldMap, army: ArmyId) -> Result<Vec<Info<'a>>, String> {
     let info = day.unit(Unit::Army(army)).ok_or("There is no such army.")?;
     day.check_leads(&info)?;
-    let region = |place: Option<Vec2>| ground::region_at(map, place?);
-    let there = region(info.place);
     let can_join = |it: &Info| {
-        let regions = [region(it.place), there];
-        day.check_joining(it.unit, army, regions).is_ok()
+        day.check_joining(it.unit, army, regions(day, map, it.unit, army))
+            .is_ok()
     };
     let others: Vec<_> = day.units().filter(can_join).collect();
     match others.is_empty() {
@@ -165,9 +176,16 @@ fn show_ranks(
     }
 }
 
-/// Where the next one stands who leaves an army.
-fn place_beside(map: &WorldMap, day: &Day, army: ArmyId) -> Option<Vec2> {
-    camps::beside_army(map, day, day.army(army)?.place.into())
+/// Where the next one stands who leaves an army or a fleet.
+fn place_beside(map: &WorldMap, day: &Day, army: ArmyId, unit: Unit) -> Option<Vec2> {
+    let place = day.army(army)?.place.into();
+    match unit {
+        Unit::Ship(id) => {
+            let ship = day.ships.iter().find(|it| it.id == id)?;
+            camps::beside_fleet(map, day, ship.kind, place)
+        }
+        _ => camps::beside_army(map, day, place),
+    }
 }
 
 fn take_out(
@@ -183,7 +201,7 @@ fn take_out(
     };
     let result = game.change(|day| {
         let army = day.unit(*unit).and_then(|it| it.army);
-        let place = army.and_then(|it| place_beside(&map, day, it));
+        let place = army.and_then(|it| place_beside(&map, day, it, *unit));
         // The last one stays where the army was.
         let is_last = army.is_some_and(|it| day.ranks(it).count() == 1);
         day.leave_army(*unit, place.filter(|_| !is_last))
@@ -209,15 +227,51 @@ fn add(
     focus.clear();
 }
 
-/// The regions where a unit and an army are.
+/// The regions where a unit and an army are. For ships, that can be a part of the sea.
 pub fn regions(day: &Day, map: &WorldMap, unit: Unit, army: ArmyId) -> [Option<u16>; 2] {
-    [unit, Unit::Army(army)].map(|it| ground::region_at(map, day.unit(it)?.place?))
+    let at_sea = matches!(unit, Unit::Ship(_));
+    [unit, Unit::Army(army)].map(|it| {
+        let place = day.unit(it)?.place?;
+        match at_sea {
+            true => ground::any_region_at(map, place).map(|it| it.raw()),
+            false => ground::region_at(map, place),
+        }
+    })
 }
 
-/// Lets a unit go into an army, if it is close enough.
+/// Lets a unit go into an army or a fleet, if it is close enough.
 pub fn join(day: &mut Day, map: &WorldMap, unit: Unit, army: ArmyId) -> Result<(), String> {
     let regions = regions(day, map, unit, army);
+    day.check_joining(unit, army, regions)?;
+    if let Unit::Ship(_) = unit {
+        make_room(day, map, unit, army)?;
+    }
     day.join_army(unit, army, regions)
+}
+
+/// All ships of a fleet are at the same place, so each of them has to be able to float there. If
+/// the new one can't, the fleet goes to where that is, as long as all of the others can be there.
+fn make_room(day: &mut Day, map: &WorldMap, unit: Unit, fleet: ArmyId) -> Result<(), String> {
+    let info = day.unit(unit).ok_or("There is no such ship.")?;
+    let there = day
+        .unit(Unit::Army(fleet))
+        .ok_or("There is no such fleet.")?;
+    let (Some(from), Some(place), Means::Water(one)) = (info.place, there.place, info.means) else {
+        return Err("There is no such ship.".into());
+    };
+    if one.can_float(map, place) {
+        return Ok(());
+    }
+    let all = Sailing::of(day.ships_of(fleet).map(|it| it.kind));
+    if !all.can_float(map, from) {
+        return Err(format!(
+            "There is no room for {} where {} is.",
+            info.name, there.name
+        ));
+    }
+    let heading = day.ships_of(fleet).next().map_or(0.0, |it| it.heading);
+    day.march(fleet, from, heading, 1.0);
+    Ok(())
 }
 
 fn break_up(
@@ -231,19 +285,24 @@ fn break_up(
         return;
     };
     // The dialog closes on its own when there is no such army anymore.
-    let result = game.change(|day| day.break_up(*army, |day| place_beside(&map, day, *army)));
+    let result =
+        game.change(|day| day.break_up(*army, |day, unit| place_beside(&map, day, *army, unit)));
     notice.0 = result.err().unwrap_or_default();
 }
 
 #[cfg(test)]
 mod tests {
+    use world_view_bevy::map::{Depth, Paint};
+
     use super::*;
     use crate::{
         armies::tests::add_troop,
         buildings::tests::building_app,
+        coast::tests::{add_ship, at_sea, map},
         data_folder::tests::Folder,
         dialogs::tests::{click, is_open, words_in},
         founding::tests::day,
+        ships::ShipKind,
         subject::Subject,
         subject_dialog,
         troops::TroopKind,
@@ -359,6 +418,38 @@ mod tests {
         click_first::<BreakUp>(&mut app);
         assert!(is_open(&mut app));
         assert_eq!(day(&app).armies.len(), 1);
+    }
+
+    #[test]
+    fn a_fleet_moves_to_where_a_new_ship_has_room() {
+        let mut map = map();
+        for index in 0..map.elevations().len() {
+            let depth = Depth::Shallow;
+            map.set_paint(index, Paint { depth, ..default() });
+        }
+        // A frigate can be closer to the shore than a large ship.
+        let near = Vec2::new(100.5, 70.0);
+        let far = Vec2::new(102.0, 70.0);
+        assert!(!ShipKind::MediumWarship.can_float(&map, near));
+        let mut day = at_sea();
+        let frigate = add_ship(&mut day, near);
+        day.ships.last_mut().unwrap().kind = ShipKind::Frigate;
+        let large = add_ship(&mut day, far);
+        let fleet = day.form_army(frigate, "1st Fleet", None).unwrap();
+        join(&mut day, &map, large, fleet).unwrap();
+        assert_eq!(Vec2::from(day.army(fleet).unwrap().place), far);
+        for ship in day.ships.iter().filter(|it| it.army == Some(fleet)) {
+            assert_eq!(Vec2::from(ship.place), far);
+        }
+        // Whoever leaves stays in the same part of the sea, with some distance.
+        let beside = place_beside(&map, &day, fleet, large).unwrap();
+        assert!(beside.distance(far) >= camps::SHIPS_APART - 0.02);
+        let region = |place| ground::any_region_at(&map, place);
+        assert_eq!(region(beside), region(far));
+        // The open sea is another region.
+        let out = add_ship(&mut day, Vec2::new(130.0, 70.0));
+        let error = join(&mut day, &map, out, fleet).unwrap_err();
+        assert!(error.contains("same region"), "{error}");
     }
 
     #[test]

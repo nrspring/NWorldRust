@@ -29,6 +29,9 @@ const BERTHS: [f32; 7] = [4.2, 5.5, 6.9, 8.3, 10.2, 12.2, 15.2];
 /// The same for somebody who leaves an army, and the middle of that.
 const BESIDE: [f32; 5] = [1.9, 2.9, 4.0, 5.2, 6.5];
 
+/// The same for a ship that leaves a fleet.
+const BESIDE_FLEET: [f32; 4] = [SHIPS_APART, 4.5, 6.0, 8.0];
+
 /// How far troops are from each other at least, and ships, in map pixels.
 const APART: f32 = 1.3;
 pub const SHIPS_APART: f32 = 3.2;
@@ -90,6 +93,23 @@ pub fn berth(map: &WorldMap, day: &Day, yard: &Building, kind: ShipKind) -> Opti
     });
     places
         .filter(|it| kind.can_float(map, *it))
+        .find(|it| is_free(it))
+}
+
+/// Where a ship is that leaves a fleet at a `place`: next to it, and in the same part of the sea,
+/// river or lake.
+pub fn beside_fleet(map: &WorldMap, day: &Day, kind: ShipKind, place: Vec2) -> Option<Vec2> {
+    let region = ground::any_region_at(map, place);
+    let is_free = |it: &Vec2| {
+        let mut ships = day.ships.iter();
+        ships.all(|ship| Vec2::from(ship.place).distance(*it) >= SHIPS_APART - 0.01)
+    };
+    let places = BESIDE_FLEET.into_iter().flat_map(|distance| {
+        let around = around(0.0).into_iter();
+        around.map(move |ahead| ground::rounded(place + distance * ahead))
+    });
+    places
+        .filter(|it| ground::any_region_at(map, *it) == region && kind.can_float(map, *it))
         .find(|it| is_free(it))
 }
 

@@ -12,7 +12,7 @@ use crate::{
     ground,
     ids::{ArmyId, BuildingId, CountryId, PersonId, ShipId, SomeId, TroopId},
     news::{Event, News},
-    ships::{Ship, ShipKind},
+    ships::{Sailing, Ship, ShipKind},
     troops::{Troop, TroopKind},
 };
 
@@ -40,12 +40,12 @@ impl From<Unit> for SomeId {
 }
 
 /// How somebody gets from one place to another.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Means {
     Land,
     /// On horseback, which also goes over land, but not through woods.
     Horse,
-    Water(ShipKind),
+    Water(Sailing),
 }
 
 impl Means {
@@ -54,7 +54,7 @@ impl Means {
         match self {
             // Riders can be in woods, on a path or a road.
             Self::Land | Self::Horse => ground::check(map, place).is_ok(),
-            Self::Water(ship) => ship.can_float(map, place),
+            Self::Water(sailing) => sailing.can_float(map, place),
         }
     }
 }
@@ -125,9 +125,13 @@ impl Info<'_> {
         format!("{} of {}", self.moves.floor(), self.all_moves)
     }
 
-    /// What the sign over them says. That is how many people there are too if it is an army.
+    /// What the sign over them says. That is how many people there are too if it is an army, and
+    /// how many ships if it is a fleet.
     pub fn sign(&self) -> Cow<'_, str> {
         match self.unit {
+            Unit::Army(_) if matches!(self.means, Means::Water(_)) => {
+                format!("{}  \u{b7}  {}", self.name, self.what).into()
+            }
             Unit::Army(_) => {
                 let people = grouped(self.people.into());
                 format!("{}  \u{b7}  {people}", self.name).into()
@@ -172,14 +176,14 @@ impl<'a> From<&'a Ship> for Info<'a> {
             name: &ship.name,
             what: ship.kind.name().into(),
             country: ship.country,
-            place: Some(ship.place.into()),
+            place: ship.army.is_none().then(|| ship.place.into()),
             fort: None,
-            army: None,
+            army: ship.army,
             people: 0,
             moves: ship.moves,
             all_moves: MOVES,
             is_besieged: false,
-            means: Means::Water(ship.kind),
+            means: Means::Water(ship.kind.into()),
             look: Look::of_ship(ship.kind, ship.heading),
         }
     }
@@ -255,6 +259,9 @@ impl Day {
         }
         let (name, moves) = (info.name.to_owned(), tenths(cost));
         let event = match unit {
+            Unit::Army(_) if matches!(info.means, Means::Water(_)) => {
+                Event::ShipMoved { name, moves }
+            }
             Unit::Person(_) => Event::PersonMoved { name, moves },
             Unit::Troop(_) | Unit::Army(_) => Event::TroopMoved { name, moves },
             Unit::Ship(_) => Event::ShipMoved { name, moves },
@@ -274,7 +281,7 @@ impl Day {
             }
             Unit::Army(id) => {
                 let share = if before > 0.0 { left / before } else { 0.0 };
-                self.march(id, place, share);
+                self.march(id, place, heading, share);
             }
             Unit::Ship(id) => {
                 for ship in self.ships.iter_mut().filter(|it| it.id == id) {

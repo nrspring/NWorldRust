@@ -109,6 +109,7 @@ impl Day {
             country,
             place: place.into(),
             under_siege: false,
+            at_sea: false,
         };
         let event = Event::ArmyDropped {
             name: army.name.clone(),

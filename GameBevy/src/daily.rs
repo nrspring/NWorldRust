@@ -300,6 +300,7 @@ mod tests {
             place: SPOT.into(),
             heading: 0.0,
             moves: 0.0,
+            army: None,
         });
     }
 

@@ -1,4 +1,4 @@
-//! The part of a unit's dialog where it forms an army. `armies.rs` has the rules for that, and
+//! The part of a unit's dialog where it forms an army, or a ship a fleet. `armies.rs` has the rules for that, and
 //! `ranks.rs` is for how others join it.
 
 use bevy::{
@@ -67,6 +67,7 @@ fn show_mustering(game: Res<Game>, part: Single<(Entity, Ref<Mustering>)>, mut c
         return;
     }
     let day = game.day();
+    let at_sea = matches!(mustering.0, Unit::Ship(_));
     let mut part = commands.entity(entity);
     part.despawn_children();
     if day.check_enlisting(mustering.0).is_err() {
@@ -88,16 +89,27 @@ fn show_mustering(game: Res<Game>, part: Single<(Entity, Ref<Mustering>)>, mut c
         ..column(0.0)
     };
     part.with_children(|part| {
-        part.spawn((bold("Army", 15.0, PAPER), above));
-        let words = "Others in the same region can join it, and then they all travel together.";
+        let (title, words, button_words) = match at_sea {
+            true => (
+                "Fleet",
+                "Other ships in the same region can join it, and then they all sail together.",
+                "Form a fleet",
+            ),
+            false => (
+                "Army",
+                "Others in the same region can join it, and then they all travel together.",
+                "Form an army",
+            ),
+        };
+        part.spawn((bold(title, 15.0, PAPER), above));
         part.spawn(text(words, 13.0, MUTED));
         part.spawn(row).with_children(|row| {
             // Without any other name, it gets this one.
-            let name = day.next_army_name();
+            let name = day.next_name_for(mustering.0);
             let field = text_field(name, SHORT, names::is_allowed, ArmyName);
             row.spawn(around).with_child(field);
             row.spawn(button(Look::Primary))
-                .with_child(bold("Form an army", 14.0, INK))
+                .with_child(bold(button_words, 14.0, INK))
                 .observe(|_: On<Activate>, mut commands: Commands| commands.trigger(Muster));
         });
     });
@@ -126,7 +138,7 @@ fn muster(
     let typed = field.value().to_string();
     let result = game.change(|day| {
         let name = match typed.trim() {
-            "" => day.next_army_name(),
+            "" => day.next_name_for(unit),
             name => name.into(),
         };
         let place = day.unit(unit).and_then(|it| it.place);
@@ -151,6 +163,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        coast::tests::add_ship,
         data_folder::tests::Folder,
         day::tests::SPOT,
         dialogs::tests::{click, find, is_open, words_in},
@@ -212,6 +225,28 @@ mod tests {
         let selected = app.world().resource::<Selected>().0;
         assert_eq!(selected, Some(Subject::Unit(Unit::Army(army))));
         assert_eq!(Game::open(&folder.0).unwrap().day(), day(&app));
+    }
+
+    #[test]
+    fn a_ship_forms_a_fleet() {
+        let folder = Folder::new("mustering-fleet");
+        let mut game = founded_game(&folder);
+        let ship = game.change(|day| Ok(add_ship(day, Vec2::new(170.0, 70.0))));
+        drop(game);
+        let mut app = app(&folder);
+        let subject = Subject::Unit(ship.unwrap());
+        let day_then = day(&app).clone();
+        subject_dialog::open(&mut app.world_mut().commands(), &day_then, subject);
+        app.update();
+        app.update();
+        assert!(words(&mut app).contains(&"1st Fleet".into()));
+        assert!(words(&mut app).contains(&"Form a fleet".into()));
+        form(&mut app, "  ");
+        let fleet = day(&app).armies[0].clone();
+        assert!(fleet.at_sea);
+        let words = words(&mut app);
+        assert!(words.contains(&"In this fleet".into()), "{words:?}");
+        assert!(!words.contains(&"Under siege".into()));
     }
 
     #[test]

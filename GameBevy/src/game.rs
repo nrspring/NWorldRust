@@ -177,12 +177,12 @@ impl Game {
             let can_be = |means: Means, place: Place| means.can_be_at(map, place.into());
             day.troops.retain(|it| can_be(Means::Land, it.place));
             day.ships
-                .retain(|it| can_be(Means::Water(it.kind), it.place));
+                .retain(|it| can_be(Means::Water(it.kind.into()), it.place));
             let troops: HashSet<_> = day.troops.iter().map(|it| it.id).collect();
             for building in &mut day.buildings {
                 building.work = building.work.filter(|work| match work.order {
                     Order::Training { troop } => troops.contains(&troop),
-                    Order::Ship { kind, place, .. } => can_be(Means::Water(kind), place),
+                    Order::Ship { kind, place, .. } => can_be(Means::Water(kind.into()), place),
                 });
             }
             let mut taken = HashSet::new();

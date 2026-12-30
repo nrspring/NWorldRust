@@ -1,6 +1,7 @@
 //! The figures of an army. Its largest unit is in front, like any other unit on the map, and
 //! `people.rs` shows that one. A few others stand around it and go wherever it goes. Where there is
-//! no room for one of them, such as on a bridge or in the water, it isn't there.
+//! no room for one of them, such as on a bridge or in the water, it isn't there. A fleet only has
+//! the one in front, which is its largest ship.
 
 use bevy::prelude::*;
 use world_view_bevy::{
@@ -76,7 +77,7 @@ fn line_up(
 ) {
     let day = game.day();
     let mut wanted = Vec::new();
-    for army in &day.armies {
+    for army in day.armies.iter().filter(|it| !it.at_sea) {
         let color = color_of(day, &day.info_of_army(army));
         let looks = day.looks_of(army.id).into_iter().skip(1).enumerate();
         wanted.extend(looks.map(|(number, look)| (army, number, look, color)));
@@ -156,6 +157,7 @@ mod tests {
     use super::*;
     use crate::{
         armies::tests::add_troop,
+        coast::tests::add_ship,
         data_folder::tests::Folder,
         day::{Day, tests::SPOT},
         founding::tests::{SIZE, app, click_at, map},
@@ -225,6 +227,29 @@ mod tests {
     }
 
     #[test]
+    fn a_fleet_is_a_single_ship_on_the_map() {
+        let folder = Folder::new("fleet-figure");
+        let mut game = founded_game(&folder);
+        game.change(|day| {
+            let first = add_ship(day, Vec2::new(170.0, 70.0));
+            let second = add_ship(day, Vec2::new(180.0, 70.0));
+            let fleet = day.form_army(first, "1st Fleet", None)?;
+            day.join_army(second, fleet, [Some(1); 2])
+        })
+        .unwrap();
+        drop(game);
+        let mut app = app(&folder);
+        app.update();
+        let world = app.world_mut();
+        let mut companions = world.query::<&Companion>();
+        assert_eq!(companions.iter(world).count(), 0);
+        let mut leaders = world.query::<&Somebody>();
+        let fleets = leaders.iter(world);
+        let fleets = fleets.filter(|it| matches!(it.0, Unit::Army(_)));
+        assert_eq!(fleets.count(), 1);
+    }
+
+    #[test]
     fn a_few_figures_are_around_the_first_one() {
         let folder = Folder::new("formation");
         let (mut app, army) = army_app(&folder);
@@ -273,7 +298,7 @@ mod tests {
         let archers = |day: &Day| Unit::Troop(day.troops[1].id);
         let left = change(&mut app, &|day| day.leave_army(archers(day), None));
         assert_eq!(left, ["individual"]);
-        assert!(change(&mut app, &|day| day.break_up(army, |_| None)).is_empty());
+        assert!(change(&mut app, &|day| day.break_up(army, |_, _| None)).is_empty());
     }
 
     /// Like `load_figures`, for the others.

@@ -1,5 +1,5 @@
 //! What there is to know about a city or a unit. This is where the player gives them to another
-//! country, puts them under siege, lets a city raise a militia, and puts units into armies.
+//! country, puts them under siege, lets a city raise a militia, and puts units into armies and fleets.
 //! `building_dialog.rs` is for buildings such as mines.
 
 use bevy::{
@@ -90,8 +90,12 @@ fn spawn_rest(card: &mut ChildSpawnerCommands, day: &Day, subject: Subject) {
         margin: UiRect::top(px(space)),
         ..default()
     };
-    if let Subject::Unit(Unit::Army(army)) = subject {
-        ranks::spawn_ranks(card, army);
+    let at_sea = match subject {
+        Subject::Unit(Unit::Army(army)) => day.army(army).map(|it| it.at_sea),
+        _ => None,
+    };
+    if let (Subject::Unit(Unit::Army(army)), Some(at_sea)) = (subject, at_sea) {
+        ranks::spawn_ranks(card, army, at_sea);
     }
     if subject.can_be_besieged(day) {
         let around = Node {
@@ -104,11 +108,15 @@ fn spawn_rest(card: &mut ChildSpawnerCommands, day: &Day, subject: Subject) {
     if let Subject::City(city) = subject {
         raising::spawn_raising(card, city);
     }
-    if let Subject::Unit(unit @ (Unit::Person(_) | Unit::Troop(_))) = subject {
+    if let Subject::Unit(unit @ (Unit::Person(_) | Unit::Troop(_) | Unit::Ship(_))) = subject {
         mustering::spawn_mustering(card, unit);
     }
     card.spawn((bold("Country", 15.0, PAPER), below(22.0)));
-    let hint = text(hint(subject, day.countries.len()), 13.0, MUTED);
+    let words = match at_sea {
+        Some(true) if day.countries.len() > 1 => "Choose who it belongs to, with all of its ships.",
+        _ => hint(subject, day.countries.len()),
+    };
+    let hint = text(words, 13.0, MUTED);
     let mut around = below(3.0);
     around.margin.bottom = px(9);
     card.spawn((hint, around));

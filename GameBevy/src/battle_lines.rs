@@ -729,7 +729,7 @@ mod tests {
 
         // Nobody can walk where ships are, and the other way around.
         let ship = Fighter {
-            means: Means::Water(ShipKind::Frigate),
+            means: Means::Water(ShipKind::Frigate.into()),
             ..fighter(None)
         };
         let field = Field::new(&map, region(1), Vec::new());

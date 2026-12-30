@@ -10,7 +10,7 @@ use world_view_bevy::map::WorldMap;
 use crate::{
     day::{BuildingSize, Place},
     ground::{self, Water},
-    ids::{CountryId, ShipId},
+    ids::{ArmyId, CountryId, ShipId},
     stock::Stock,
 };
 
@@ -25,6 +25,57 @@ pub struct Ship {
     pub heading: f32,
     /// How many moves it has left today.
     pub moves: f32,
+    /// The fleet that it is in, if there is one. Then `place` is where that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub army: Option<ArmyId>,
+}
+
+/// What it takes for a ship, or for all ships of a fleet, to get somewhere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sailing {
+    /// Whether there are small ships, and large ones.
+    small: bool,
+    large: bool,
+    /// How many moves it takes to get one map pixel further.
+    pub price: f32,
+}
+
+impl Sailing {
+    pub fn of(kinds: impl IntoIterator<Item = ShipKind>) -> Self {
+        let (mut small, mut large, mut prices, mut count) = (false, false, 0.0, 0);
+        for kind in kinds {
+            small |= kind.is_small();
+            large |= !kind.is_small();
+            prices += kind.price();
+            count += 1;
+        }
+        Self {
+            small,
+            large,
+            price: prices / count.max(1) as f32,
+        }
+    }
+
+    /// The water that they can all be on, in words.
+    pub fn waters(self) -> &'static str {
+        match (self.small, self.large) {
+            (true, true) => "Coasts",
+            (true, false) => "Rivers and coasts",
+            (false, _) => "Coasts and open sea",
+        }
+    }
+
+    /// Whether all of them can be at a place on the map.
+    pub fn can_float(self, map: &WorldMap, place: Vec2) -> bool {
+        (!self.small || ShipKind::Frigate.can_float(map, place))
+            && (!self.large || ShipKind::MediumWarship.can_float(map, place))
+    }
+}
+
+impl From<ShipKind> for Sailing {
+    fn from(kind: ShipKind) -> Self {
+        Self::of([kind])
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

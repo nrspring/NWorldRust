@@ -414,6 +414,7 @@ impl Day {
                         place,
                         heading,
                         moves: MOVES,
+                        army: None,
                     });
                     (News::new(Some(country), event), SomeId::from(id))
                 }
@@ -831,6 +832,7 @@ pub mod tests {
             place: SPOT.into(),
             heading: 0.0,
             moves: 20.0,
+            army: None,
         });
         let [troop, ship] = [Unit::Troop(id), Unit::Ship(day.ships[0].id)];
         assert_eq!(day.units().count(), 3);

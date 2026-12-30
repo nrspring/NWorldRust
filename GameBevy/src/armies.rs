@@ -1,11 +1,17 @@
-//! Armies. The troops and individuals of a country that are in the same region can form one, and
-//! then they are all in one place and travel together. Going into an army takes none of their
+//! Armies and fleets. The troops and individuals of a country that are in the same region can form
+//! an army, and its ships a fleet. A fleet is an army that is at sea, and what is said here about
+//! armies goes for it too, unless it is about people. Those in it are all in one place and travel
+//! together. Going into an army takes none of their
 //! moves, and neither does leaving it. The army is over as soon as nobody is in it anymore.
 //!
 //! An army is as fast as its people are on average, so a few riders don't make a lot of
 //! difference. On the way, everybody in it uses up the same share of their own moves, and that is
 //! what they still have left when they leave. It goes wherever all of its units could go: through
 //! woods, unless there is cavalry in it.
+//!
+//! A fleet is as fast as its ships are on average, and it goes wherever all of them could go: with
+//! a small ship in it not to the open sea, and with a large one not into rivers. Ships are never
+//! under siege.
 //!
 //! Each unit still has its own members and gets its own pay. Under siege, though, is always the
 //! whole army.
@@ -20,6 +26,7 @@ use crate::{
     ids::{ArmyId, CountryId},
     names::{self, SHORT},
     news::{Event, News, counted, people},
+    ships::{Sailing, Ship},
     units::{Info, Look, Means, Unit, tenths},
 };
 
@@ -38,6 +45,17 @@ pub struct Army {
     /// `siege.rs` says what that means. What it says about the units in it doesn't count.
     #[serde(default)]
     pub under_siege: bool,
+    /// Whether it is a fleet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_sea: bool,
+}
+
+/// What an army or a fleet is called in the middle of a sentence.
+fn noun(at_sea: bool) -> &'static str {
+    match at_sea {
+        true => "fleet",
+        false => "army",
+    }
 }
 
 /// How people count armies, for example "1st" or "12th".
@@ -62,25 +80,43 @@ impl Day {
         let people = self.people.iter().filter(move |it| it.army == Some(army));
         let troops = self.troops.iter().filter(move |it| it.army == Some(army));
         let troops = troops.map(|it| self.info_of(it));
-        people.map(Info::from).chain(troops)
+        let ships = self.ships.iter().filter(move |it| it.army == Some(army));
+        let people = people.map(Info::from).chain(troops);
+        people.chain(ships.map(Info::from))
+    }
+
+    /// The ships of a fleet.
+    pub fn ships_of(&self, fleet: ArmyId) -> impl Iterator<Item = &Ship> {
+        self.ships.iter().filter(move |it| it.army == Some(fleet))
     }
 
     pub fn info_of_army<'a>(&self, army: &'a Army) -> Info<'a> {
         let ranks: Vec<_> = self.ranks(army.id).collect();
         let count: u32 = ranks.iter().map(|it| it.people).sum();
-        // For each of its people.
+        // For each of its people, or for each of its ships.
+        let weight = |it: &Info| if army.at_sea { 1 } else { it.people };
+        let total: u32 = ranks.iter().map(weight).sum();
         let average = |moves: fn(&Info) -> f32| {
-            let all = ranks.iter().map(|it| it.people as f32 * moves(it));
-            all.sum::<f32>() / count.max(1) as f32
+            let all = ranks.iter().map(|it| weight(it) as f32 * moves(it));
+            all.sum::<f32>() / total.max(1) as f32
         };
         let (all, left) = (average(|it| it.all_moves), average(|it| it.moves));
         let all_moves = all.round();
         let share = if all > 0.0 { left / all } else { 0.0 };
         let rides = ranks.iter().any(|it| it.means == Means::Horse);
+        let what = match army.at_sea {
+            true => counted(ranks.len(), "ship"),
+            false => format!("{} in {}", people(count), counted(ranks.len(), "unit")),
+        };
+        let means = match army.at_sea {
+            true => Means::Water(Sailing::of(self.ships_of(army.id).map(|it| it.kind))),
+            false if rides => Means::Horse,
+            false => Means::Land,
+        };
         Info {
             unit: Unit::Army(army.id),
             name: &army.name,
-            what: format!("{} in {}", people(count), counted(ranks.len(), "unit")),
+            what,
             country: army.country,
             place: Some(army.place.into()),
             fort: None,
@@ -89,15 +125,27 @@ impl Day {
             moves: tenths(share * all_moves),
             all_moves,
             is_besieged: army.under_siege,
-            means: if rides { Means::Horse } else { Means::Land },
+            means,
             look: *self.looks_of(army.id).first().unwrap_or(&Look::PERSON),
         }
     }
 
     /// The figures that stand for an army. The first one is for its largest unit. Before there is
-    /// a second one of a kind, there is one for each of the others.
+    /// a second one of a kind, there is one for each of the others. Of a fleet, only the first one
+    /// is on the map.
     pub fn looks_of(&self, army: ArmyId) -> Vec<Look> {
-        let mut ranks: Vec<_> = self.ranks(army).map(|it| (it.people, it.look)).collect();
+        let is_at_sea = self.army(army).is_some_and(|it| it.at_sea);
+        // The most expensive ship of a fleet counts as the largest.
+        let mut ranks: Vec<_> = match is_at_sea {
+            true => self
+                .ships_of(army)
+                .map(|it| (it.kind.cost().coin, Look::of_ship(it.kind, it.heading)))
+                .collect(),
+            false => self
+                .ranks(army)
+                .map(|it| (u64::from(it.people), it.look))
+                .collect(),
+        };
         ranks.sort_by_key(|it| Reverse(it.0));
         let looks: Vec<_> = ranks.into_iter().map(|it| it.1).collect();
         let mut order: Vec<_> = (0..looks.len()).collect();
@@ -115,12 +163,29 @@ impl Day {
 
     /// What the next army of the player's country is called, unless they have a better idea.
     pub fn next_army_name(&self) -> String {
+        self.next_name("Army")
+    }
+
+    /// The same for a fleet.
+    pub fn next_fleet_name(&self) -> String {
+        self.next_name("Fleet")
+    }
+
+    /// The same for whatever a unit would form.
+    pub fn next_name_for(&self, unit: Unit) -> String {
+        match unit {
+            Unit::Ship(_) => self.next_fleet_name(),
+            _ => self.next_army_name(),
+        }
+    }
+
+    fn next_name(&self, what: &str) -> String {
         let is_free = |name: &String| self.army_with_name(name).is_none();
-        let mut names = (1..).map(|it| format!("{} Army", numbered(it)));
+        let mut names = (1..).map(|it| format!("{} {what}", numbered(it)));
         names.find(is_free).unwrap_or_default()
     }
 
-    /// The army of the player's country with this name. Capital letters make no difference.
+    /// The army or fleet of the player's country with this name. Capital letters make no difference.
     fn army_with_name(&self, name: &str) -> Option<&Army> {
         let is_same = |it: &&Army| {
             Some(it.country) == self.player && it.name.to_lowercase() == name.to_lowercase()
@@ -128,15 +193,16 @@ impl Day {
         self.armies.iter().find(is_same)
     }
 
-    /// Says why a unit can't go into any army, if that is so.
+    /// Says why a unit can't go into any army or fleet, if that is so.
     pub fn check_enlisting(&self, unit: Unit) -> Result<(), String> {
         let info = self.unit(unit).ok_or("There is no such unit.")?;
         let name = info.name;
-        if let Unit::Army(_) | Unit::Ship(_) = unit {
-            return Err(format!("{name} can't be a part of an army."));
+        if let Unit::Army(_) = unit {
+            return Err(format!("{name} can't be a part of an army or a fleet."));
         }
-        if info.army.is_some() {
-            return Err(format!("{name} is in an army already."));
+        if let Some(army) = info.army.and_then(|it| self.army(it)) {
+            let what = if army.at_sea { "a fleet" } else { "an army" };
+            return Err(format!("{name} is in {what} already."));
         }
         if info.place.is_none() {
             return Err(format!("{name} has to be on the map for that."));
@@ -156,6 +222,9 @@ impl Day {
         self.check_enlisting(unit)?;
         let info = self.unit(unit).ok_or("There is no such unit.")?;
         let (name, army_name) = (info.name, &army.name);
+        if matches!(unit, Unit::Ship(_)) != army.at_sea {
+            return Err(format!("{name} can't be a part of {army_name}."));
+        }
         if info.country != army.country {
             return Err(format!("{army_name} belongs to another country."));
         }
@@ -168,7 +237,7 @@ impl Day {
         Ok(())
     }
 
-    /// Lets somebody form an army where they are. `region` is where that is.
+    /// Lets somebody form an army where they are, or a ship a fleet. `region` is where that is.
     pub fn form_army(
         &mut self,
         unit: Unit,
@@ -176,9 +245,11 @@ impl Day {
         region: Option<u16>,
     ) -> Result<ArmyId, String> {
         self.check_enlisting(unit)?;
-        let name = names::tidy(name, SHORT, "a name for the army")?;
+        let at_sea = matches!(unit, Unit::Ship(_));
+        let name = names::tidy(name, SHORT, &format!("a name for the {}", noun(at_sea)))?;
         if let Some(other) = self.army_with_name(&name) {
-            return Err(format!("There is already an army called {}.", other.name));
+            let what = if other.at_sea { "a fleet" } else { "an army" };
+            return Err(format!("There is already {what} called {}.", other.name));
         }
         let info = self.unit(unit).ok_or("There is no such unit.")?;
         let place = info.place.ok_or("They aren't on the map.")?;
@@ -189,6 +260,7 @@ impl Day {
             country: info.country,
             place: place.into(),
             under_siege: info.is_besieged,
+            at_sea,
         };
         let event = Event::ArmyFormed {
             name,
@@ -215,6 +287,7 @@ impl Day {
             name: info.name.to_owned(),
             what: match unit {
                 Unit::Troop(_) => format!("with {}", info.what),
+                Unit::Ship(_) => format!("a {}", info.what.to_lowercase()),
                 _ => info.what.clone(),
             },
             army: self.army(army).ok_or(NO_ARMY)?.name.clone(),
@@ -230,7 +303,7 @@ impl Day {
     pub fn leave_army(&mut self, unit: Unit, place: Option<Vec2>) -> Result<(), String> {
         let info = self.unit(unit).ok_or("There is no such unit.")?;
         let army = info.army.and_then(|it| self.army(it));
-        let army = army.ok_or("They aren't in an army.")?;
+        let army = army.ok_or("They aren't in an army or a fleet.")?;
         self.check_leads(&info)?;
         let event = Event::ArmyLeft {
             name: info.name.to_owned(),
@@ -248,22 +321,27 @@ impl Day {
     pub fn break_up(
         &mut self,
         id: ArmyId,
-        find_place: impl Fn(&Self) -> Option<Vec2>,
+        find_place: impl Fn(&Self, Unit) -> Option<Vec2>,
     ) -> Result<(), String> {
         let army = self.army(id).ok_or(NO_ARMY)?;
         self.check_leads(&self.info_of_army(army))?;
         let units: Vec<_> = self.ranks(id).map(|it| it.unit).collect();
         for (index, unit) in units.iter().enumerate() {
             let is_last = index + 1 == units.len();
-            let place = if is_last { None } else { find_place(self) };
+            let place = if is_last {
+                None
+            } else {
+                find_place(self, *unit)
+            };
             self.set_army(*unit, None, place);
         }
         self.end_armies();
         Ok(())
     }
 
-    /// Moves everybody in an army. They keep this share of the moves that they have left.
-    pub fn march(&mut self, id: ArmyId, place: Vec2, share: f32) {
+    /// Moves everybody in an army. They keep this share of the moves that they have left. The ships
+    /// of a fleet look into the direction of `heading` then.
+    pub fn march(&mut self, id: ArmyId, place: Vec2, heading: f32, share: f32) {
         for army in self.armies.iter_mut().filter(|it| it.id == id) {
             army.place = place.into();
         }
@@ -274,6 +352,11 @@ impl Day {
         for troop in self.troops.iter_mut().filter(|it| it.army == Some(id)) {
             troop.place = place.into();
             troop.moves = tenths(share * troop.moves);
+        }
+        for ship in self.ships.iter_mut().filter(|it| it.army == Some(id)) {
+            ship.place = place.into();
+            ship.moves = tenths(share * ship.moves);
+            ship.heading = (heading * 100.0).round() / 100.0;
         }
     }
 
@@ -314,10 +397,18 @@ impl Day {
                 troop.army = None;
             }
         }
+        for ship in &mut self.ships {
+            if has_left(ship.army, ship.country, true) {
+                ship.army = None;
+            }
+        }
         let is_over = |army: &mut Army| {
             let mut people = self.people.iter().map(|it| it.army);
             let mut troops = self.troops.iter().map(|it| it.army);
-            !people.any(|it| it == Some(army.id)) && !troops.any(|it| it == Some(army.id))
+            let mut ships = self.ships.iter().map(|it| it.army);
+            !people.any(|it| it == Some(army.id))
+                && !troops.any(|it| it == Some(army.id))
+                && !ships.any(|it| it == Some(army.id))
         };
         for army in self.armies.extract_if(.., is_over) {
             let event = Event::ArmyEnded { name: army.name };
@@ -346,6 +437,12 @@ impl Day {
                 troop.place = place.unwrap_or(troop.place);
             }
         }
+        for ship in &mut self.ships {
+            if Unit::Ship(ship.id) == unit {
+                ship.army = army;
+                ship.place = place.unwrap_or(ship.place);
+            }
+        }
     }
 }
 
@@ -353,6 +450,7 @@ impl Day {
 pub mod tests {
     use super::*;
     use crate::{
+        coast::tests::{add_ship, at_sea},
         colors::CountryColor,
         data_folder::tests::Folder,
         day::{
@@ -362,6 +460,8 @@ pub mod tests {
         game::tests::founded_game,
         ids::TroopId,
         production::tests::with_militia,
+        ships::ShipKind,
+        shores::tests::{coast_map, shallow_coast},
         troops::{Troop, TroopKind},
     };
 
@@ -536,7 +636,7 @@ pub mod tests {
         assert_eq!(day.next_army_name(), "1st Army");
         for result in [
             day.leave_army(militia, None),
-            day.break_up(id, |_| None),
+            day.break_up(id, |_, _| None),
             day.move_unit(Unit::Army(id), SPOT, 0.0, None, 1.0),
         ] {
             assert!(result.unwrap_err().starts_with("Only Aldoria can send"));
@@ -562,12 +662,12 @@ pub mod tests {
 
         // All at once, there is only one thing to say about it.
         let before = other.newsreel.len();
-        other.break_up(id, |_| Some(CAMP)).unwrap();
+        other.break_up(id, |_, _| Some(CAMP)).unwrap();
         assert_eq!(other.newsreel.len(), before + 1);
         assert!(other.armies.is_empty());
         let places = [militia, riders].map(|it| other.unit(it).unwrap().place);
         assert_eq!(places, [Some(CAMP), place]);
-        assert!(other.break_up(id, |_| None).is_err());
+        assert!(other.break_up(id, |_, _| None).is_err());
 
         // Without any pay, they leave.
         let (mut day, id, _) = with_army();
@@ -671,6 +771,106 @@ pub mod tests {
         ];
         assert_eq!(models(&day), expected);
         assert_eq!(info(&day, id).look.model, "archer_unit");
+    }
+
+    /// Two warships of the player's country on the open sea, and a fleet with both of them.
+    fn with_fleet() -> (Day, ArmyId, [Unit; 2]) {
+        let mut day = at_sea();
+        let first = Unit::Ship(day.ships[0].id);
+        let second = add_ship(&mut day, Vec2::new(125.0, 70.0));
+        let fleet = day.form_army(first, "1st Fleet", None).unwrap();
+        day.join_army(second, fleet, HERE).unwrap();
+        (day, fleet, [first, second])
+    }
+
+    #[test]
+    fn ships_form_a_fleet() {
+        let (day, id, [first, second]) = with_fleet();
+        let expected = [
+            "Aldoria forms 1st Fleet with Aurora",
+            "Aurora, a medium warship, joins 1st Fleet",
+        ];
+        assert_eq!(last(&day, 2), expected);
+        let fleet = info(&day, id);
+        assert_eq!((fleet.what.as_str(), fleet.people), ("2 ships", 0));
+        assert_eq!(fleet.sign(), "1st Fleet  \u{b7}  2 ships");
+        assert_eq!(fleet.place, Some(Vec2::new(120.0, 70.0)));
+        for unit in [first, second] {
+            let info = day.unit(unit).unwrap();
+            assert_eq!((info.place, info.army), (None, Some(id)));
+        }
+        assert!(
+            day.ships_of(id)
+                .all(|it| Vec2::from(it.place) == Vec2::new(120.0, 70.0))
+        );
+        let saved = serde_json::to_string(&day).unwrap();
+        assert_eq!(serde_json::from_str::<Day>(&saved).unwrap(), day);
+        assert_eq!(day.next_fleet_name(), "2nd Fleet");
+    }
+
+    #[test]
+    fn a_fleet_sails_and_breaks_up() {
+        let (mut day, id, [first, second]) = with_fleet();
+        // Both of them have 10 moves.
+        let goal = Vec2::new(130.0, 70.0);
+        day.move_unit(Unit::Army(id), goal, 1.0, None, 4.0).unwrap();
+        assert_eq!(last(&day, 1), ["1st Fleet sails, using 4 moves"]);
+        for ship in day.ships.iter().filter(|it| it.army == Some(id)) {
+            let found = (Vec2::from(ship.place), ship.heading, ship.moves);
+            assert_eq!(found, (goal, 1.0, 6.0));
+        }
+        let out = Vec2::new(135.0, 70.0);
+        day.leave_army(second, Some(out)).unwrap();
+        assert_eq!(day.unit(second).unwrap().place, Some(out));
+        day.leave_army(first, None).unwrap();
+        assert_eq!(
+            last(&day, 2),
+            ["Aurora leaves 1st Fleet", "1st Fleet breaks up"]
+        );
+        assert!(day.armies.is_empty());
+    }
+
+    #[test]
+    fn a_fleet_goes_where_all_of_its_ships_can_go() {
+        let (mut day, id, [first, _]) = with_fleet();
+        let sailing = |day: &Day| info(day, id).means;
+        let large = Means::Water(ShipKind::MediumWarship.into());
+        assert_eq!(sailing(&day), large);
+        day.ships[0].kind = ShipKind::Frigate;
+        let both = Sailing::of([ShipKind::Frigate, ShipKind::MediumWarship]);
+        assert_eq!(sailing(&day), Means::Water(both));
+        assert_eq!(both.waters(), "Coasts");
+        let place = Vec2::new(102.0, 70.0);
+        assert!(both.can_float(&shallow_coast(), place));
+        assert!(!both.can_float(&coast_map(), place));
+        // The most expensive one is in front.
+        assert_eq!(info(&day, id).look.model, "medium_warship");
+        assert!(day.set_army_siege(id, true).is_err());
+        day.leave_army(first, None).unwrap();
+        assert_eq!(sailing(&day), large);
+    }
+
+    #[test]
+    fn ships_and_land_units_stay_apart() {
+        let (mut day, fleet, _) = with_fleet();
+        let ship = add_ship(&mut day, Vec2::new(130.0, 70.0));
+        let troop = Unit::Troop(day.troops[0].id);
+        let error = day.join_army(troop, fleet, HERE).unwrap_err();
+        assert!(error.ends_with("can't be a part of 1st Fleet."), "{error}");
+        let army = day.form_army(troop, "Guard", None).unwrap();
+        let error = day.join_army(ship, army, HERE).unwrap_err();
+        assert_eq!(error, "Aurora can't be a part of Guard.");
+        let error = day.form_army(ship, "guard", None).unwrap_err();
+        assert_eq!(error, "There is already an army called Guard.");
+        // A fleet of another country is another fleet.
+        let other = Unit::Ship(day.ships[1].id);
+        day.choose_country(day.countries[1].id).unwrap();
+        let error = day.join_army(other, fleet, HERE).unwrap_err();
+        assert!(error.contains("another country"), "{error}");
+        day.assign_unit(Unit::Army(fleet), day.countries[1].id)
+            .unwrap();
+        let theirs = day.countries[1].id;
+        assert!(day.ships.iter().take(1).all(|it| it.country == theirs));
     }
 
     #[test]

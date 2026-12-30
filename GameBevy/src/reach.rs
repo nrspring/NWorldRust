@@ -133,10 +133,15 @@ pub struct Goal {
 }
 
 impl Reach {
+    /// Whether it is for a ship or a fleet.
+    pub fn is_at_sea(&self) -> bool {
+        matches!(self.traveler.means, Means::Water(_))
+    }
+
     pub fn new(map: &WorldMap, works: &Works, traveler: Traveler) -> Self {
         let lowest = match traveler.means {
             Means::Land | Means::Horse => ROAD,
-            Means::Water(ship) => ship.price(),
+            Means::Water(sailing) => sailing.price,
         };
         // There is some space around the farthest that anybody could get.
         let around = ((traveler.moves / lowest + 1.0) / CELL).ceil() as i32;
@@ -184,7 +189,7 @@ impl Reach {
         let price = |place: Vec2, built: Built| match (traveler.means, built) {
             (Means::Land | Means::Horse, _) => price(place, built),
             (Means::Water(_), Built::Bridge | Built::Building) => None,
-            (Means::Water(ship), _) => ship.can_float(map, place).then(|| ship.price()),
+            (Means::Water(sailing), _) => sailing.can_float(map, place).then_some(sailing.price),
         };
         let price_of = |reach: &Self, cell: usize| {
             price(reach.middle_of(cell), built[cell]).unwrap_or(f32::INFINITY)
@@ -768,12 +773,12 @@ mod tests {
             bridges: vec![bridge],
             ..default()
         };
-        let sail = |ship, from: Vec2, works| {
+        let sail = |ship: ShipKind, from: Vec2, works| {
             let traveler = Traveler {
                 from,
                 moves: MANY,
                 all_moves: MOVES,
-                means: Means::Water(ship),
+                means: Means::Water(ship.into()),
             };
             Reach::new(&map, works, traveler)
         };

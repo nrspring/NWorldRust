@@ -97,7 +97,9 @@ impl Info<'_> {
         match self.unit {
             Unit::Person(_) => false,
             Unit::Troop(_) | Unit::Ship(_) => true,
-            Unit::Army(id) => day.troops.iter().any(|it| it.army == Some(id)),
+            Unit::Army(id) => {
+                day.troops.iter().any(|it| it.army == Some(id)) || day.ships_of(id).next().is_some()
+            }
         }
     }
 }

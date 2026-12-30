@@ -100,7 +100,8 @@ impl Subject {
     /// Whether the player can put it under siege.
     pub fn can_be_besieged(self, day: &Day) -> bool {
         match self {
-            Self::City(_) | Self::Unit(Unit::Troop(_) | Unit::Army(_)) => true,
+            Self::City(_) | Self::Unit(Unit::Troop(_)) => true,
+            Self::Unit(Unit::Army(id)) => day.army(id).is_some_and(|it| !it.at_sea),
             Self::Unit(Unit::Person(_) | Unit::Ship(_)) => false,
             Self::Building(id) => day
                 .building(id)
@@ -141,6 +142,20 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
             let city = city.map(|it| ("Raised in", it.name.clone()));
             let pay = pay_fact(day, troop.pay());
             [members, moves, pay].into_iter().chain(city).collect()
+        }
+        Unit::Army(id) if day.army(id)?.at_sea => {
+            let pay = day.ships_of(id).map(|it| it.kind.pay()).sum();
+            let waters = match day.unit(unit)?.means {
+                Means::Water(sailing) => sailing.waters(),
+                Means::Land | Means::Horse => return None,
+            };
+            let ships = day.ships_of(id).count();
+            vec![
+                ("Ships", grouped(ships as u64)),
+                moves,
+                pay_fact(day, pay),
+                ("Waters", waters.into()),
+            ]
         }
         Unit::Army(id) => {
             let info = day.unit(unit)?;

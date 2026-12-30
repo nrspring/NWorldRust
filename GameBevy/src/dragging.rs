@@ -1,5 +1,5 @@
-//! Dragging a troop onto a building that can train it, and troops and people into a fort or an
-//! army. On the way there, a figure of them is at the cursor. Over such a building or army, a ring
+//! Dragging a troop onto a building that can train it, troops and people into a fort or an army,
+//! and ships into a fleet. On the way there, a figure of them is at the cursor. Over such a building or army, a ring
 //! says whether that is possible, and a few words say what it takes, or why it isn't. Before
 //! anything is paid, a dialog asks whether the player really wants that. Going into a fort or an
 //! army costs nothing, so it doesn't ask.
@@ -140,12 +140,21 @@ fn has_use(day: &Day, unit: Unit) -> bool {
     let can_learn = match unit {
         Unit::Troop(id) => day.troop(id).is_some_and(|it| it.kind.can_be_trained()),
         Unit::Person(_) => false,
-        Unit::Army(_) | Unit::Ship(_) => return false,
+        Unit::Ship(_) => false,
+        Unit::Army(_) => return false,
     };
+    let at_sea = matches!(unit, Unit::Ship(_));
+    let has_army = day
+        .armies
+        .iter()
+        .any(|it| it.at_sea == at_sea && Some(it.country) == day.player);
+    // Ships only have a use for fleets.
+    if at_sea {
+        return is_ours && has_army;
+    }
     let is_our_fort = |it: &Building| {
         it.kind == BuildingKind::Fort && day.owner_of(it.region).map(|it| it.id) == day.player
     };
-    let has_army = day.armies.iter().any(|it| Some(it.country) == day.player);
     is_ours && (can_learn || has_army || day.buildings.iter().any(is_our_fort))
 }
 
@@ -189,6 +198,9 @@ fn building_at<'a>(
     place: Option<Vec2>,
     subjects: &Subjects,
 ) -> Option<&'a Building> {
+    if matches!(unit, Unit::Ship(_)) {
+        return None;
+    }
     let is_troop = matches!(unit, Unit::Troop(_));
     let is_open = |it: &&Building| {
         let trains = TroopKind::trained_in(it.kind).next().is_some();
@@ -564,10 +576,13 @@ mod tests {
     use crate::{
         armies::tests::add_troop,
         buildings::tests::building_app,
+        coast::tests::{add_ship, map},
         data_folder::tests::Folder,
         day::BuildingSize,
         dialogs::tests::{click, is_open, words_in},
+        founding::tests::app_on,
         founding::tests::{day, move_to, press_on_map},
+        game::tests::founded_game,
         people::tests::load_figures,
     };
 
@@ -795,6 +810,32 @@ mod tests {
         assert_eq!(says(&mut app).unwrap(), expected);
         button(&mut app, false);
         assert_eq!(day(&app).people[0].army, None);
+    }
+
+    #[test]
+    fn ships_can_be_dragged_into_a_fleet() {
+        const FLEET: Vec2 = Vec2::new(160.0, 70.0);
+        const SHIP: Vec2 = Vec2::new(175.0, 70.0);
+
+        let folder = Folder::new("dragging-into-fleet");
+        drop(founded_game(&folder));
+        let mut app = app_on(&folder, map);
+        let mut game = app.world_mut().resource_mut::<Game>();
+        let fleet = game.change(|day| {
+            let first = add_ship(day, FLEET);
+            add_ship(day, SHIP);
+            day.form_army(first, "1st Fleet", None)
+        });
+        let fleet = fleet.unwrap();
+        app.update();
+        load_figures(&mut app);
+        app.update();
+
+        drag(&mut app, SHIP, FLEET);
+        assert_eq!(says(&mut app).unwrap(), "Join 1st Fleet|1 ship");
+        button(&mut app, false);
+        assert_eq!(day(&app).ships[1].army, Some(fleet));
+        assert_eq!(Vec2::from(day(&app).ships[1].place), FLEET);
     }
 
     #[test]

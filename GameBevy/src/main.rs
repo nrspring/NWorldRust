@@ -26,6 +26,7 @@ mod coast;
 mod colors;
 mod country_areas;
 mod country_dialog;
+mod crowds;
 mod daily;
 mod data_folder;
 mod day;

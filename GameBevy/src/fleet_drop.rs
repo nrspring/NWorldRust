@@ -1,9 +1,8 @@
 //! The cheat that drops a whole fleet on the sea. Like the army of `army_drop.rs`, its ships come
-//! out of nowhere. There is nothing that keeps them together: from then on, each one is a ship like
-//! all others.
+//! out of nowhere. From then on, it is a fleet like all others, and can be broken up.
 //!
-//! All of them are in the same region of the sea, so they can meet the ships of another country
-//! there. The open sea and the shallow water along a coast are different regions.
+//! It is in one region of the sea, so it can meet the ships of another country there. The open sea
+//! and the shallow water along a coast are different regions.
 
 use std::f32::consts::FRAC_PI_3;
 
@@ -12,21 +11,25 @@ use world_view_bevy::{controls::Clicks, map::WorldMap};
 
 use crate::{
     aim::{Aim, Aiming, Ring},
+    armies::Army,
     camps::SHIPS_APART,
+    claims::Visited,
     day::{Day, MOVES},
     founding::{ForStep, Founding, Step},
     game::Game,
     ground::{self, Water},
-    ids::ShipId,
+    ids::{ArmyId, ShipId},
     news::{Event, News, counted},
-    people::figure_of,
+    people::{Somebody, figure_of},
     placing::Preview,
     production::name_for,
+    radial::Selected,
     ships::{Ship, ShipKind},
-    units::Look,
+    subject::Subject,
+    units::{Look, Unit},
 };
 
-/// What is in it on the open sea, and along a coast. The first one is in the middle.
+/// What is in it on the open sea, and along a coast. The first one is the largest.
 const AT_SEA: &[(ShipKind, usize)] = &[(FLAGSHIP, 2), (ShipKind::MediumWarship, 4)];
 const AT_COAST: &[(ShipKind, usize)] = &[
     (FLAGSHIP, 2),
@@ -38,8 +41,8 @@ const FLAGSHIP: ShipKind = ShipKind::LargeWarship;
 /// All of them look to the east. This is an angle clockwise from north.
 const HEADING: f32 = 1.57;
 
-/// How far apart the places are where a ship could be, and how far they can be from the cursor, in
-/// map pixels. Three of these steps are just enough between two ships.
+/// How far apart the places are where the fleet could be, and how far they can be from the cursor,
+/// in map pixels.
 const STEP: f32 = 1.1;
 const FARTHEST: f32 = 16.0;
 
@@ -74,49 +77,36 @@ pub fn contents() -> String {
     format!("Open sea: {}\nCoast: {}", list(AT_SEA), list(AT_COAST))
 }
 
-/// Where the first ship would be, or why the fleet can't be there.
+/// Where the fleet would be: as close to the cursor as it can, but not too close to other ships.
+/// All of its ships are at that one place, so it has to be good for the largest of them.
 pub fn spot_at(map: &WorldMap, day: &Day, cursor: Vec2) -> Result<Vec2, String> {
-    Ok(berths(map, day, cursor)?[0].1)
-}
-
-/// Where all of the ships would be: as close to the cursor as they can, but not too close to each
-/// other. Many regions are small, so only as many come as there is room for.
-fn berths(map: &WorldMap, day: &Day, cursor: Vec2) -> Result<Vec<(ShipKind, Vec2)>, String> {
     if !ground::is_on_map(map, cursor) {
         return Err("That is off the map.".into());
     }
     let water = ground::water_at(map, cursor);
-    let kinds = match water {
-        Some(Water::Deep) => AT_SEA,
-        Some(Water::Shallow) => AT_COAST,
-        Some(Water::Fresh) | None => {
-            return Err("A fleet can only be dropped on the sea.".into());
-        }
-    };
-    let region = ground::any_region_at(map, cursor);
-    let places = around(cursor);
-    let mut taken: Vec<Vec2> = day.ships.iter().map(|it| it.place.into()).collect();
-    let mut ships = Vec::new();
-    for &(kind, count) in kinds {
-        for _ in 0..count {
-            let place = places.iter().find(|it| {
-                taken
-                    .iter()
-                    .all(|other| other.distance(**it) >= SHIPS_APART)
-                    && ground::any_region_at(map, **it) == region
-                    && ground::water_at(map, **it) == water
-                    && kind.can_float(map, **it)
-            });
-            let Some(place) = place else {
-                break;
-            };
-            taken.push(*place);
-            ships.push((kind, *place));
-        }
+    if matches!(water, Some(Water::Fresh) | None) {
+        return Err("A fleet can only be dropped on the sea.".into());
     }
-    match ships.first() {
-        Some((FLAGSHIP, _)) => Ok(ships),
-        _ => Err("There is no room for a fleet here.".into()),
+    let region = ground::any_region_at(map, cursor);
+    let is_free = |place: &Vec2| {
+        let mut ships = day.ships.iter();
+        ships.all(|it| Vec2::from(it.place).distance(*place) >= SHIPS_APART)
+    };
+    let is_good = |place: &Vec2| {
+        is_free(place)
+            && ground::any_region_at(map, *place) == region
+            && ground::water_at(map, *place) == water
+            && FLAGSHIP.can_float(map, *place)
+    };
+    let place = around(cursor).into_iter().find(is_good);
+    place.ok_or("There is no room for a fleet here.".into())
+}
+
+/// Which ships are in a fleet at a place.
+fn ships_at(map: &WorldMap, place: Vec2) -> &'static [(ShipKind, usize)] {
+    match ground::water_at(map, place) {
+        Some(Water::Deep) => AT_SEA,
+        _ => AT_COAST,
     }
 }
 
@@ -134,10 +124,14 @@ fn around(middle: Vec2) -> Vec<Vec2> {
 }
 
 impl Day {
-    /// Drops ships of the player's country on the sea.
-    fn drop_fleet(&mut self, ships: &[(ShipKind, Vec2)]) -> Result<(), String> {
+    /// Drops a fleet of the player's country on the sea.
+    fn drop_fleet(&mut self, place: Vec2, ships: &[(ShipKind, usize)]) -> Result<ArmyId, String> {
         let country = self.player.ok_or("There is no country for it.")?;
-        let ships = ships.iter().map(|&(kind, place)| {
+        let fleet = ArmyId::new();
+        let kinds = ships
+            .iter()
+            .flat_map(|&(kind, count)| std::iter::repeat_n(kind, count));
+        let ships = kinds.map(|kind| {
             let id = ShipId::new();
             Ship {
                 id,
@@ -147,15 +141,23 @@ impl Day {
                 place: place.into(),
                 heading: HEADING,
                 moves: MOVES,
+                army: Some(fleet),
             }
         });
         let ships: Vec<_> = ships.collect();
-        let first = ships.first().ok_or("There are no ships in it.")?.id;
         let event = Event::FleetDropped { ships: ships.len() };
+        self.armies.push(Army {
+            id: fleet,
+            name: self.next_fleet_name(),
+            country,
+            place: place.into(),
+            under_siege: false,
+            at_sea: true,
+        });
         self.newsreel
-            .push(News::new(Some(country), event).about(first));
+            .push(News::new(Some(country), event).about(fleet));
         self.ships.extend(ships);
-        Ok(())
+        Ok(fleet)
     }
 }
 
@@ -176,6 +178,9 @@ fn use_click(
     mut game: ResMut<Game>,
     map: Res<WorldMap>,
     mut aim: ResMut<Aim>,
+    previews: Query<Entity, With<Preview>>,
+    mut selected: ResMut<Selected>,
+    mut commands: Commands,
 ) {
     let is_wanted = founding.step == Some(Step::DropFleet);
     let (Some(_), true) = (clicks.next(is_wanted), is_wanted) else {
@@ -184,14 +189,30 @@ fn use_click(
     let Some(Ok(place)) = aim.place else {
         return;
     };
-    let ships = berths(&map, game.day(), place);
-    match ships.and_then(|it| game.change(|day| day.drop_fleet(&it))) {
-        Ok(()) => {
-            founding.step = None;
-            *aim = Aim::default();
+    let place = spot_at(&map, game.day(), place);
+    let result = place.and_then(|place| {
+        let ships = ships_at(&map, place);
+        game.change(|day| day.drop_fleet(place, ships))
+    });
+    let fleet = match result {
+        Ok(fleet) => Unit::Army(fleet),
+        Err(why) => {
+            aim.place = Some(Err(why));
+            return;
         }
-        Err(why) => aim.place = Some(Err(why)),
+    };
+    // The figure at the cursor becomes the one of the fleet.
+    for preview in &previews {
+        commands.entity(preview).remove::<(ForStep, Preview)>();
+        commands.entity(preview).insert((
+            Somebody(fleet),
+            Visited::default(),
+            Visibility::Inherited,
+        ));
     }
+    founding.step = None;
+    *aim = Aim::default();
+    selected.0 = Some(Subject::Unit(fleet));
 }
 
 #[cfg(test)]
@@ -204,29 +225,33 @@ mod tests {
         day::tests::founded,
         founding::tests::{app_on, click_at, day, press_on_map, step},
         game::tests::founded_game,
-        people::Somebody,
         shores::tests::{coast_map, shallow_coast},
-        units::Unit,
     };
 
     const PLACE: Vec2 = Vec2::new(150.0, 70.0);
 
+    /// Drops a fleet as close to a place as it can be.
+    fn drop_at(map: &WorldMap, day: &mut Day, cursor: Vec2) -> Result<ArmyId, String> {
+        let place = spot_at(map, day, cursor)?;
+        day.drop_fleet(place, ships_at(map, place))
+    }
+
     #[test]
-    fn a_fleet_has_room_around_its_flagship() {
-        let day = founded();
+    fn a_fleet_has_its_ships_in_one_place() {
         for (map, kinds) in [(shallow_coast(), AT_COAST), (coast_map(), AT_SEA)] {
-            let ships = berths(&map, &day, PLACE).unwrap();
-            assert_eq!(ships[0], (FLAGSHIP, PLACE));
-            assert_eq!(ships.len(), 6);
+            let mut day = founded();
+            let id = drop_at(&map, &mut day, PLACE).unwrap();
+            assert_eq!(day.ships.len(), 6);
             for &(kind, count) in kinds {
-                assert_eq!(ships.iter().filter(|it| it.0 == kind).count(), count);
+                assert_eq!(day.ships.iter().filter(|it| it.kind == kind).count(), count);
             }
-            for (index, (kind, place)) in ships.iter().enumerate() {
-                assert!(kind.can_float(&map, *place));
-                assert!(place.distance(PLACE) < RING.reach);
-                let mut others = ships[..index].iter();
-                assert!(others.all(|it| it.1.distance(*place) >= SHIPS_APART));
+            for ship in &day.ships {
+                assert_eq!((ship.army, Vec2::from(ship.place)), (Some(id), PLACE));
+                assert!(ship.kind.can_float(&map, PLACE));
             }
+            let fleet = day.unit(Unit::Army(id)).unwrap();
+            assert_eq!((fleet.name, fleet.what.as_str()), ("1st Fleet", "6 ships"));
+            assert_eq!(fleet.place, Some(PLACE));
         }
     }
 
@@ -244,22 +269,18 @@ mod tests {
         }
         // It keeps away from the shore.
         let shore = Vec2::new(100.3, 70.0);
-        let ships = berths(&map, &day, shore).unwrap();
-        assert_eq!(ships.len(), 6);
-        assert!((0.1..2.0).contains(&ships[0].1.distance(shore)));
-        assert!(ships.iter().all(|it| it.1.x > 100.5));
+        let first = spot_at(&map, &day, shore).unwrap();
+        assert!((0.1..2.0).contains(&first.distance(shore)));
+        assert!(first.x > 100.5);
 
         // The same goes for other ships.
-        day.drop_fleet(&ships).unwrap();
-        let others = berths(&map, &day, shore).unwrap();
-        assert_eq!(others.len(), 6);
-        for (_, place) in others {
-            assert!(ships.iter().all(|it| it.1.distance(place) >= SHIPS_APART));
-        }
+        drop_at(&map, &mut day, shore).unwrap();
+        let next = spot_at(&map, &day, shore).unwrap();
+        assert!(next.distance(first) >= SHIPS_APART);
     }
 
     #[test]
-    fn only_some_ships_come_to_a_small_region() {
+    fn there_is_only_so_much_room_in_a_small_region() {
         // The sea is a bay with land around it.
         let mut map = WorldMap::new(60, 60);
         let is_land = |index: usize| {
@@ -268,15 +289,12 @@ mod tests {
         };
         map.set_land((0..3600).map(is_land).collect(), Relief::flat(3600));
         let (middle, mut day) = (Vec2::new(24.0, 22.5), founded());
-        let ships = berths(&map, &day, middle).unwrap();
-        assert!((2..5).contains(&ships.len()), "{ships:?}");
-        day.drop_fleet(&ships).unwrap();
-        let mut left = 0;
-        while let Ok(ships) = berths(&map, &day, middle) {
-            day.drop_fleet(&ships).unwrap();
-            left += ships.len();
+        let mut count = 0;
+        while drop_at(&map, &mut day, middle).is_ok() {
+            count += 1;
+            assert!(count < 10);
         }
-        assert!(left < 3, "{left}");
+        assert!(count > 0);
         let problem = spot_at(&map, &day, middle).unwrap_err();
         assert!(problem.contains("no room"), "{problem}");
     }
@@ -285,10 +303,7 @@ mod tests {
     fn its_ships_come_out_of_nowhere() {
         let (map, mut day) = (shallow_coast(), founded());
         let before = day.clone();
-        let ships = berths(&map, &day, PLACE).unwrap();
-        day.drop_fleet(&ships).unwrap();
-        let there = day.ships.iter().map(|it| (it.kind, Vec2::from(it.place)));
-        assert_eq!(there.collect::<Vec<_>>(), ships);
+        drop_at(&map, &mut day, PLACE).unwrap();
         for ship in &day.ships {
             assert_eq!((Some(ship.country), ship.moves), (day.player, MOVES));
             assert!(ship.name.starts_with(ship.kind.name()));
@@ -303,7 +318,10 @@ mod tests {
         assert_eq!(day.countries, before.countries);
         let json = serde_json::to_string(&day).unwrap();
         let saved: Day = serde_json::from_str(&json).unwrap();
-        assert_eq!((saved.ships, saved.newsreel), (day.ships, day.newsreel));
+        assert_eq!(
+            (saved.ships, saved.armies, saved.newsreel),
+            (day.ships, day.armies, day.newsreel)
+        );
     }
 
     #[test]
@@ -319,8 +337,8 @@ mod tests {
             let previews = previews.iter(world).count();
             let mut figures = world.query::<&Somebody>();
             let figures = figures.iter(world);
-            let ships = figures.filter(|it| matches!(it.0, Unit::Ship(_)));
-            (previews, ships.count())
+            let fleets = figures.filter(|it| matches!(it.0, Unit::Army(_)));
+            (previews, fleets.count())
         };
         let begin = |app: &mut App| {
             app.world_mut().resource_mut::<Founding>().step = Some(Step::DropFleet);
@@ -341,7 +359,8 @@ mod tests {
 
         click_at(&mut app, PLACE);
         app.update();
-        assert_eq!((step(&app), figures(&mut app)), (None, (0, 6)));
+        assert_eq!((step(&app), figures(&mut app)), (None, (0, 1)));
+        assert_eq!(day(&app).ships.len(), 6);
         assert!(Vec2::from(day(&app).ships[0].place).distance(PLACE) < 0.1);
         assert_eq!(Game::open(&folder.0).unwrap().day(), day(&app));
     }

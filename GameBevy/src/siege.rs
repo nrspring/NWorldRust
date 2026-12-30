@@ -97,6 +97,9 @@ impl Day {
     /// The same for an army, with all troops in it.
     pub fn set_army_siege(&mut self, id: ArmyId, under_siege: bool) -> Result<(), String> {
         let army = self.army(id).ok_or("There is no such army.")?;
+        if army.at_sea {
+            return Err("Ships can't be under siege.".into());
+        }
         let what = format!("with {}", self.info_of_army(army).what);
         for army in self.armies.iter_mut().filter(|it| it.id == id) {
             if mem::replace(&mut army.under_siege, under_siege) != under_siege {
