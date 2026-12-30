@@ -9,6 +9,11 @@ use crate::picture::Color;
 #[derive(Resource, Default, Clone, Copy, PartialEq)]
 pub struct Mark(pub Option<Marked>);
 
+/// How far somebody can shoot: from this map position, that many map pixels. The program sets it
+/// between `Step::Navigate` and `Step::Show`, and `brush.wesl` draws a broken red line there.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
+pub struct FiringRange(pub Option<(Vec2, f32)>);
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct Marked {
     /// A map position.

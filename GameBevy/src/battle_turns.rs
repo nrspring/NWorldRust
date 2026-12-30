@@ -22,7 +22,7 @@ use world_view_bevy::{
     enlargement::Enlargement,
     figures::figure_at,
     map::WorldMap,
-    mark::{Mark, Marked, Shape as MarkShape},
+    mark::{FiringRange, Mark, Marked, Shape as MarkShape},
     models::{Model, Shape},
     range_view::RangeView,
     region::{RegionId, RegionKind},
@@ -34,6 +34,7 @@ use world_view_bevy::{
 use crate::{
     aim::GOOD,
     battle::ForBattle,
+    battle_menu,
     battle_replay::{self, Film},
     battle_saves::{SavedBattle, SavedWarrior, rounded},
     battle_scene::{Combatant, NameOf},
@@ -42,9 +43,10 @@ use crate::{
     flag::{Cloth, small_flag},
     ids::CountryId,
     meetings::Meeting,
-    people, placing,
+    people, placing, radial,
     reach::{Goal, Reach, Traveler, Works},
     signs::{Plate, Words},
+    troops::TroopKind,
     units::{Info, Means, Unit, tenths},
     walks::Walk,
 };
@@ -52,6 +54,26 @@ use crate::{
 /// How much movement somebody on foot has in each turn. It lasts for as many map pixels on open
 /// land. The others have more or less, just as they have more or fewer moves on a day.
 const MOVEMENT: f32 = 10.0;
+
+/// Who is faster in a battle than that, compared to how they travel on the map of the world. They
+/// carry less than the others.
+fn pace(kind: Option<TroopKind>) -> f32 {
+    match kind {
+        Some(TroopKind::LightTroops) => 1.5,
+        Some(TroopKind::LightCavalry) => 1.25,
+        _ => 1.0,
+    }
+}
+
+/// How far somebody can shoot, in map pixels. When a battle begins, the front rows are about 48 of
+/// them apart.
+fn shot(kind: Option<TroopKind>) -> Option<f32> {
+    match kind {
+        Some(TroopKind::Archers) => Some(20.0),
+        Some(TroopKind::LongArchers) => Some(30.0),
+        _ => None,
+    }
+}
 
 /// How many moves of the rules for travelling that is for each of them.
 const MOVES_EACH: f32 = 20.0;
@@ -78,6 +100,8 @@ impl Plugin for BattleTurnsPlugin {
                     .after(Step::Navigate)
                     .before(Step::Draw),
                 (show_bar, show_stances)
+                    // The buttons around the unit are new then.
+                    .after(battle_menu::spawn_labels)
                     .before(people::Signs)
                     .in_set(Step::Show),
             )
@@ -252,16 +276,18 @@ pub struct Warrior {
     pub number: usize,
     country: CountryId,
     /// What the sign over them says.
-    name: String,
+    pub name: String,
     means: Means,
     /// Individuals can only move, and ships can't entrench.
-    can_fight: bool,
-    can_entrench: bool,
+    pub can_fight: bool,
+    pub can_entrench: bool,
     /// Where they are, even while their figure is still on its way there.
     pub place: Vec2,
     /// How much movement they have left in this turn, and how much they get.
-    left: f32,
-    all: f32,
+    pub left: f32,
+    pub all: f32,
+    /// How far they can shoot, if they can do that.
+    pub shot: Option<f32>,
     has_fought: bool,
     is_entrenched: bool,
     /// Whether they have done anything since the battle began.
@@ -270,8 +296,16 @@ pub struct Warrior {
 
 impl Warrior {
     /// If they have been in the battle before, they go on as they were.
-    pub fn new(info: &Info, name: &str, place: Vec2, saved: Option<&SavedWarrior>) -> Self {
-        let all = tenths(MOVEMENT * info.all_moves / MOVES);
+    pub fn new(
+        info: &Info,
+        kind: Option<TroopKind>,
+        name: &str,
+        place: Vec2,
+        saved: Option<&SavedWarrior>,
+    ) -> Self {
+        // Whoever hasn't done anything still has everything, even if that was less in an older file.
+        let left = saved.filter(|it| it.has_acted).map(|it| it.movement);
+        let all = tenths(pace(kind) * MOVEMENT * info.all_moves / MOVES);
         Self {
             unit: info.unit,
             number: 0,
@@ -281,8 +315,9 @@ impl Warrior {
             can_fight: !matches!(info.unit, Unit::Person(_)),
             can_entrench: matches!(info.unit, Unit::Troop(_)),
             place,
-            left: saved.map_or(all, |it| it.movement.clamp(0.0, all)),
+            left: left.map_or(all, |it| it.clamp(0.0, all)),
             all,
+            shot: shot(kind),
             has_fought: saved.is_some_and(|it| it.has_fought),
             is_entrenched: saved.is_some_and(|it| it.is_entrenched),
             has_acted: saved.is_some_and(|it| it.has_acted),
@@ -365,10 +400,12 @@ pub fn end(world: &mut World) {
     if world.remove_resource::<Turns>().is_some() {
         world.resource_mut::<RangeView>().0 = None;
         world.resource_mut::<Mark>().0 = None;
+        world.resource_mut::<FiringRange>().0 = None;
+        _ = world.run_system_cached(radial::clear);
     }
 }
 
-fn press(
+pub fn press(
     activate: On<Activate>,
     buttons: Query<&Order>,
     mut focus: ResMut<InputFocus>,
@@ -533,13 +570,15 @@ fn find_reach(
     turns.plan = Plan { about, reach };
 }
 
-/// Puts a ring where a click would send the selected unit, or else around the unit itself.
+/// Puts a ring where a click would send the selected unit, or else around the unit itself. For
+/// archers, there is also a line that shows how far they could shoot from there.
 fn show_goal(
     turns: Res<Turns>,
     pointer: Pointer,
     field: Field,
     warriors: Query<&Warrior>,
     mut mark: ResMut<Mark>,
+    mut firing: ResMut<FiringRange>,
 ) {
     let selected = turns.selected.and_then(|it| warriors.get(it).ok());
     let center = selected.map(|warrior| {
@@ -549,6 +588,8 @@ fn show_goal(
         let goal = reach.and_then(|it| field.goal_at(cursor?, it));
         goal.map_or(warrior.place, |it| it.place)
     });
+    let shot = selected.and_then(|it| it.shot);
+    firing.set_if_neq(FiringRange(center.zip(shot)));
     let ring = placing::RING;
     mark.set_if_neq(Mark(center.map(|center| Marked {
         center,
@@ -675,9 +716,10 @@ fn show_bar(
 }
 
 /// Says on the signs over the units what they are doing. Those who can't do anything at the moment
-/// have darker ones.
+/// have darker ones, and those whom the selected archers could hit have red ones.
 fn show_stances(
     turns: Res<Turns>,
+    firing: Res<FiringRange>,
     warriors: Query<&Warrior>,
     names: Query<(Entity, &NameOf)>,
     children: Query<&Children>,
@@ -688,10 +730,19 @@ fn show_stances(
             continue;
         };
         let can_act = warrior.country == turns.side().country && warrior.left > 0.0;
+        let is_target = warrior.country != turns.side().country
+            && firing
+                .0
+                .is_some_and(|(from, reach)| from.distance(warrior.place) <= reach);
+        let (sign, wanted) = match (is_target, can_act) {
+            (true, _) => (warrior.sign() + "  \u{b7}  In range", WARNING),
+            (false, true) => (warrior.sign(), PAPER),
+            (false, false) => (warrior.sign(), MUTED),
+        };
         for part in children.iter_descendants(name) {
             if let Ok((mut words, mut color)) = words.get_mut(part) {
-                words.set_if_neq(Text(warrior.sign()));
-                color.set_if_neq(TextColor(if can_act { PAPER } else { MUTED }));
+                words.set_if_neq(Text(sign.clone()));
+                color.set_if_neq(TextColor(wanted));
             }
         }
     }
@@ -813,7 +864,7 @@ pub mod tests {
         assert!(!before);
         let (figure, militia) = find(&mut app, "1,000 militia");
         assert_eq!((militia.left, militia.all), (10.0, 10.0));
-        assert_eq!(find(&mut app, "100 light cavalry").1.all, 20.0);
+        assert_eq!(find(&mut app, "100 light cavalry").1.all, 25.0);
         select(&mut app, "1,000 militia");
         assert!(app.world().resource::<RangeView>().0.is_some());
 
@@ -970,5 +1021,63 @@ pub mod tests {
         for other in all(&mut app) {
             assert!(late.place.distance(other.place) > 1.0);
         }
+    }
+
+    #[test]
+    fn light_units_are_faster_and_long_archers_shoot_further() {
+        let (day, _) = met();
+        let warrior = |kind| Warrior::new(&day.units().next().unwrap(), kind, "", Vec2::ZERO, None);
+        let all = |kind| warrior(Some(kind)).all;
+        assert_eq!(all(TroopKind::Militia), 10.0);
+        assert_eq!(all(TroopKind::LightTroops), 15.0);
+        assert_eq!(all(TroopKind::LightCavalry), 12.5);
+        let shot = |kind| warrior(Some(kind)).shot;
+        assert_eq!(shot(TroopKind::LightTroops), None);
+        assert_eq!(warrior(None).shot, None);
+        assert!(shot(TroopKind::LongArchers) > shot(TroopKind::Archers));
+
+        // They were slower in battles that began before that. Only those who moved had less left.
+        let info = day.units().next().unwrap();
+        let left = |has_acted| {
+            let saved = SavedWarrior {
+                unit: info.unit.into(),
+                place: Vec2::ZERO.into(),
+                movement: 10.0,
+                has_fought: false,
+                is_entrenched: false,
+                has_acted,
+            };
+            let kind = Some(TroopKind::LightTroops);
+            Warrior::new(&info, kind, "", Vec2::ZERO, Some(&saved)).left
+        };
+        assert_eq!([false, true].map(left), [15.0, 10.0]);
+    }
+
+    #[test]
+    fn it_shows_whom_archers_can_hit() {
+        let folder = Folder::new("battle-archers");
+        let mut app = begun(&folder);
+        let firing = |app: &App| app.world().resource::<FiringRange>().0;
+        select(&mut app, "1,000 militia");
+        assert_eq!(firing(&app), None);
+        press_button(&mut app, Order::EndTurn);
+        let (_, archers) = find(&mut app, "500 archers");
+        let (figure, _) = find(&mut app, "1,000 militia");
+        let sign = |app: &mut App| {
+            let world = app.world_mut();
+            let mut names = world.query::<(Entity, &NameOf)>();
+            let name = names.iter(world).find(|it| it.1.0 == figure).unwrap().0;
+            words_in(app, name).join(" ")
+        };
+        for (distance, is_target) in [(19.0, true), (21.0, false)] {
+            let mut militia = app.world_mut().get_mut::<Warrior>(figure).unwrap();
+            militia.place = archers.place - distance * Vec2::X;
+            select(&mut app, "500 archers");
+            app.update();
+            assert_eq!(firing(&app), Some((archers.place, 20.0)));
+            assert_eq!(sign(&mut app).contains("In range"), is_target);
+        }
+        press_on_map(&mut app, KeyCode::Escape);
+        assert_eq!(firing(&app), None);
     }
 }

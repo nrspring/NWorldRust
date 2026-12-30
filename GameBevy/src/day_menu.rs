@@ -1,14 +1,21 @@
 //! The current day, in the middle of the header. A click on it opens a calendar of the year, and
 //! that is where the player goes on to the next day. `forecast.rs` says there what that one brings.
 //! No key ends a day, because there is no way back.
+//!
+//! While the day can't end, the button glows yellow, and says why when the cursor is on it.
 
-use bevy::{input_focus::tab_navigation::TabIndex, prelude::*, ui_widgets::Activate};
+use bevy::{
+    input_focus::tab_navigation::TabIndex, picking::hover::Hovered, prelude::*,
+    ui_widgets::Activate,
+};
 use world_view_bevy::widgets::{
-    BRASS, INK, LINE, Look, MUTED, PAPER, WARNING, bold, button, chevron, popup_below, text,
+    BRASS, INK, LINE, Look, MUTED, PAPER, WARNING, Warned, bold, button, chevron, inner_glow,
+    popup_below, text,
 };
 
 use crate::{
     calendar::{DAYS_PER_MONTH, Date, MONTHS_PER_YEAR},
+    day::Missing,
     forecast::spawn_forecast,
     game::Game,
     menus::{Menu, ShowMenus, spawn_menu},
@@ -33,6 +40,10 @@ impl Plugin for DayMenuPlugin {
             Update,
             (
                 lock_menu.run_if(resource_exists::<Game>).before(ShowMenus),
+                (warn, show_reason)
+                    .chain()
+                    .after(ShowMenus)
+                    .run_if(resource_exists::<Game>),
                 show_day.run_if(resource_exists_and_changed::<Game>),
             ),
         );
@@ -53,7 +64,17 @@ enum Label {
     Next,
     /// Why the next day couldn't begin.
     Problem,
+    /// The same, under the pill.
+    Reason,
 }
+
+/// What is under the pill while the cursor is on it, if the day can't end.
+#[derive(Component)]
+struct Tip;
+
+/// The light in the pill.
+#[derive(Component)]
+struct Glow;
 
 /// A part of the calendar, with its number.
 #[derive(Component, Clone, Copy)]
@@ -68,11 +89,109 @@ pub fn spawn_day_menu(header: &mut ChildSpawnerCommands) {
         DayMenu,
         popup_below(WIDTH, vh(HIGHEST)),
         |pill| {
+            pill.spawn((Glow, inner_glow()));
             pill.spawn((Label::Day, text("", 13.0, PAPER)));
             pill.spawn(chevron());
+            spawn_tip(pill);
         },
         fill_calendar,
     );
+}
+
+fn spawn_tip(pill: &mut ChildSpawnerCommands) {
+    // It is wider than the pill, and centered under it.
+    let place = Node {
+        display: Display::None,
+        position_type: PositionType::Absolute,
+        left: percent(50),
+        top: percent(100),
+        width: px(WIDTH),
+        margin: UiRect {
+            left: px(-WIDTH / 2.0),
+            top: px(10),
+            ..default()
+        },
+        justify_content: JustifyContent::Center,
+        ..default()
+    };
+    let tip = Node {
+        padding: UiRect::axes(px(12), px(8)),
+        border: UiRect::all(px(1)),
+        border_radius: BorderRadius::all(px(8)),
+        ..default()
+    };
+    let colors = (BackgroundColor(INK), BorderColor::all(BRASS));
+    pill.spawn((Tip, place, Pickable::IGNORE))
+        .with_children(|place| {
+            place.spawn((tip, colors, Pickable::IGNORE)).with_child((
+                Label::Reason,
+                text("", 13.0, PAPER),
+                Pickable::IGNORE,
+            ));
+        });
+}
+
+/// Says why the day can't end at the moment, if that is so.
+fn reason(game: &Game) -> Option<String> {
+    if game.is_picture() {
+        return Some("This is a replay. Leave it to go on with the game.".into());
+    }
+    let missing = game.day().missing().map(|it| match it {
+        Missing::Country => "Found a country first.",
+        Missing::Person => "Your country needs a leader first.",
+        Missing::City => "Your country needs a city first.",
+        Missing::Place(_) => "Your leader needs a place on the map first.",
+    });
+    missing.map(Into::into).or_else(|| game.unfinished())
+}
+
+/// Makes the pill glow while the day can't end.
+fn warn(
+    game: Res<Game>,
+    labels: Query<(&Label, &ChildOf)>,
+    warned: Query<(), With<Warned>>,
+    mut words: Query<(&Label, &mut Text)>,
+    mut glow: Single<&mut Node, With<Glow>>,
+    mut commands: Commands,
+) {
+    let reason = reason(&game);
+    let display = match reason {
+        Some(_) => Display::Flex,
+        None => Display::None,
+    };
+    if glow.display != display {
+        glow.display = display;
+    }
+    for (_, pill) in labels.iter().filter(|it| *it.0 == Label::Day) {
+        match (reason.is_some(), warned.contains(pill.parent())) {
+            (true, false) => _ = commands.entity(pill.parent()).insert(Warned),
+            (false, true) => _ = commands.entity(pill.parent()).remove::<Warned>(),
+            _ => {}
+        }
+    }
+    let reason = Text(reason.unwrap_or_default());
+    for (_, mut words) in words.iter_mut().filter(|it| *it.0 == Label::Reason) {
+        words.set_if_neq(reason.clone());
+    }
+}
+
+/// The open menu is in the same place, and it also says what is wrong.
+fn show_reason(
+    menu: Single<(&Menu, &Hovered), With<DayMenu>>,
+    reasons: Query<(&Label, &Text)>,
+    mut tip: Single<&mut Node, With<Tip>>,
+) {
+    let (menu, is_hovered) = *menu;
+    let mut reasons = reasons.iter().filter(|it| *it.0 == Label::Reason);
+    let is_shown = is_hovered.get() && !menu.is_open && reasons.any(|it| !it.1.0.is_empty());
+    let display = if is_shown {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if tip.display != display {
+        tip.display = display;
+    }
 }
 
 fn fill_calendar(popup: &mut ChildSpawnerCommands) {
@@ -191,6 +310,7 @@ fn show_day(
             Label::Year => format!("Year {year}"),
             Label::Month => format!("Month {month} of {MONTHS_PER_YEAR}"),
             Label::Next => next_caption(today),
+            Label::Reason => continue,
             Label::Problem => {
                 match (&unfinished, *was_unfinished) {
                     (Some(why), _) => words.0.clone_from(why),
@@ -232,7 +352,10 @@ mod tests {
     use bevy::{input_focus::InputFocus, ui::InteractionDisabled};
 
     use super::*;
-    use crate::{data_folder::tests::Folder, game::tests::founded_game, menus::MenusPlugin};
+    use crate::{
+        battle_saves::SavedBattle, data_folder::tests::Folder, game::tests::founded_game,
+        menus::MenusPlugin,
+    };
 
     fn app(game: Game) -> App {
         let mut app = App::new();
@@ -299,6 +422,60 @@ mod tests {
         // The Tab key doesn't get to the button.
         let next = label(&mut app, Label::Next).0;
         assert!(app.world().get::<TabIndex>(next).is_none());
+    }
+
+    #[test]
+    fn it_says_why_a_day_cannot_end() {
+        let folder = Folder::new("day-warned");
+        let mut app = app(Game::open(&folder.0).unwrap());
+        let state = |app: &mut App, is_hovered: bool| {
+            let pill = label(app, Label::Day).0;
+            let world = app.world_mut();
+            let mut menus = world.query_filtered::<Entity, With<DayMenu>>();
+            let menu = menus.single(world).unwrap();
+            world.entity_mut(menu).insert(Hovered(is_hovered));
+            app.update();
+            let world = app.world_mut();
+            let mut tips = world.query_filtered::<&Node, With<Tip>>();
+            let is_shown = tips.single(world).unwrap().display == Display::Flex;
+            let is_warned = world.get::<Warned>(pill).is_some();
+            let mut glows = world.query_filtered::<&Node, With<Glow>>();
+            let glows = glows.single(world).unwrap().display == Display::Flex;
+            assert_eq!(glows, is_warned);
+            (is_warned, is_shown.then(|| label(app, Label::Reason).1))
+        };
+        let expected = "Found a country first.".to_owned();
+        assert_eq!(state(&mut app, false), (true, None));
+        assert_eq!(state(&mut app, true), (true, Some(expected)));
+
+        let mut game = founded_game(&folder);
+        let picture = game.picture(game.day().clone());
+        app.insert_resource(picture);
+        app.update();
+        assert!(state(&mut app, true).1.unwrap().contains("replay"));
+
+        let battle = |is_resolved| SavedBattle {
+            region: 5,
+            is_resolved,
+            round: 1,
+            countries: Vec::new(),
+            turn: game.day().player.unwrap(),
+            scale: 5.0,
+            units: Vec::new(),
+        };
+        let [open, resolved] = [false, true].map(battle);
+        let mut day = game.day().clone();
+        day.battles.push(open);
+        // Only a picture can have a battle without units, so this is about what the game says.
+        assert!(game.picture(day.clone()).unfinished().is_some());
+        day.battles = vec![resolved];
+        assert_eq!(game.picture(day).unfinished(), None);
+
+        // On all other days, there is nothing to say.
+        game.change(|_| Ok(())).unwrap();
+        app.insert_resource(game);
+        app.update();
+        assert_eq!(state(&mut app, true), (false, None));
     }
 
     #[test]

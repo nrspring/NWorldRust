@@ -11,6 +11,7 @@ mod armies;
 mod army_drop;
 mod battle;
 mod battle_lines;
+mod battle_menu;
 mod battle_replay;
 mod battle_saves;
 mod battle_scene;

@@ -300,7 +300,11 @@ impl Scene {
                 everyone.extend(place.map(|place| {
                     let someone = Someone::new(day, info, place, heading);
                     let saved = saved.and_then(|it| it.warrior(info.unit));
-                    let mut warrior = Warrior::new(info, &someone.sign, place, saved);
+                    let kind = match info.unit {
+                        Unit::Troop(id) => day.troop(id).map(|it| it.kind),
+                        _ => None,
+                    };
+                    let mut warrior = Warrior::new(info, kind, &someone.sign, place, saved);
                     warrior.number = number;
                     Someone {
                         warrior: Some(warrior),

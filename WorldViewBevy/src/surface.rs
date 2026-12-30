@@ -27,7 +27,7 @@ use crate::{
     Step,
     camera::{Viewpoint, to_world},
     map::{Mineral, Terrain, WorldMap},
-    mark::{Mark, Shape},
+    mark::{FiringRange, Mark, Shape},
     picture::{
         self, COLD_FOREST, DEEP_FRESH_WATER, DEEP_FROM, DESERT, DESERT_HILLS, DESERT_ROCK,
         DRY_FOREST, FOREST, MapPictures, SHADE, SNOW, SNOWY_HILLS, STEPPE, SUN, TUNDRA,
@@ -74,6 +74,7 @@ impl Plugin for SurfacePlugin {
             .init_resource::<MaterialFor<Surface>>()
             .init_resource::<Ground>()
             .init_resource::<Mark>()
+            .init_resource::<FiringRange>()
             .add_systems(
                 Update,
                 (show_look::<Surface>, lay_tiles)
@@ -129,12 +130,14 @@ struct Look {
     range_corner: Vec2,
     range_size: Vec2,
     has_mist: u32,
+    shot_center: Vec2,
+    shot_reach: f32,
 }
 
 impl Look {
     fn new(
         viewpoint: &Viewpoint,
-        mark: Mark,
+        (mark, FiringRange(shot)): (Mark, FiringRange),
         window_scale: f32,
         world: &WorldMap,
         (regions, view): (&RegionMap, &RegionView),
@@ -207,6 +210,8 @@ impl Look {
             range_corner: range.min,
             range_size: range.size(),
             has_mist: world.has_mist().into(),
+            shot_center: shot.map_or(Vec2::ZERO, |it| it.0),
+            shot_reach: shot.map_or(0.0, |it| it.1),
         }
     }
 }
@@ -342,7 +347,7 @@ pub fn show_look<T: OnMap>(
     pictures: Res<MapPictures>,
     viewpoint: Res<Viewpoint>,
     window: Single<&Window, With<PrimaryWindow>>,
-    mark: Res<Mark>,
+    (mark, shot): (Res<Mark>, Res<FiringRange>),
     (region_view, owners, range): (Res<RegionView>, Res<OwnerPicture>, Res<RangePicture>),
     topography: Res<Topography>,
     mut current: ResMut<MaterialFor<T>>,
@@ -351,7 +356,7 @@ pub fn show_look<T: OnMap>(
     let regions = (pictures.drawn_regions(), &*region_view);
     let look = Look::new(
         &viewpoint,
-        *mark,
+        (*mark, *shot),
         window.scale_factor(),
         &map,
         regions,

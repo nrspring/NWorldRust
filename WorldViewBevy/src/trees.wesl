@@ -4,6 +4,7 @@ import bevy_pbr::render::mesh_functions::get_world_from_local;
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import package::air::through_air;
+import package::brush::tree_with_shot;
 import package::land::{
     look, HEIGHT_BITS, code_at, height_at, inside_fresh, cover_near, weather_in, forest_color,
     light_on,
@@ -141,7 +142,7 @@ fn vertex(
     let footprint = 2.0 * distance / (view.clip_from_view[1][1] * view.viewport.w);
     let owned = with_owner(color, spot, owner_of(region), footprint);
     color = mix(color, owned, mix(0.4, 1.0, smoothstep(THINNING, FADE_FROM, distance)));
-    out.color = tree_with_range(with_glow(color, spot), spot);
+    out.color = tree_with_shot(tree_with_range(with_glow(color, spot), spot), spot);
     return out;
 }
 

@@ -2,6 +2,8 @@
 //! matters most about it, and one of them opens a dialog with the rest. A click elsewhere on the
 //! map closes them, and so does the Escape key. When somebody can go to where that click is, it
 //! sends them there.
+//!
+//! During a battle, `battle_menu.rs` puts its own labels around whoever is selected.
 
 use std::f32::consts::TAU;
 
@@ -99,11 +101,17 @@ impl Plugin for RadialPlugin {
                         .chain()
                         .before(people::Signs)
                         .in_set(Step::Show),
-                    hide_names.after(towns::Names).in_set(Step::Show),
                 )
                     .run_if(resource_exists::<Game>)
                     .run_if(resource_exists::<Viewpoint>)
                     .run_if(resource_exists::<WorldMap>),
+            )
+            .add_systems(
+                Update,
+                hide_names
+                    .after(towns::Names)
+                    .after(people::Signs)
+                    .in_set(Step::Show),
             );
     }
 }
@@ -119,8 +127,8 @@ pub struct Taken(pub Vec<Rect>);
 /// What the labels are in, with how long ago they appeared, in seconds. It is in front of all names
 /// on the map.
 #[derive(Component, Default)]
-struct Fan {
-    age: f32,
+pub struct Fan {
+    pub age: f32,
 }
 
 /// One of the labels. They have numbers, clockwise from the one at the top.
@@ -294,22 +302,36 @@ impl Subjects<'_, '_> {
             }
             Subject::Unit(id) => {
                 let (model, shape) = self.figures.first_of(id)?;
-                let pose = Pose::new(model, shape, viewpoint, map);
-                let head = Some(pose.head).filter(is_seen)?;
-                let [feet, head] = [pose.feet, head].map(|it| viewpoint.cursor_at(it));
-                let breadth = pose.breadth * viewpoint.scale_at(pose.feet);
-                Some(Outline {
-                    middle: feet.midpoint(head),
-                    reach: Vec2::new(0.8 * breadth, 0.5 * feet.distance(head)),
-                })
+                outline_of(model, shape, viewpoint, map)
             }
         }
     }
 }
 
-/// During a battle, there is nothing to click on.
-fn put_away(
-    _: On<PutAway>,
+/// Where a figure is in the window, if it can be seen.
+pub fn outline_of(
+    model: &Model,
+    shape: &Shape,
+    viewpoint: &Viewpoint,
+    map: &WorldMap,
+) -> Option<Outline> {
+    let pose = Pose::new(model, shape, viewpoint, map);
+    let is_seen = viewpoint.is_ahead(pose.head) && !is_behind_land(map, viewpoint.eye(), pose.head);
+    let [feet, head] = [pose.feet, pose.head].map(|it| viewpoint.cursor_at(it));
+    let breadth = pose.breadth * viewpoint.scale_at(pose.feet);
+    is_seen.then(|| Outline {
+        middle: feet.midpoint(head),
+        reach: Vec2::new(0.8 * breadth, 0.5 * feet.distance(head)),
+    })
+}
+
+/// The labels go away together with what they are about.
+fn put_away(_: On<PutAway>, mut commands: Commands) {
+    commands.run_system_cached(clear);
+}
+
+/// Takes all labels away.
+pub fn clear(
     mut selected: ResMut<Selected>,
     mut taken: ResMut<Taken>,
     mut disc: ResMut<Disc>,
@@ -397,23 +419,7 @@ fn spawn_labels(
 
 fn fill_layer(layer: &mut ChildSpawnerCommands, about: About) {
     let count = 3 + usize::from(about.country.is_some());
-    spawn_ring(layer);
-    for number in 0..count {
-        let line = Node {
-            position_type: PositionType::Absolute,
-            width: px(1),
-            height: px(1.5),
-            ..default()
-        };
-        layer.spawn((
-            Spoke(number),
-            line,
-            BackgroundColor(BRASS.with_alpha(0.7)),
-            UiTransform::default(),
-            Visibility::Hidden,
-            Pickable::IGNORE,
-        ));
-    }
+    spawn_ring(layer, count);
     spawn_label(layer, 0, BRASS, |label| {
         label.spawn((bold(about.name, 15.0, PAPER), single_line()));
     });
@@ -435,17 +441,7 @@ fn fill_layer(layer: &mut ChildSpawnerCommands, about: About) {
             label.spawn((bold(value, 13.0, PAPER), single_line()));
         }
     });
-    let mut more = layer.spawn((
-        Label(2),
-        CoversMap,
-        pill_button(),
-        UiTransform::default(),
-        Visibility::Hidden,
-    ));
-    more.with_child((text("More ...", 13.0, PAPER), single_line()))
-        .observe(open_dialog);
-    more.entry::<Node>()
-        .and_modify(|mut node| node.position_type = PositionType::Absolute);
+    spawn_button(layer, 2, "More ...").observe(open_dialog);
     if let Some(country) = about.country {
         spawn_label(layer, 3, LINE, |label| {
             label.spawn(small_flag(country.color, 11.0));
@@ -454,8 +450,9 @@ fn fill_layer(layer: &mut ChildSpawnerCommands, about: About) {
     }
 }
 
-/// A soft dark band with a bright line in the middle of it, so that it shows on any ground.
-fn spawn_ring(layer: &mut ChildSpawnerCommands) {
+/// A soft dark band with a bright line in the middle of it, so that it shows on any ground. There is
+/// also a line to each of the labels, which come next.
+pub fn spawn_ring(layer: &mut ChildSpawnerCommands, labels: usize) {
     let circle = |width: f32| Node {
         position_type: PositionType::Absolute,
         border: UiRect::all(px(width)),
@@ -480,13 +477,48 @@ fn spawn_ring(layer: &mut ChildSpawnerCommands) {
             BorderColor::all(BRASS.with_alpha(0.85)),
             Pickable::IGNORE,
         ));
+    for number in 0..labels {
+        let line = Node {
+            position_type: PositionType::Absolute,
+            width: px(1),
+            height: px(1.5),
+            ..default()
+        };
+        layer.spawn((
+            Spoke(number),
+            line,
+            BackgroundColor(BRASS.with_alpha(0.7)),
+            UiTransform::default(),
+            Visibility::Hidden,
+            Pickable::IGNORE,
+        ));
+    }
 }
 
-fn single_line() -> TextLayout {
+/// A label that the player can click on.
+pub fn spawn_button<'a>(
+    layer: &'a mut ChildSpawnerCommands,
+    number: usize,
+    words: &str,
+) -> EntityCommands<'a> {
+    let mut pill = layer.spawn((
+        Label(number),
+        CoversMap,
+        pill_button(),
+        UiTransform::default(),
+        Visibility::Hidden,
+    ));
+    pill.entry::<Node>()
+        .and_modify(|mut node| node.position_type = PositionType::Absolute);
+    pill.with_child((text(words, 13.0, PAPER), single_line()));
+    pill
+}
+
+pub fn single_line() -> TextLayout {
     TextLayout::linebreak(LineBreak::NoWrap)
 }
 
-fn spawn_label(
+pub fn spawn_label(
     layer: &mut ChildSpawnerCommands,
     number: usize,
     edge: Color,
@@ -526,7 +558,7 @@ fn open_dialog(_: On<Activate>, game: Res<Game>, selected: Res<Selected>, mut co
 /// Where something is in the window, and how far it reaches from its middle to the sides, and up
 /// and down.
 #[derive(Clone, Copy, Debug)]
-struct Outline {
+pub struct Outline {
     middle: Vec2,
     reach: Vec2,
 }
@@ -534,107 +566,149 @@ struct Outline {
 fn place_labels(
     selected: Res<Selected>,
     subjects: Subjects,
-    time: Res<Time<Real>>,
-    window: Single<&Window, With<PrimaryWindow>>,
     travel: Res<Travel>,
-    (mut taken, mut disc): (ResMut<Taken>, ResMut<Disc>),
-    mut fan: Single<&mut Fan>,
-    mut labels: Query<
-        (&Label, &ComputedNode, &mut UiTransform, &mut Visibility),
+    mut labels: Labels,
+) {
+    let outline = selected.0.and_then(|it| subjects.outline(it));
+    labels.place(outline, travel.reach.is_some());
+}
+
+/// Everything that is around whatever is selected.
+#[derive(SystemParam)]
+pub struct Labels<'w, 's> {
+    time: Res<'w, Time<Real>>,
+    window: Single<'w, 's, &'static Window, With<PrimaryWindow>>,
+    taken: ResMut<'w, Taken>,
+    disc: ResMut<'w, Disc>,
+    fan: Single<'w, 's, &'static mut Fan>,
+    labels: Query<
+        'w,
+        's,
+        (
+            &'static Label,
+            &'static ComputedNode,
+            &'static mut UiTransform,
+            &'static mut Visibility,
+        ),
         (Without<Spoke>, Without<Ring>),
     >,
-    mut spokes: Query<(&Spoke, &mut UiTransform, &mut Visibility), (Without<Label>, Without<Ring>)>,
+    spokes: Query<
+        'w,
+        's,
+        (
+            &'static Spoke,
+            &'static mut UiTransform,
+            &'static mut Visibility,
+        ),
+        (Without<Label>, Without<Ring>),
+    >,
     ring: Option<
         Single<
-            (&mut Node, &mut UiTransform, &mut Visibility),
+            'w,
+            's,
+            (
+                &'static mut Node,
+                &'static mut UiTransform,
+                &'static mut Visibility,
+            ),
             (With<Ring>, Without<Label>, Without<Spoke>),
         >,
     >,
-) {
-    let Some(subject) = selected.0 else {
-        taken.set_if_neq(Taken::default());
-        disc.set_if_neq(Disc::default());
-        return;
-    };
-    let free = Rect {
-        min: Vec2::new(0.0, header::HEIGHT),
-        max: window.size() - Vec2::new(0.0, footer::HEIGHT),
-    };
-    let outline = subjects.outline(subject);
-    let outline = outline.filter(|it| free.contains(it.middle));
-    let mut sizes = vec![Vec2::ZERO; labels.iter().count()];
-    for (Label(number), node, ..) in &labels {
-        sizes[*number] = node.size() * node.inverse_scale_factor();
-    }
-    // In the first frame, nobody knows how large they are.
-    let is_ready = sizes.iter().all(|it| it.min_element() > 0.0);
-    let Some(outline) = outline.filter(|_| is_ready) else {
-        let labels = labels.iter_mut().map(|it| it.3);
-        for mut visibility in labels.chain(spokes.iter_mut().map(|it| it.2)) {
-            visibility.set_if_neq(Visibility::Hidden);
-        }
-        if let Some(mut ring) = ring {
-            ring.2.set_if_neq(Visibility::Hidden);
-        }
-        taken.set_if_neq(Taken::default());
-        disc.set_if_neq(Disc::default());
-        return;
-    };
+}
 
-    // The first frame can take long.
-    fan.age += time.delta_secs().min(0.05);
-    let way = (fan.age / OPENING).min(1.0);
-    let share = FROM.lerp(1.0, 1.0 - (1.0 - way).powi(3));
-    let free = free.inflate(-EDGE);
-    let Fanned {
-        middle,
-        radius,
-        places,
-    } = arrange(outline, share, &sizes, free);
-    taken.set_if_neq(Taken(arrange(outline, 1.0, &sizes, free).places));
-    // Up to the ring, which covers the edge. The ground that somebody can go to has to stay sharp.
-    disc.set_if_neq(Disc {
-        middle,
-        radius: share * radius,
-        is_clear: travel.reach.is_some(),
-    });
-    if let Some(ring) = ring {
-        let (mut node, mut transform, mut visibility) = ring.into_inner();
-        // The band is around the circle that the middles of the labels are on.
-        let across = px(2.0 * radius + BAND);
-        if node.width != across {
-            (node.width, node.height) = (across, across);
-        }
-        let corner = middle - Vec2::splat(radius + BAND / 2.0);
-        transform.set_if_neq(UiTransform {
-            translation: Val2::px(corner.x, corner.y),
-            scale: Vec2::splat(share),
-            ..default()
-        });
-        visibility.set_if_neq(Visibility::Inherited);
-    }
-    for (Label(number), _, mut transform, mut visibility) in &mut labels {
-        let Vec2 { x, y } = places[*number].min;
-        transform.set_if_neq(UiTransform {
-            translation: Val2::px(x, y),
-            scale: Vec2::splat(share),
-            ..default()
-        });
-        visibility.set_if_neq(Visibility::Inherited);
-    }
-    for (Spoke(number), mut transform, mut visibility) in &mut spokes {
-        let Some([start, end]) = spoke(outline, places[*number]) else {
-            visibility.set_if_neq(Visibility::Hidden);
-            continue;
+impl Labels<'_, '_> {
+    /// Puts them around something, or hides them if that can't be seen. `is_clear` is whether the
+    /// ground there has to stay sharp.
+    pub fn place(&mut self, outline: Option<Outline>, is_clear: bool) {
+        let Self {
+            time,
+            window,
+            taken,
+            disc,
+            fan,
+            labels,
+            spokes,
+            ring,
+        } = self;
+        let free = Rect {
+            min: Vec2::new(0.0, header::HEIGHT),
+            max: window.size() - Vec2::new(0.0, footer::HEIGHT),
         };
-        // It is a dot in the upper left corner that gets as long as it has to be.
-        let middle = start.midpoint(end) - Vec2::new(0.5, 0.75);
-        transform.set_if_neq(UiTransform {
-            translation: Val2::px(middle.x, middle.y),
-            scale: Vec2::new(start.distance(end), 1.0),
-            rotation: Rot2::radians((end - start).to_angle()),
+        let outline = outline.filter(|it| free.contains(it.middle));
+        let mut sizes = vec![Vec2::ZERO; labels.iter().count()];
+        for (Label(number), node, ..) in labels.iter() {
+            sizes[*number] = node.size() * node.inverse_scale_factor();
+        }
+        // In the first frame, nobody knows how large they are.
+        let is_ready = sizes.iter().all(|it| it.min_element() > 0.0);
+        let Some(outline) = outline.filter(|_| is_ready) else {
+            let labels = labels.iter_mut().map(|it| it.3);
+            for mut visibility in labels.chain(spokes.iter_mut().map(|it| it.2)) {
+                visibility.set_if_neq(Visibility::Hidden);
+            }
+            if let Some(ring) = ring {
+                ring.2.set_if_neq(Visibility::Hidden);
+            }
+            taken.set_if_neq(Taken::default());
+            disc.set_if_neq(Disc::default());
+            return;
+        };
+
+        // The first frame can take long.
+        fan.age += time.delta_secs().min(0.05);
+        let way = (fan.age / OPENING).min(1.0);
+        let share = FROM.lerp(1.0, 1.0 - (1.0 - way).powi(3));
+        let free = free.inflate(-EDGE);
+        let Fanned {
+            middle,
+            radius,
+            places,
+        } = arrange(outline, share, &sizes, free);
+        taken.set_if_neq(Taken(arrange(outline, 1.0, &sizes, free).places));
+        // Up to the ring, which covers the edge. The ground that somebody can go to has to stay sharp.
+        disc.set_if_neq(Disc {
+            middle,
+            radius: share * radius,
+            is_clear,
         });
-        visibility.set_if_neq(Visibility::Inherited);
+        if let Some(ring) = ring {
+            let (node, transform, visibility) = &mut **ring;
+            // The band is around the circle that the middles of the labels are on.
+            let across = px(2.0 * radius + BAND);
+            if node.width != across {
+                (node.width, node.height) = (across, across);
+            }
+            let corner = middle - Vec2::splat(radius + BAND / 2.0);
+            transform.set_if_neq(UiTransform {
+                translation: Val2::px(corner.x, corner.y),
+                scale: Vec2::splat(share),
+                ..default()
+            });
+            visibility.set_if_neq(Visibility::Inherited);
+        }
+        for (Label(number), _, mut transform, mut visibility) in labels.iter_mut() {
+            let Vec2 { x, y } = places[*number].min;
+            transform.set_if_neq(UiTransform {
+                translation: Val2::px(x, y),
+                scale: Vec2::splat(share),
+                ..default()
+            });
+            visibility.set_if_neq(Visibility::Inherited);
+        }
+        for (Spoke(number), mut transform, mut visibility) in spokes.iter_mut() {
+            let Some([start, end]) = spoke(outline, places[*number]) else {
+                visibility.set_if_neq(Visibility::Hidden);
+                continue;
+            };
+            // It is a dot in the upper left corner that gets as long as it has to be.
+            let middle = start.midpoint(end) - Vec2::new(0.5, 0.75);
+            transform.set_if_neq(UiTransform {
+                translation: Val2::px(middle.x, middle.y),
+                scale: Vec2::new(start.distance(end), 1.0),
+                rotation: Rot2::radians((end - start).to_angle()),
+            });
+            visibility.set_if_neq(Visibility::Inherited);
+        }
     }
 }
 

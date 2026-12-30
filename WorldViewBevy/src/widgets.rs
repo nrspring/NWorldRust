@@ -24,10 +24,15 @@ pub const PAPER: Color = Color::srgb(0.93, 0.91, 0.86);
 pub const MUTED: Color = Color::srgb(0.58, 0.63, 0.71);
 pub const BRASS: Color = Color::srgb(0.89, 0.71, 0.4);
 pub const WARNING: Color = Color::srgb(0.93, 0.5, 0.42);
+/// Light that the player should notice.
+const YELLOW: Color = Color::srgb(1.0, 0.8, 0.25);
 /// Something that runs well, or is on.
 pub const GREEN: Color = Color::srgb(0.494, 0.784, 0.525);
 /// Hollows in the background, such as number fields.
 const WELL: Color = Color::srgba(0.0, 0.0, 0.0, 0.35);
+
+/// How far an inner glow reaches, in window pixels.
+const GLOW: u32 = 9;
 
 /// Space between the edges of the window and what floats over the map, in window pixels.
 pub const GAP: f32 = 16.0;
@@ -160,6 +165,39 @@ pub fn pill_button() -> impl Bundle {
         pill(),
         focus_ring(),
     )
+}
+
+/// Light that comes in from the edges of a pill. It belongs in the children of that, before
+/// everything else, and it is hidden until the program displays it.
+pub fn inner_glow() -> impl Bundle {
+    let whole = || Node {
+        position_type: PositionType::Absolute,
+        left: px(0),
+        right: px(0),
+        top: px(0),
+        bottom: px(0),
+        border_radius: BorderRadius::MAX,
+        ..default()
+    };
+    let hidden = Node {
+        display: Display::None,
+        ..whole()
+    };
+    // How bright it is at a distance from the edge. It falls quickly at first and then slowly, so
+    // nobody can see where it ends.
+    let light = |distance: u32| 0.5 * (1.0 - distance as f32 / GLOW as f32).powi(3);
+    // All layers begin at the edge, and each adds what the next wider one is still missing there.
+    let layers = move |layers: &mut ChildSpawner| {
+        for width in 1..=GLOW {
+            let layer = Node {
+                border: UiRect::all(px(width)),
+                ..whole()
+            };
+            let color = BorderColor::all(YELLOW.with_alpha(light(width - 1) - light(width)));
+            layers.spawn((layer, color, Pickable::IGNORE));
+        }
+    };
+    (hidden, Pickable::IGNORE, Children::spawn(SpawnWith(layers)))
 }
 
 /// The small light at the left end of a pill. The program sets its color.
@@ -349,6 +387,11 @@ pub enum Look {
 #[derive(Component)]
 pub struct Lit;
 
+/// A menu button that the player should notice, because there is something in the way. It has a
+/// yellow edge, even if nobody can click on it, and its `inner_glow` can be there too.
+#[derive(Component)]
+pub struct Warned;
+
 /// A button without anything on it. Its contents belong in its children.
 pub fn button(look: Look) -> impl Bundle {
     let (padding, radius) = match look {
@@ -459,6 +502,7 @@ fn color_buttons(
         Has<Pressed>,
         Has<InteractionDisabled>,
         Has<Lit>,
+        Has<Warned>,
         &mut BackgroundColor,
         &mut BorderColor,
         &Children,
@@ -466,7 +510,7 @@ fn color_buttons(
     mut captions: Query<&mut TextColor>,
     mut chevrons: Query<(&Chevron, &mut BorderColor, &mut UiTransform), Without<Look>>,
 ) {
-    for (look, hovered, pressed, disabled, lit, mut background, mut border, children) in
+    for (look, hovered, pressed, disabled, lit, warned, mut background, mut border, children) in
         &mut buttons
     {
         let hovered = hovered.get();
@@ -489,6 +533,8 @@ fn color_buttons(
             Look::Quiet if pressed => (MUTED.with_alpha(0.05), LINE, PAPER),
             Look::Quiet if hovered => (MUTED.with_alpha(0.22), LINE, PAPER),
             Look::Quiet => (MUTED.with_alpha(0.12), LINE, PAPER),
+            Look::Menu if warned && hovered => (INK.lighter(0.06), BRASS, PAPER),
+            Look::Menu if warned => (INK, BRASS, PAPER),
             Look::Menu if disabled => (INK.with_alpha(0.6), LINE, MUTED.with_alpha(0.55)),
             Look::Option if lit => (MUTED.with_alpha(0.28), LINE, PAPER),
             Look::Option if hovered => (MUTED.with_alpha(0.1), Color::NONE, PAPER),

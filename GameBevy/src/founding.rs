@@ -603,7 +603,7 @@ pub mod tests {
     use world_view_bevy::{
         controls::LeftButton,
         map::{self, Landform, MapPlugin, Relief, WorldMap},
-        mark::Mark,
+        mark::{FiringRange, Mark},
         minimap::Minimap,
         range_view::RangeView,
         region::{RegionId, RegionKind, RegionMap},
@@ -666,6 +666,7 @@ pub mod tests {
             .init_resource::<InputFocusVisible>()
             .init_resource::<LeftButton>()
             .init_resource::<Mark>()
+            .init_resource::<FiringRange>()
             .init_resource::<RegionView>()
             .init_resource::<RangeView>()
             .init_resource::<Time<Real>>()

@@ -64,6 +64,9 @@ struct Look {
     range_size: vec2<f32>,
     /// 1 if some of the map is in mist, and otherwise 0. The regions there have the number 0.
     has_mist: u32,
+    /// From where somebody can shoot, and how far. That is 0 while there is nobody.
+    shot_center: vec2<f32>,
+    shot_reach: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> look: Look;
