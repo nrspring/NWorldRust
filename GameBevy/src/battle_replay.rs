@@ -101,6 +101,7 @@ impl Film {
 /// What is different after an order, in words.
 fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
     let mut words = Vec::new();
+    let is_splitting = |unit: Unit| now.parts_of(unit) > before.parts_of(unit);
     for warrior in &now.units {
         let mut units = day.units();
         let Some(info) = units.find(|it| warrior.unit == it.unit.into()) else {
@@ -118,6 +119,22 @@ fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
             let does = if is_one(&info) { one } else { many };
             words.push(format!("{name} {does}"));
         };
+        if let (None, Some(whole)) = (old, warrior.part_of) {
+            let [before, now] = [before, now].map(|it| {
+                let mut units = it.units.iter();
+                units.find(|it| it.unit == whole).and_then(|it| it.members)
+            });
+            let kind = match info.unit {
+                Unit::Troop(id) => day.troop(id).map(|it| it.kind),
+                _ => None,
+            };
+            if let (Some(kind), Some(before), Some(now)) = (kind, before, now) {
+                let parts = [now, warrior.members.unwrap_or(0)].map(|it| grouped(it.into()));
+                let whole = kind.count(before);
+                words.push(format!("{whole} split into {} and {}", parts[0], parts[1]));
+            }
+            continue;
+        }
         let Some(old) = old else {
             say("joins in", "join in");
             continue;
@@ -133,6 +150,7 @@ fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
         }
         if let (Some(old), Some(now)) = (old.members, warrior.members)
             && now < old
+            && !is_splitting(info.unit)
         {
             let lost = grouped((old - now).into());
             say(&format!("loses {lost}"), &format!("lose {lost}"));
@@ -263,7 +281,8 @@ impl Stage<'_, '_> {
             };
             if saved.is_out() {
                 visibility.set_if_neq(Visibility::Hidden);
-                warrior.become_like(saved, self.turns.place(saved));
+                let parts = state.parts_of(warrior.unit);
+                warrior.become_like(saved, self.turns.place(saved), parts);
                 continue;
             }
             let was_there = *visibility != Visibility::Hidden;
@@ -287,7 +306,8 @@ impl Stage<'_, '_> {
                 let walk = Walk::new(places, bridges).hurried(SPEEDS[film.speed]);
                 self.commands.entity(figure).insert(walk);
             }
-            warrior.become_like(saved, goal);
+            let parts = state.parts_of(warrior.unit);
+            warrior.become_like(saved, goal, parts);
         }
         self.turns.show(state);
     }
@@ -361,6 +381,7 @@ mod tests {
     use crate::{
         battle_saves::SavedWarrior,
         day::tests::SPOT,
+        ids::TroopId,
         meetings::tests::{HERE, met},
     };
 
@@ -376,6 +397,7 @@ mod tests {
             members: Some(it.members),
             volleys: None,
             has_surrendered: false,
+            part_of: None,
             has_acted: false,
         });
         let countries: Vec<_> = day.countries.iter().map(|it| it.id).collect();
@@ -394,12 +416,22 @@ mod tests {
         second.units[2].members = Some(450);
         let mut third = second.clone();
         third.units[2].has_surrendered = true;
-        let film = Film::new(vec![first, second, third], &day).unwrap();
+        // Nobody is killed when a unit splits up.
+        let mut fourth = third.clone();
+        let mut part = fourth.units[0].clone();
+        (part.unit, part.part_of) = (TroopId::new().into(), Some(part.unit));
+        part.members = Some(400);
+        fourth.units[0].members = Some(500);
+        fourth.units.push(part);
+        let mut day = day;
+        day.save_battle(fourth.clone());
+        let film = Film::new(vec![first, second, third, fourth], &day).unwrap();
         let captions: Vec<_> = film.steps.iter().map(|it| it.1.as_str()).collect();
         let expected = [
             "The battle begins",
             "1,000 militia attack  \u{b7}  1,000 militia lose 100  \u{b7}  500 archers lose 50",
             "450 archers surrender",
+            "900 militia split into 500 and 400",
         ];
         assert_eq!(captions, expected);
     }

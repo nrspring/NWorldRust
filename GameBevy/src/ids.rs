@@ -36,6 +36,11 @@ impl SomeId {
         let id = self.0.simple().to_string();
         id.chars().take(8).collect()
     }
+
+    /// The same as the id of a troop. Whoever asks for it knows that it is about one.
+    pub fn troop(self) -> TroopId {
+        TroopId(self.0)
+    }
 }
 
 ids!(

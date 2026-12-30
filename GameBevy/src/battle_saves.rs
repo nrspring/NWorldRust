@@ -11,7 +11,10 @@
 //! battle has no moves left on that day, and neither has anybody else in the same army. Nobody can
 //! fight in that region again until the next day.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    iter, mem,
+};
 
 use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
@@ -20,6 +23,7 @@ use crate::{
     day::{Day, Place},
     ids::{ArmyId, CountryId, SomeId},
     news::{Event, News},
+    troops::Troop,
     units::{Info, Unit},
 };
 
@@ -57,6 +61,9 @@ pub struct SavedWarrior {
     pub volleys: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_surrendered: bool,
+    /// The unit that they have split off from in this battle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<SomeId>,
     /// Whether they have done anything in the whole battle.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_acted: bool,
@@ -77,6 +84,12 @@ pub fn rounded(place: Vec2) -> Place {
 impl SavedBattle {
     pub fn warrior(&self, unit: Unit) -> Option<&SavedWarrior> {
         self.units.iter().find(|it| it.unit == unit.into())
+    }
+
+    /// How many have split off from a unit in this battle.
+    pub fn parts_of(&self, unit: Unit) -> usize {
+        let units = self.units.iter();
+        units.filter(|it| it.part_of == Some(unit.into())).count()
     }
 
     /// Whether at least two countries still have somebody in it who can fight.
@@ -110,8 +123,26 @@ impl Day {
         }
     }
 
-    /// Begins a battle, or keeps how far it has got.
+    /// Begins a battle, or keeps how far it has got. Those who have split off are troops of their
+    /// own until it is over.
     pub fn save_battle(&mut self, battle: SavedBattle) {
+        for warrior in &battle.units {
+            let is_there = self.troops.iter().any(|it| warrior.unit == it.id.into());
+            let (Some(whole), Some(members)) = (warrior.part_of, warrior.members) else {
+                continue;
+            };
+            let mut troops = self.troops.iter_mut();
+            let whole = troops.find(|it| whole == it.id.into());
+            if let Some(whole) = whole.filter(|_| !is_there) {
+                whole.members = whole.members.saturating_sub(members);
+                let part = Troop {
+                    id: warrior.unit.troop(),
+                    members,
+                    ..whole.clone()
+                };
+                self.troops.push(part);
+            }
+        }
         let mut battles = self.battles.iter_mut();
         if let Some(before) = battles.find(|it| it.region == battle.region) {
             *before = battle;
@@ -151,6 +182,17 @@ impl Day {
             };
             *losses.entry(troop.country).or_default() += troop.members - left;
             troop.members = left;
+        }
+        // Whoever has split off goes back to the others, even if none of those are left.
+        for warrior in units {
+            let part_of = |unit: SomeId| units.iter().find(|it| it.unit == unit)?.part_of;
+            let whole = iter::successors(warrior.part_of, |it| part_of(*it)).last();
+            let place = |unit: SomeId| self.troops.iter().position(|it| unit == it.id.into());
+            if let Some(whole) = whole.and_then(place)
+                && let Some(part) = place(warrior.unit)
+            {
+                self.troops[whole].members += mem::take(&mut self.troops[part].members);
+            }
         }
         self.troops.retain(|it| it.members > 0);
         for country in &self.countries {
@@ -199,6 +241,7 @@ mod tests {
     use super::*;
     use crate::{
         founding::tests::map,
+        ids::TroopId,
         meetings::{
             meetings,
             tests::{HERE, countries_in, met, met_with},
@@ -222,6 +265,7 @@ mod tests {
             members: None,
             volleys: None,
             has_surrendered: false,
+            part_of: None,
             has_acted: false,
         });
         let countries: Vec<_> = day.countries.iter().map(|it| it.id).collect();
@@ -298,6 +342,52 @@ mod tests {
         };
         assert!(lost(own, before[0] - 700 + before[1]));
         assert!(lost(enemy, before[2]));
+    }
+
+    #[test]
+    fn those_who_have_split_off_come_back_after_the_battle() {
+        let (mut day, [own, _]) = met();
+        let mut battle = battle(&day);
+        let first = day.troops[0].clone();
+        let number = battle
+            .units
+            .iter()
+            .position(|it| it.unit == first.id.into());
+        let number = number.unwrap();
+        // First some are killed, and then half of the others split off, and half of those again.
+        let split = |battle: &mut SavedBattle, from: usize, members: u32| {
+            let id: SomeId = TroopId::new().into();
+            let mut part = battle.units[from].clone();
+            (part.unit, part.part_of) = (id, Some(part.unit));
+            part.members = Some(members);
+            battle.units[from].members = battle.units[from].members.map(|it| it - members);
+            battle.units.push(part);
+            battle.units.len() - 1
+        };
+        battle.units[number].members = Some(800);
+        let part = split(&mut battle, number, 400);
+        day.save_battle(battle.clone());
+        assert_eq!(day.troops.len(), 4);
+        assert_eq!(day.troops[3].army, first.army);
+        let smaller = split(&mut battle, part, 200);
+        day.save_battle(battle.clone());
+        day.save_battle(battle.clone());
+        let members = day.troops.iter().map(|it| it.members).sum::<u32>();
+        assert_eq!(
+            members,
+            met().0.troops.iter().map(|it| it.members).sum::<u32>()
+        );
+
+        // Nobody is left of the first ones.
+        battle.units[number].members = Some(0);
+        battle.units[smaller].members = Some(150);
+        day.save_battle(battle);
+        day.end_battle(HERE.unwrap());
+        assert_eq!(day.troops.len(), 3);
+        assert_eq!(day.troop(first.id).unwrap().members, 350);
+        let mut news = day.newsreel.iter().filter(|it| it.country == Some(own));
+        let lost = Event::BattleLosses { people: 650 };
+        assert!(news.any(|it| it.event == lost));
     }
 
     #[test]

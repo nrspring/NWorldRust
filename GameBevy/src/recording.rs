@@ -270,9 +270,12 @@ pub struct Playback {
 }
 
 impl Action {
-    /// Whether it is only an order in a battle. Nobody sees that on the map of the world.
+    /// Whether it is only an order in a battle. Nobody sees that on the map of the world. If a unit
+    /// has split up in it, there is also another troop.
     fn is_quiet(&self) -> bool {
-        self.changes.iter().all(|it| it.part() == Some("battles"))
+        let mut parts = self.changes.iter().map(Change::part);
+        parts.clone().any(|it| it == Some("battles"))
+            && parts.all(|it| matches!(it, Some("battles" | "troops")))
     }
 }
 
@@ -761,6 +764,7 @@ mod tests {
                         members: None,
                         volleys: None,
                         has_surrendered: false,
+                        part_of: None,
                         has_acted: false,
                     })
                     .to_vec(),

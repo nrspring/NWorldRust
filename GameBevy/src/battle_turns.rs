@@ -26,7 +26,7 @@ use world_view_bevy::{
     figures::figure_at,
     map::WorldMap,
     mark::{FiringRange, Mark, Marked, Shape as MarkShape},
-    models::{Model, Shape},
+    models::{Model, Shape, TeamColor},
     range_view::RangeView,
     region::{RegionId, RegionKind},
     roads::{Bridge, Footprint, Road, RoadPlans},
@@ -42,13 +42,13 @@ use crate::{
     battle_menu,
     battle_replay::{self, Film},
     battle_saves::{SavedBattle, SavedWarrior, rounded},
-    battle_scene::{Combatant, NameOf, look_ahead},
+    battle_scene::{Combatant, NameOf, Names, add_part, look_ahead},
     colors::CountryColor,
     day::{Day, MOVES},
     dialogs::grouped,
     flag::{Cloth, small_flag},
     ground,
-    ids::CountryId,
+    ids::{CountryId, SomeId, TroopId},
     meetings::{Meeting, spawn_swords},
     people, placing, radial,
     reach::{Goal, Reach, Traveler, Works},
@@ -78,6 +78,11 @@ const MOVES_EACH: f32 = 20.0;
 /// How much space each unit takes up, from its middle to the sides, in map pixels. Others go around
 /// that.
 const BODY: f32 = 1.6;
+
+/// How far from the others those are who split off, in map pixels, and how many there have to be at
+/// least in both units after that.
+const BESIDE: [f32; 3] = [3.6, 5.0, 7.0];
+const FEWEST: u32 = 50;
 
 /// How far a click can be from where somebody can go, in map pixels and in window pixels.
 const CLOSE: f32 = 0.6;
@@ -225,6 +230,7 @@ impl Turns {
             members: it.members,
             volleys: it.shot.map(|_| it.volleys),
             has_surrendered: it.has_surrendered,
+            part_of: it.part_of,
             has_acted: it.has_acted,
         });
         SavedBattle {
@@ -327,6 +333,9 @@ pub struct Warrior {
     kind: Option<TroopKind>,
     pub members: Option<u32>,
     pub has_surrendered: bool,
+    /// Whom they have split off from in this battle, and how many times others have from them.
+    pub part_of: Option<SomeId>,
+    parts: usize,
     /// How many of them were killed in the last attack.
     lost: u32,
     /// Individuals can only move, and neither ships nor cavalry can entrench.
@@ -369,6 +378,8 @@ impl Warrior {
             kind,
             members: kind.map(|_| info.people),
             has_surrendered: saved.is_some_and(|it| it.has_surrendered),
+            part_of: saved.and_then(|it| it.part_of),
+            parts: 0,
             lost: 0,
             can_fight: kind.is_some(),
             can_entrench,
@@ -433,8 +444,9 @@ impl Warrior {
         self.check(Order::Fight).is_ok() && others.any(|it| self.reaches(it))
     }
 
-    /// Takes over everything from how they were in a saved battle.
-    pub fn become_like(&mut self, saved: &SavedWarrior, place: Vec2) {
+    /// Takes over everything from how they were in a saved battle, when so many `parts` had split
+    /// off from them.
+    pub fn become_like(&mut self, saved: &SavedWarrior, place: Vec2, parts: usize) {
         self.place = place;
         self.left = saved.movement;
         self.has_fought = saved.has_fought;
@@ -444,7 +456,11 @@ impl Warrior {
         self.volleys = saved.volleys.unwrap_or(VOLLEYS);
         self.lost = 0;
         if let Some(members) = saved.members {
-            self.lose(self.members.unwrap_or(0).saturating_sub(members));
+            // Those who have split off weren't killed.
+            if parts <= self.parts {
+                self.lose(self.members.unwrap_or(0).saturating_sub(members));
+            }
+            self.parts = parts;
             self.set_members(members);
         }
     }
@@ -456,6 +472,13 @@ impl Warrior {
             _ if self.is_out() => Err(format!("{name} can't do anything anymore.")),
             Order::Fight if !self.can_fight => Err(format!("{name} can't fight.")),
             Order::Surrender if !self.can_fight => Err(format!("{name} can't surrender.")),
+            Order::Split if !self.can_fight => Err(format!("{name} can't split up.")),
+            Order::Split if self.has_fought || self.left <= 0.0 => {
+                Err(format!("{name}: they are done for this turn."))
+            }
+            Order::Split if self.members < Some(2 * FEWEST) => {
+                Err(format!("{name}: there are too few of them to split up."))
+            }
             Order::Fight if self.has_fought => Err(format!("{name}: they have attacked already.")),
             // Cavalry can charge.
             Order::Fight if self.means == Means::Horse => Ok(()),
@@ -476,7 +499,7 @@ impl Warrior {
             Order::Fight => self.has_fought = true,
             Order::Entrench => self.is_entrenched = true,
             Order::Surrender => (self.has_surrendered, self.is_entrenched) = (true, false),
-            Order::EndTurn => return Ok(()),
+            Order::Split | Order::EndTurn => return Ok(()),
         }
         self.left = 0.0;
         self.has_acted = true;
@@ -515,6 +538,8 @@ pub enum Order {
     /// To attack somebody.
     Fight,
     Entrench,
+    /// Half of them become a unit of their own until the battle is over.
+    Split,
     Surrender,
     EndTurn,
 }
@@ -588,6 +613,11 @@ fn give(
         }
         return;
     }
+    if order == Order::Split && checked.is_ok() {
+        turns.giving_up = None;
+        commands.run_system_cached_with(split, figure);
+        return;
+    }
     // There is no way back from that, so the player has to say it twice.
     if order == Order::Surrender && checked.is_ok() && turns.giving_up != Some(figure) {
         turns.giving_up = Some(figure);
@@ -604,6 +634,73 @@ fn give(
             turns.report = Some(report);
         }
     }
+}
+
+/// Half of a unit goes to a free place next to the others. They can do as much in this turn as
+/// those. Whether that is possible is known already, unless there is no room.
+fn split(
+    In(figure): In<Entity>,
+    mut turns: ResMut<Turns>,
+    mut warriors: Query<(Entity, &mut Warrior, &Model, &TeamColor)>,
+    names: Single<(Entity, &Names)>,
+    map: Res<WorldMap>,
+    built: Built,
+    mut commands: Commands,
+) {
+    let there = warriors.iter().filter(|it| !it.1.is_out());
+    let others: Vec<_> = there.map(|it| it.1.place).collect();
+    let numbers = warriors.iter().map(|it| it.1.number);
+    let number = numbers.max().unwrap_or(0) + 1;
+    let Ok((_, mut whole, model, color)) = warriors.get_mut(figure) else {
+        return;
+    };
+    // It doesn't matter how much movement they have left for that.
+    let fresh = Warrior {
+        left: whole.all,
+        ..whole.clone()
+    };
+    let taken = others.iter().copied().filter(|it| *it != whole.place);
+    let reach = turns.reach_of(&fresh, taken, &map, &built);
+    // The best places are at their sides, and then behind them.
+    let side = turns.side();
+    let ways = [90.0_f32, -90.0, 135.0, -135.0, 180.0, 45.0, -45.0, 0.0];
+    let ways = ways.map(|it| Vec2::from_angle(it.to_radians()).rotate(side.ahead));
+    let mut places = BESIDE
+        .into_iter()
+        .flat_map(|it| ways.map(|way| whole.place + it * way));
+    let goal = places.find_map(|place| {
+        let goal = reach.goal_near(&map, place, CLOSE)?;
+        let mut others = others.iter();
+        others
+            .all(|it| it.distance(goal.place) > 2.0 * BODY)
+            .then_some(goal)
+    });
+    let Some(goal) = goal else {
+        turns.trouble = Some(format!("{}: there is no room to split up.", whole.name));
+        return;
+    };
+    let all = whole.members.unwrap_or(0);
+    let mut part = Warrior {
+        unit: Unit::Troop(TroopId::new()),
+        part_of: Some(whole.unit.into()),
+        number,
+        place: goal.place,
+        is_entrenched: false,
+        has_acted: true,
+        lost: 0,
+        ..whole.clone()
+    };
+    part.set_members(all / 2);
+    whole.set_members(all - all / 2);
+    whole.has_acted = true;
+    let report = format!("{} have split off.", part.name);
+    let look = (model.clone(), *color);
+    let color = side.color;
+    let part = add_part(&mut commands, *names, look, color, part);
+    let bridges = built.bridges.iter().map(|it| it.crossing).collect();
+    let walk = Walk::new(reach.route(&goal), bridges);
+    commands.entity(part).insert(walk);
+    (turns.trouble, turns.report) = (None, Some(report));
 }
 
 /// The first unit attacks the other. Whether it can is known already.
@@ -1010,6 +1107,8 @@ enum Power {
     Move,
     /// Two crossed swords, if it can attack somebody from where it is.
     Fight,
+    /// How many times it can still shoot, if it is one of archers.
+    Arrows,
     /// How many of it were killed in the last attack.
     Loss,
 }
@@ -1034,6 +1133,8 @@ fn add_powers(
             let line = TextLayout::linebreak(LineBreak::NoWrap);
             let movement = (Power::Move, bold("", 13.0, BRASS), line, hidden());
             row.spawn((movement, Pickable::IGNORE));
+            let arrows = (Power::Arrows, bold("", 13.0, MUTED), line, hidden());
+            row.spawn((arrows, Pickable::IGNORE));
             let loss = (Power::Loss, bold("", 13.0, WARNING), line, hidden());
             row.spawn((loss, Pickable::IGNORE));
             row.spawn((Power::Fight, hidden(), Pickable::IGNORE))
@@ -1042,7 +1143,8 @@ fn add_powers(
     }
 }
 
-/// Only the side whose turn it is can do anything. What isn't possible isn't there.
+/// Only the side whose turn it is can do anything. What isn't possible isn't there. Everybody can
+/// see how many arrows archers have.
 fn show_powers(
     turns: Res<Turns>,
     warriors: Query<&Warrior>,
@@ -1062,6 +1164,7 @@ fn show_powers(
             let is_shown = match power {
                 Power::Move => has_turn && warrior.left > 0.0,
                 Power::Fight => has_turn && warrior.has_target(warriors.iter()),
+                Power::Arrows => warrior.shot.is_some(),
                 Power::Loss => warrior.lost > 0,
             };
             let display = match is_shown {
@@ -1073,6 +1176,8 @@ fn show_powers(
             }
             if let Some(mut words) = words {
                 words.set_if_neq(Text(match power {
+                    Power::Arrows if warrior.volleys == 0 => "No arrows".into(),
+                    Power::Arrows => format!("Arrows {}", warrior.volleys),
                     Power::Loss => format!("\u{2212}{}", grouped(warrior.lost.into())),
                     _ => format!("\u{2192} {}", warrior.left),
                 }));
@@ -1402,6 +1507,59 @@ pub mod tests {
     }
 
     #[test]
+    fn a_unit_can_split_up() {
+        let folder = Folder::new("battle-split");
+        let mut app = begun(&folder);
+        let (militia, before) = find(&mut app, "1,000 militia");
+        select(&mut app, "1,000 militia");
+        app.world_mut()
+            .run_system_cached_with(give, Order::Split)
+            .unwrap();
+        app.update();
+        app.update();
+        let parts = |app: &mut App| {
+            let world = app.world_mut();
+            let mut warriors = world.query::<(Entity, &Warrior)>();
+            let parts = warriors.iter(world).filter(|it| it.1.name == "500 militia");
+            parts.map(|it| (it.0, it.1.clone())).collect::<Vec<_>>()
+        };
+        let found = parts(&mut app);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|it| it.1.left == before.all));
+        assert!(found[0].1.place.distance(found[1].1.place) > 2.0 * BODY);
+        assert_eq!(found.iter().filter(|it| it.0 == militia).count(), 1);
+        // Both have a name, and can do different things.
+        let world = app.world_mut();
+        let mut names = world.query::<&NameOf>();
+        let named = names
+            .iter(world)
+            .filter(|it| found.iter().any(|(figure, _)| it.0 == *figure));
+        assert_eq!(named.count(), 2);
+        press_on_map(&mut app, KeyCode::KeyE);
+        let entrenched = parts(&mut app)
+            .iter()
+            .filter(|it| it.1.is_entrenched)
+            .count();
+        assert_eq!(entrenched, 1);
+
+        // All of that is still so when the battle goes on, and they are one unit again after it.
+        press_on_map(&mut app, KeyCode::Escape);
+        press_on_map(&mut app, KeyCode::Escape);
+        assert_eq!(day(&app).troops.len(), 4);
+        let region = RegionId::from_raw(day(&app).battles[0].region).unwrap();
+        app.world_mut().resource_mut::<Next>().0 = Some(Change::Begin(region));
+        app.update();
+        app.update();
+        let again = parts(&mut app);
+        assert_eq!(again.len(), 2);
+        assert_eq!(again.iter().filter(|it| it.1.is_entrenched).count(), 1);
+        app.world_mut().resource_mut::<Next>().0 = Some(Change::End);
+        app.update();
+        let members = day(&app).troops.iter().map(|it| it.members);
+        assert_eq!(members.collect::<Vec<_>>(), [1_000, 100, 500]);
+    }
+
+    #[test]
     fn archers_run_out_of_arrows() {
         let folder = Folder::new("battle-arrows");
         let mut app = begun(&folder);
@@ -1633,6 +1791,7 @@ pub mod tests {
                 members: None,
                 volleys: None,
                 has_surrendered: false,
+                part_of: None,
                 has_acted,
             };
             let kind = Some(TroopKind::LightTroops);

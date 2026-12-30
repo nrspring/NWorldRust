@@ -14,7 +14,7 @@ use world_view_bevy::{
     camera::{FIELD_OF_VIEW, Shot, Viewpoint},
     cities,
     enlargement::Enlargement,
-    figures::Pose,
+    figures::{Figure, Pose},
     map::{self, WorldMap},
     markers::Markers,
     models::{MakesRoom, Model, Shape, TeamColor},
@@ -25,7 +25,7 @@ use world_view_bevy::{
 };
 
 use crate::{
-    alert,
+    alert::{self, Alert},
     battle::ForBattle,
     battle_lines::{Field, Fighter, Formation, ways_out},
     battle_turns::Warrior,
@@ -105,6 +105,27 @@ pub struct Combatant;
 /// The place of a name in the window, with the figure that has it.
 #[derive(Component)]
 pub struct NameOf(pub Entity);
+
+/// What all names are in, with the way that triangles are drawn.
+#[derive(Component)]
+pub struct Names(Handle<Alert>);
+
+/// Adds somebody who has split off from others. Their figure looks like the one of those.
+pub fn add_part(
+    commands: &mut Commands,
+    (layer, Names(alert)): (Entity, &Names),
+    look: (Model, TeamColor),
+    color: CountryColor,
+    warrior: Warrior,
+) -> Entity {
+    let sign = warrior.name.clone();
+    let figure = commands.spawn((Combatant, Figure, look, warrior)).id();
+    commands.entity(layer).with_children(|layer| {
+        let marker = (NameOf(figure), ZIndex::default());
+        signs::spawn_sign(layer, marker, &sign, color, false, alert.clone());
+    });
+    figure
+}
 
 /// What a unit is called in a battle. Nobody has given a name to most troops that says what they
 /// are.
@@ -405,7 +426,13 @@ impl Scene {
         let alert = world.run_system_cached(alert::material);
         let alert = alert.unwrap_or_default();
         let name = Name::new("Names in the battle");
-        let layer = (name, ForBattle, WithTheMap, signs::layer(2));
+        let layer = (
+            name,
+            Names(alert.clone()),
+            ForBattle,
+            WithTheMap,
+            signs::layer(2),
+        );
         let layer = world.spawn(layer).id();
         for someone in everyone {
             let figure = figure_of(someone.look, someone.place, someone.color);

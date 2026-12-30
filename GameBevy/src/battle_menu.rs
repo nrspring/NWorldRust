@@ -1,5 +1,5 @@
 //! The labels around the unit that gets the orders in a battle: how much movement it has left, how
-//! far it can shoot, and what it can do instead of moving. They look like those on the map of the
+//! often it can shoot, and what it can do instead of moving. They look like those on the map of the
 //! world (`radial.rs`).
 
 use bevy::prelude::*;
@@ -64,18 +64,22 @@ pub fn spawn_labels(
 }
 
 fn fill_layer(layer: &mut ChildSpawnerCommands, warrior: &Warrior) {
-    let shot = warrior.range().map(|it| ("Range", it.to_string()));
     let arrows = ("Volleys", format!("{} of {VOLLEYS}", warrior.volleys));
     let arrows = warrior.shot.map(|_| arrows);
     let movement = ("Movement", format!("{} of {}", warrior.left, warrior.all));
     // The wider one is further up, where there is nothing right next to it.
-    let facts: Vec<_> = shot.into_iter().chain(arrows).chain([movement]).collect();
+    let facts: Vec<_> = arrows.into_iter().chain([movement]).collect();
     let fight = warrior.can_fight.then_some((Order::Fight, "Fight"));
     let entrench = warrior
         .can_entrench
         .then_some((Order::Entrench, "Entrench"));
+    let split = warrior.can_fight.then_some((Order::Split, "Split"));
     let surrender = warrior.can_fight.then_some((Order::Surrender, "Surrender"));
-    let orders = fight.into_iter().chain(entrench).chain(surrender);
+    let orders = fight
+        .into_iter()
+        .chain(entrench)
+        .chain(split)
+        .chain(surrender);
     let orders: Vec<_> = orders.collect();
 
     spawn_ring(layer, 1 + facts.len() + orders.len());
@@ -146,7 +150,7 @@ mod tests {
         };
         assert_eq!(words(&mut app), "");
         select(&mut app, "1,000 militia");
-        let expected = "1,000 militia Fight Entrench Surrender Movement 10 of 10";
+        let expected = "1,000 militia Fight Entrench Split Surrender Movement 10 of 10";
         assert_eq!(words(&mut app), expected);
         let entrench = button(&mut app, Order::Entrench).unwrap();
         click(&mut app, entrench);
@@ -167,7 +171,7 @@ mod tests {
         press_on_map(&mut app, KeyCode::Enter);
         assert_eq!(words(&mut app), "");
         select(&mut app, "500 archers");
-        assert!(words(&mut app).ends_with("Range 20 Volleys 6 of 6 Movement 10 of 10"));
+        assert!(words(&mut app).ends_with("Volleys 6 of 6 Movement 10 of 10"));
         press_on_map(&mut app, KeyCode::Escape);
         press_on_map(&mut app, KeyCode::Escape);
         assert!(!app.world().contains_resource::<Turns>());
