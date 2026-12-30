@@ -28,7 +28,7 @@ use world_view_bevy::{
     region::{RegionId, RegionKind},
     roads::{Bridge, Footprint, Road, RoadPlans},
     sight::meet,
-    widgets::{Footer, MUTED, PAPER, WARNING, bold, pill_button, text},
+    widgets::{BRASS, Footer, MUTED, PAPER, WARNING, bold, pill_button, text},
 };
 
 use crate::{
@@ -42,7 +42,7 @@ use crate::{
     day::{Day, MOVES},
     flag::{Cloth, small_flag},
     ids::CountryId,
-    meetings::Meeting,
+    meetings::{Meeting, spawn_swords},
     people, placing, radial,
     reach::{Goal, Reach, Traveler, Works},
     signs::{Plate, Words},
@@ -99,7 +99,7 @@ impl Plugin for BattleTurnsPlugin {
                     .run_if(not(resource_exists::<Film>))
                     .after(Step::Navigate)
                     .before(Step::Draw),
-                (show_bar, show_stances)
+                (show_bar, (add_powers, show_stances, show_powers).chain())
                     // The buttons around the unit are new then.
                     .after(battle_menu::spawn_labels)
                     .before(people::Signs)
@@ -717,6 +717,76 @@ fn show_bar(
     }
 }
 
+/// What is behind the name on a sign: what the unit can still do in this turn.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Power {
+    /// How much movement it has left.
+    Move,
+    /// Two crossed swords, if it can fight.
+    Fight,
+}
+
+fn add_powers(
+    names: Query<Entity, Added<NameOf>>,
+    children: Query<&Children>,
+    words: Query<&ChildOf, With<Words>>,
+    mut commands: Commands,
+) {
+    let hidden = || Node {
+        flex_shrink: 0.0,
+        display: Display::None,
+        ..default()
+    };
+    for name in &names {
+        let mut parts = children.iter_descendants(name);
+        let Some(row) = parts.find_map(|it| words.get(it).ok()) else {
+            continue;
+        };
+        commands.entity(row.parent()).with_children(|row| {
+            let line = TextLayout::linebreak(LineBreak::NoWrap);
+            let movement = (Power::Move, bold("", 13.0, BRASS), line, hidden());
+            row.spawn((movement, Pickable::IGNORE));
+            row.spawn((Power::Fight, hidden(), Pickable::IGNORE))
+                .with_children(|it| spawn_swords(it, 12.0));
+        });
+    }
+}
+
+/// Only the side whose turn it is can do anything. What isn't possible isn't there.
+fn show_powers(
+    turns: Res<Turns>,
+    warriors: Query<&Warrior>,
+    names: Query<(Entity, &NameOf)>,
+    children: Query<&Children>,
+    mut powers: Query<(&Power, &mut Node, Option<&mut Text>)>,
+) {
+    for (name, NameOf(figure)) in &names {
+        let Ok(warrior) = warriors.get(*figure) else {
+            continue;
+        };
+        let can_act = warrior.country == turns.side().country && warrior.left > 0.0;
+        for part in children.iter_descendants(name) {
+            let Ok((power, mut node, words)) = powers.get_mut(part) else {
+                continue;
+            };
+            let is_shown = match power {
+                Power::Move => can_act,
+                Power::Fight => can_act && warrior.check(Order::Fight).is_ok(),
+            };
+            let display = match is_shown {
+                true => Display::Flex,
+                false => Display::None,
+            };
+            if node.display != display {
+                node.display = display;
+            }
+            if let Some(mut words) = words {
+                words.set_if_neq(Text(format!("\u{2192} {}", warrior.left)));
+            }
+        }
+    }
+}
+
 /// Says on the signs over the units what they are doing. Those who can't do anything at the moment
 /// have darker ones, and those whom the selected archers could hit have red ones.
 fn show_stances(
@@ -951,6 +1021,51 @@ pub mod tests {
         press_button(&mut app, Order::Fight);
         let archers = find(&mut app, "500 archers").1;
         assert!(archers.has_fought && archers.left == 0.0);
+    }
+
+    #[test]
+    fn signs_show_what_units_can_still_do() {
+        let folder = Folder::new("battle-powers");
+        let mut app = begun(&folder);
+        // The movement that is shown, and whether the swords are there.
+        let shown = |app: &mut App, name: &str| {
+            let figure = find(app, name).0;
+            let world = app.world_mut();
+            let mut names = world.query::<(Entity, &NameOf)>();
+            let name = names.iter(world).find(|it| it.1.0 == figure).unwrap().0;
+            let mut children = world.query::<&Children>();
+            let parts = children.query(world);
+            let parts: Vec<_> = parts.iter_descendants(name).collect();
+            let part = |power: Power| {
+                let mut parts = parts.iter().map(|it| world.entity(*it));
+                let part = parts.find(|it| it.get::<Power>() == Some(&power)).unwrap();
+                let is_shown = part.get::<Node>().unwrap().display != Display::None;
+                is_shown.then(|| part.get::<Text>().map_or(String::new(), |it| it.0.clone()))
+            };
+            (part(Power::Move), part(Power::Fight).is_some())
+        };
+        let movement = |it: &str| Some(format!("\u{2192} {it}"));
+        assert_eq!(shown(&mut app, "1,000 militia"), (movement("10"), true));
+        assert_eq!(shown(&mut app, "100 light cavalry"), (movement("25"), true));
+        // Individuals only move, and it isn't the turn of the others.
+        assert_eq!(shown(&mut app, "Mara Voss"), (movement("10"), false));
+        assert_eq!(shown(&mut app, "500 archers"), (None, false));
+
+        // Whoever has moved can't fight, but may be able to go on.
+        select(&mut app, "100 light cavalry");
+        go(&mut app, Vec2::X, 3.0);
+        app.update();
+        let left = find(&mut app, "100 light cavalry").1.left;
+        let expected = (movement(&left.to_string()), false);
+        assert_eq!(shown(&mut app, "100 light cavalry"), expected);
+        select(&mut app, "1,000 militia");
+        press_button(&mut app, Order::Fight);
+        app.update();
+        assert_eq!(shown(&mut app, "1,000 militia"), (None, false));
+        press_button(&mut app, Order::EndTurn);
+        app.update();
+        assert_eq!(shown(&mut app, "500 archers"), (movement("10"), true));
+        assert_eq!(shown(&mut app, "100 light cavalry"), (None, false));
     }
 
     #[test]
