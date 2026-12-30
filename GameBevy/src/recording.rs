@@ -759,6 +759,7 @@ mod tests {
                         has_fought: false,
                         is_entrenched: false,
                         members: None,
+                        volleys: None,
                         has_surrendered: false,
                         has_acted: false,
                     })

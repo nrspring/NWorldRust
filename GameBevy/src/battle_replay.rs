@@ -374,6 +374,7 @@ mod tests {
             has_fought: false,
             is_entrenched: false,
             members: Some(it.members),
+            volleys: None,
             has_surrendered: false,
             has_acted: false,
         });

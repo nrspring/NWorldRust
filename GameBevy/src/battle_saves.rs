@@ -52,6 +52,9 @@ pub struct SavedWarrior {
     /// How many of a troop are still alive. Older files don't have that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub members: Option<u32>,
+    /// How many times archers can still shoot. Older files don't have that either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volleys: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_surrendered: bool,
     /// Whether they have done anything in the whole battle.
@@ -217,6 +220,7 @@ mod tests {
             has_fought: false,
             is_entrenched: false,
             members: None,
+            volleys: None,
             has_surrendered: false,
             has_acted: false,
         });

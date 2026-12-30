@@ -37,7 +37,7 @@ use world_view_bevy::{
 use crate::{
     aim::GOOD,
     battle::ForBattle,
-    battle_combat::{self, ARM, Dice, Fighter, fight, forecast},
+    battle_combat::{self, ARM, Dice, Fighter, VOLLEYS, fight, forecast},
     battle_lines::ways_out,
     battle_menu,
     battle_replay::{self, Film},
@@ -223,6 +223,7 @@ impl Turns {
             has_fought: it.has_fought,
             is_entrenched: it.is_entrenched,
             members: it.members,
+            volleys: it.shot.map(|_| it.volleys),
             has_surrendered: it.has_surrendered,
             has_acted: it.has_acted,
         });
@@ -338,6 +339,8 @@ pub struct Warrior {
     pub all: f32,
     /// How far they can shoot, if they can do that.
     pub shot: Option<f32>,
+    /// How many times they can still do that.
+    pub volleys: u32,
     has_fought: bool,
     pub is_entrenched: bool,
     /// Whether they have done anything since the battle began.
@@ -373,6 +376,7 @@ impl Warrior {
             left: left.map_or(all, |it| it.clamp(0.0, all)),
             all,
             shot: kind.and_then(battle_combat::shot),
+            volleys: saved.and_then(|it| it.volleys).unwrap_or(VOLLEYS),
             has_fought: saved.is_some_and(|it| it.has_fought),
             // In older files, cavalry can be entrenched.
             is_entrenched: can_entrench && saved.is_some_and(|it| it.is_entrenched),
@@ -406,14 +410,20 @@ impl Warrior {
             kind: self.kind?,
             members: self.members?,
             place: self.place,
+            volleys: self.volleys,
             is_entrenched: self.is_entrenched,
             is_in_woods: ground::is_wooded(map, self.place),
         })
     }
 
+    /// How far they can shoot, as long as they have arrows.
+    pub fn range(&self) -> Option<f32> {
+        self.shot.filter(|_| self.volleys > 0)
+    }
+
     /// Whether an enemy is close enough for an attack.
     fn reaches(&self, other: &Self) -> bool {
-        let reach = self.shot.unwrap_or(ARM).max(ARM);
+        let reach = self.range().unwrap_or(ARM).max(ARM);
         let is_enemy = other.country != self.country && other.can_fight && !other.is_out();
         is_enemy && self.place.distance(other.place) <= reach
     }
@@ -431,6 +441,7 @@ impl Warrior {
         self.is_entrenched = self.can_entrench && saved.is_entrenched;
         self.has_acted = saved.has_acted;
         self.has_surrendered = saved.has_surrendered;
+        self.volleys = saved.volleys.unwrap_or(VOLLEYS);
         self.lost = 0;
         if let Some(members) = saved.members {
             self.lose(self.members.unwrap_or(0).saturating_sub(members));
@@ -619,6 +630,8 @@ fn attack(
         turns.trouble = Some(why);
         return;
     }
+    own.volleys -= u32::from(first.shoots_at(&second));
+    other.volleys -= u32::from(second.shoots_at(&first));
     let target = other.name.clone();
     own.lose(killed[0]);
     other.lose(killed[1]);
@@ -836,7 +849,7 @@ fn show_goal(
         let goal = reach.and_then(|it| field.goal_at(cursor?, it));
         goal.map_or(warrior.place, |it| it.place)
     });
-    let shot = selected.and_then(|it| it.shot);
+    let shot = selected.and_then(Warrior::range);
     firing.set_if_neq(FiringRange(center.zip(shot)));
     let forecast = selected.and_then(|own| {
         let cursor = pointer.position().filter(|_| pointer.is_on_map())?;
@@ -1389,6 +1402,40 @@ pub mod tests {
     }
 
     #[test]
+    fn archers_run_out_of_arrows() {
+        let folder = Folder::new("battle-arrows");
+        let mut app = begun(&folder);
+        let names = ["1,000 militia", "500 archers"];
+        let [militia, archers] = names.map(|it| find(&mut app, it).0);
+        let place = warrior(&app, archers).place - 15.0 * Vec2::X;
+        put(&mut app, names[0], place);
+        for left in (0..VOLLEYS).rev() {
+            press_button(&mut app, Order::EndTurn);
+            select(&mut app, names[1]);
+            press_button(&mut app, Order::Fight);
+            app.update();
+            assert_eq!(warrior(&app, archers).volleys, left);
+            press_button(&mut app, Order::EndTurn);
+        }
+        let now = warrior(&app, archers);
+        assert_eq!(now.members, Some(500));
+        assert_eq!(now.range(), None);
+        let members = warrior(&app, militia).members;
+        assert!(members < Some(1_000));
+        press_button(&mut app, Order::EndTurn);
+        select(&mut app, names[1]);
+        press_on_map(&mut app, KeyCode::KeyF);
+        assert_eq!(warrior(&app, militia).members, members);
+        assert_eq!(app.world().resource::<FiringRange>().0, None);
+
+        // They don't get new ones by leaving the battle.
+        press_on_map(&mut app, KeyCode::Escape);
+        press_on_map(&mut app, KeyCode::Escape);
+        let units = &day(&app).battles[0].units;
+        assert!(units.iter().any(|it| it.volleys == Some(0)));
+    }
+
+    #[test]
     fn a_battle_is_won_when_the_others_have_nobody_left() {
         let folder = Folder::new("battle-won");
         let mut app = begun(&folder);
@@ -1584,6 +1631,7 @@ pub mod tests {
                 has_fought: false,
                 is_entrenched: false,
                 members: None,
+                volleys: None,
                 has_surrendered: false,
                 has_acted,
             };

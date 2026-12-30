@@ -12,6 +12,7 @@ use world_view_bevy::{
 };
 
 use crate::{
+    battle_combat::VOLLEYS,
     battle_turns::{Order, Turns, Warrior, press},
     people,
     radial::{self, Fan, Labels, outline_of, single_line, spawn_label, spawn_ring},
@@ -63,10 +64,12 @@ pub fn spawn_labels(
 }
 
 fn fill_layer(layer: &mut ChildSpawnerCommands, warrior: &Warrior) {
-    let shot = warrior.shot.map(|it| ("Range", it.to_string()));
+    let shot = warrior.range().map(|it| ("Range", it.to_string()));
+    let arrows = ("Volleys", format!("{} of {VOLLEYS}", warrior.volleys));
+    let arrows = warrior.shot.map(|_| arrows);
     let movement = ("Movement", format!("{} of {}", warrior.left, warrior.all));
     // The wider one is further up, where there is nothing right next to it.
-    let facts: Vec<_> = shot.into_iter().chain([movement]).collect();
+    let facts: Vec<_> = shot.into_iter().chain(arrows).chain([movement]).collect();
     let fight = warrior.can_fight.then_some((Order::Fight, "Fight"));
     let entrench = warrior
         .can_entrench
@@ -164,7 +167,7 @@ mod tests {
         press_on_map(&mut app, KeyCode::Enter);
         assert_eq!(words(&mut app), "");
         select(&mut app, "500 archers");
-        assert!(words(&mut app).ends_with("Range 20 Movement 10 of 10"));
+        assert!(words(&mut app).ends_with("Range 20 Volleys 6 of 6 Movement 10 of 10"));
         press_on_map(&mut app, KeyCode::Escape);
         press_on_map(&mut app, KeyCode::Escape);
         assert!(!app.world().contains_resource::<Turns>());

@@ -16,6 +16,10 @@ use crate::{ids, troops::TroopKind, units::Means};
 /// How far away an enemy can be who is attacked hand-to-hand, from middle to middle, in map pixels.
 pub const ARM: f32 = 4.0;
 
+/// How many times archers can shoot in a battle. When others shoot at them, they also use one up if
+/// they shoot back.
+pub const VOLLEYS: u32 = 6;
+
 /// How good the chance is to hit somebody with an arrow, before anything else counts.
 const ARROW: f32 = 0.12;
 
@@ -74,6 +78,8 @@ pub struct Fighter {
     pub kind: TroopKind,
     pub members: u32,
     pub place: Vec2,
+    /// How many times they can still shoot.
+    pub volleys: u32,
     pub is_entrenched: bool,
     pub is_in_woods: bool,
 }
@@ -81,7 +87,14 @@ pub struct Fighter {
 impl Fighter {
     /// How far away somebody can be whom they can attack.
     pub fn reach(&self) -> f32 {
-        shot(self.kind).map_or(ARM, |it| it.max(ARM))
+        let shot = shot(self.kind).filter(|_| self.volleys > 0);
+        shot.map_or(ARM, |it| it.max(ARM))
+    }
+
+    /// Whether they shoot if there is a fight with these others.
+    pub fn shoots_at(&self, other: &Self) -> bool {
+        let distance = self.place.distance(other.place);
+        distance > ARM && distance <= self.reach()
     }
 
     /// Whether they are riders who can charge these others.
@@ -190,6 +203,7 @@ mod tests {
             kind,
             members,
             place: Vec2::new(x, 0.0),
+            volleys: VOLLEYS,
             is_entrenched: false,
             is_in_woods: false,
         }
@@ -304,6 +318,12 @@ mod tests {
         assert_eq!(own, killed);
         let short = fighter(TroopKind::Archers, 1_000, 25.0);
         assert_eq!(fight([&archers, &short], &mut dice)[0], 0);
+        // Without arrows, they can do nothing.
+        let empty = Fighter {
+            volleys: 0,
+            ..archers
+        };
+        assert_eq!(forecast([&empty, &troops]), [(0, 0); 2]);
         // Nobody kills more than there are.
         let few = fighter(TroopKind::Militia, 3, 2.0);
         assert!(fight([&archers, &few], &mut dice)[1] <= 3);
