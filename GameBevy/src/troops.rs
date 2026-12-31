@@ -11,7 +11,7 @@ use crate::{
     calendar::Date,
     day::{BuildingKind, BuildingSize, MOVES, Place},
     dialogs::grouped,
-    ids::{ArmyId, BuildingId, CityId, CountryId, TroopId},
+    ids::{ArmyId, BuildingId, CityId, CountryId, ShipId, TroopId},
     stock::Stock,
     units::Means,
 };
@@ -80,6 +80,9 @@ pub struct Troop {
     /// The army that they are in, if there is one. Then `place` is where that is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub army: Option<ArmyId>,
+    /// The ship that they are on, if there is one. Then `place` is where they have got on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship: Option<ShipId>,
     /// How many rounds they have left to shoot. Without that, they have as many as they can carry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rounds: Option<u32>,

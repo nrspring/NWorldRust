@@ -79,6 +79,7 @@ impl Day {
         }
         let inside = match troop.fort {
             Some(_) => Some("in a fort"),
+            None if troop.ship.is_some() => Some("on a ship"),
             None => is_trained.then_some("in training"),
         };
         if let Some(inside) = inside {
@@ -99,6 +100,12 @@ impl Day {
         let army = self.army(id).ok_or("There is no such army.")?;
         if army.at_sea {
             return Err("Ships can't be under siege.".into());
+        }
+        if army.ship.is_some() {
+            return Err(format!(
+                "{} is on a ship, and can't be besieged there.",
+                army.name
+            ));
         }
         let what = format!("with {}", self.info_of_army(army).what);
         for army in self.armies.iter_mut().filter(|it| it.id == id) {

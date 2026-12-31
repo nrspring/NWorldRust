@@ -14,7 +14,9 @@ use crate::{
     colors::CountryColor,
     factories::Making,
     forts::Siege,
-    ids::{ArmyId, BridgeId, BuildingId, CityId, CountryId, LabelId, PersonId, TitleTypeId},
+    ids::{
+        ArmyId, BridgeId, BuildingId, CityId, CountryId, LabelId, PersonId, ShipId, TitleTypeId,
+    },
     names::{self, LONG, SHORT},
     news::{Event, News},
     production::Work,
@@ -135,6 +137,9 @@ pub struct Person {
     /// The army that they are in, if there is one. Then `place` is where that is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub army: Option<ArmyId>,
+    /// The ship that they are on, if there is one. Then `place` is where they have got on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship: Option<ShipId>,
 }
 
 fn all_moves() -> f32 {
@@ -775,6 +780,7 @@ impl Day {
             moves: MOVES,
             fort: None,
             army: None,
+            ship: None,
         });
         Ok(id)
     }

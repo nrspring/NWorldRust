@@ -1,5 +1,5 @@
 //! Dragging a troop onto a building that can train it, troops and people into a fort or an army,
-//! and ships into a fleet. On the way there, a figure of them is at the cursor. Over such a building or army, a ring
+//! any of them or an army onto a transport, and ships into a fleet. On the way there, a figure of them is at the cursor. Over such a building or army, a ring
 //! says whether that is possible, and a few words say what it takes, or why it isn't. Before
 //! anything is paid, a dialog asks whether the player really wants that. Going into a fort or an
 //! army costs nothing, so it doesn't ask.
@@ -41,7 +41,7 @@ use crate::{
     subject::Subject,
     tiles,
     troops::TroopKind,
-    units::Unit,
+    units::{Info, Means, Unit},
 };
 
 /// How far the cursor has to get until something is dragged, in window pixels. Until then, it is a
@@ -57,6 +57,12 @@ const EDGE: f32 = 8.0;
 const ARMY_RING: Ring = Ring {
     reach: 1.3,
     smallest: 24.0,
+};
+
+/// The same around a ship.
+const SHIP_RING: Ring = Ring {
+    reach: 1.8,
+    smallest: 26.0,
 };
 
 /// How wide the dialog is, in window pixels.
@@ -117,6 +123,8 @@ enum Plan {
     /// This is for a fort.
     Stay(BuildingId),
     Join(ArmyId),
+    /// The ship is a transport, or a fleet with some.
+    Board(Unit),
 }
 
 impl Dragging {
@@ -147,7 +155,7 @@ fn has_use(day: &Day, unit: Unit) -> bool {
         Unit::Troop(id) => day.troop(id).is_some_and(|it| it.kind.can_be_trained()),
         Unit::Person(_) => false,
         Unit::Ship(_) => false,
-        Unit::Army(_) => return false,
+        Unit::Army(_) => false,
     };
     let at_sea = matches!(unit, Unit::Ship(_));
     let has_army = day
@@ -158,10 +166,18 @@ fn has_use(day: &Day, unit: Unit) -> bool {
     if at_sea {
         return is_ours && has_army;
     }
+    let has_transport = day
+        .ships
+        .iter()
+        .any(|it| it.kind.hold() > 0 && Some(it.country) == day.player);
+    // For an army, there is nothing else.
+    if let Unit::Army(id) = unit {
+        return is_ours && has_transport && day.army(id).is_some_and(|it| !it.at_sea);
+    }
     let is_our_fort = |it: &Building| {
         it.kind == BuildingKind::Fort && day.owner_of(it.region).map(|it| it.id) == day.player
     };
-    is_ours && (can_learn || has_army || day.buildings.iter().any(is_our_fort))
+    is_ours && (can_learn || has_army || has_transport || day.buildings.iter().any(is_our_fort))
 }
 
 /// Finds out whether the mouse holds on to somebody who has a use for something like that. The map
@@ -204,7 +220,7 @@ fn building_at<'a>(
     place: Option<Vec2>,
     subjects: &Subjects,
 ) -> Option<&'a Building> {
-    if matches!(unit, Unit::Ship(_)) {
+    if matches!(unit, Unit::Ship(_) | Unit::Army(_)) {
         return None;
     }
     let is_troop = matches!(unit, Unit::Troop(_));
@@ -238,11 +254,46 @@ fn plan(day: &Day, map: &WorldMap, unit: Unit, building: &Building) -> Result<Pl
     }
 }
 
+/// The ship or the fleet under the cursor, for somebody who comes from the land. There are often
+/// others very close to it, so the water around it is good enough too. That is `place`.
+fn ship_at(day: &Day, unit: Unit, found: Option<Subject>, place: Option<Vec2>) -> Option<Target> {
+    let is_at_sea = |unit| {
+        let info = day.unit(unit);
+        info.is_some_and(|it| matches!(it.means, Means::Water(_)))
+    };
+    let found = match found {
+        Some(Subject::Unit(unit)) if is_at_sea(unit) => Some(unit),
+        _ => None,
+    };
+    let distance = |it: &Info| Some(it.place?.distance(place?));
+    let around = || {
+        let ships = day.units().filter(|it| is_at_sea(it.unit));
+        let ships = ships.filter_map(|it| Some((it.unit, distance(&it)?)));
+        let ships = ships.filter(|it| it.1 < SHIP_RING.reach);
+        ships.min_by(|a, b| a.1.total_cmp(&b.1)).map(|it| it.0)
+    };
+    let ship = found.or_else(around)?;
+    if is_at_sea(unit) {
+        return None;
+    }
+    let plan = day.check_boarding(unit, ship);
+    Some(Target {
+        building: None,
+        place: day.unit(ship)?.place?,
+        ring: SHIP_RING,
+        plan: plan.map(|_| Plan::Board(ship)),
+    })
+}
+
 /// The army under the cursor, or the one that has its name there.
 fn army_at(day: &Day, map: &WorldMap, unit: Unit, found: Option<Subject>) -> Option<Target> {
     let Some(Subject::Unit(Unit::Army(id))) = found else {
         return None;
     };
+    // An army doesn't go into another one.
+    if let Unit::Army(_) = unit {
+        return None;
+    }
     let regions = ranks::regions(day, map, unit, id);
     let plan = day.check_joining(unit, id, regions);
     Some(Target {
@@ -282,9 +333,11 @@ fn follow(
     }
     let is_moving = held.is_moving;
     let cursor = cursor.filter(|_| is_moving && pointer.is_on_map());
-    let army = cursor.and_then(|cursor| army_at(day, &map, unit, subjects.unit_at(cursor)));
-    dragging.target = army.or_else(|| {
-        let place = pointer.place(&viewpoint, &map).map(Vec3::xz);
+    let found = cursor.and_then(|it| subjects.unit_at(it));
+    let place = cursor.and_then(|_| pointer.place(&viewpoint, &map).map(Vec3::xz));
+    let ship = ship_at(day, unit, found, place);
+    let other = ship.or_else(|| army_at(day, &map, unit, found));
+    dragging.target = other.or_else(|| {
         let building = building_at(day, unit, cursor?, place, &subjects)?;
         Some(Target {
             building: Some(building.id),
@@ -303,6 +356,7 @@ fn follow(
             }
             Ok(Plan::Stay(fort)) => commands.run_system_cached_with(enter, (unit, fort)),
             Ok(Plan::Join(army)) => commands.run_system_cached_with(join, (unit, army)),
+            Ok(Plan::Board(ship)) => commands.run_system_cached_with(board, (unit, ship)),
             Err(_) => {}
         }
     }
@@ -329,6 +383,12 @@ fn join(
     mut travel: ResMut<Travel>,
 ) {
     let result = game.change(|day| ranks::join(day, &map, unit, army));
+    travel.trouble = result.err();
+}
+
+/// The same for a transport.
+fn board(In((unit, ship)): In<(Unit, Unit)>, mut game: ResMut<Game>, mut travel: ResMut<Travel>) {
+    let result = game.change(|day| day.board(unit, ship));
     travel.trouble = result.err();
 }
 
@@ -464,6 +524,12 @@ fn show_words(
             let army = day.unit(Unit::Army(*army));
             let (name, what) = army.map_or(("", String::new()), |it| (it.name, it.what));
             (format!("Join {name}"), PAPER, what)
+        }
+        Ok(Plan::Board(ship)) => {
+            let name = day.unit(*ship).map_or("", |it| it.name);
+            let places = day.hold_in_words(*ship).unwrap_or_default();
+            let words = format!("{places} places are taken");
+            (format!("Get on {name}"), PAPER, words)
         }
         Err(why) => (why.clone(), WARNING, String::new()),
     };
@@ -647,6 +713,7 @@ mod tests {
     use crate::{
         armies::tests::add_troop,
         buildings::tests::building_app,
+        cargo::tests::with_transport,
         coast::tests::{add_ship, map},
         data_folder::tests::Folder,
         day::BuildingSize,
@@ -992,5 +1059,38 @@ mod tests {
         app.update();
         drag(&mut app, CAMP, BARRACKS);
         assert!(!app.world().resource::<LeftButton>().is_dragging);
+    }
+
+    #[test]
+    fn troops_and_armies_get_on_a_transport() {
+        let folder = Folder::new("dragging-ship");
+        let (harbor, ship, [gunners, person]) = with_transport();
+        let mut game = founded_game(&folder);
+        game.change(|day| {
+            *day = harbor;
+            day.form_army(person, "1st Army", Some(1))
+        })
+        .unwrap();
+        drop(game);
+        let mut app = app_on(&folder, map);
+        app.update();
+        load_figures(&mut app);
+        app.update();
+        let place_of = |app: &App, unit| day(app).unit(unit).unwrap().place.unwrap();
+        let army = Unit::Army(day(&app).armies[0].id);
+        let to = place_of(&app, ship);
+        for (unit, taken) in [(gunners, "0"), (army, "300")] {
+            let from = place_of(&app, unit);
+            // So close to the ship, it would only be a click.
+            drag(&mut app, from, from - 20.0 * Vec2::X);
+            move_to(&mut app, to);
+            app.update();
+            let expected = format!("Get on Aurora|{taken} of 2,000 places are taken");
+            assert_eq!(says(&mut app).unwrap(), expected);
+            button(&mut app, false);
+            assert!(day(&app).is_aboard(unit));
+        }
+        assert_eq!(day(&app).passengers(ship).count(), 2);
+        assert_eq!(Game::open(&folder.0).unwrap().day(), day(&app));
     }
 }

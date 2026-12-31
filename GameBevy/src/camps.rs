@@ -1,16 +1,21 @@
 //! Where units are when they come to the map: next to the city, the building or the army that they
 //! are from. All of them keep some distance from the others, so that the player can see each one.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::{
+    f32::consts::{FRAC_PI_2, TAU},
+    iter,
+};
 
 use bevy::math::Vec2;
 use world_view_bevy::{cities::City, map::WorldMap};
 
 use crate::{
     buildings,
+    cargo::REACH,
     day::{Building, Day},
     ground,
     ships::ShipKind,
+    units::Means,
 };
 
 /// How many directions there are to look for a place in.
@@ -31,6 +36,9 @@ const BESIDE: [f32; 5] = [1.9, 2.9, 4.0, 5.2, 6.5];
 
 /// The same for a ship that leaves a fleet.
 const BESIDE_FLEET: [f32; 4] = [SHIPS_APART, 4.5, 6.0, 8.0];
+
+/// How far apart the places are where somebody could land, in map pixels.
+const LANDING: f32 = 0.5;
 
 /// How far troops are from each other at least, and ships, in map pixels.
 const APART: f32 = 1.3;
@@ -111,6 +119,22 @@ pub fn beside_fleet(map: &WorldMap, day: &Day, kind: ShipKind, place: Vec2) -> O
     places
         .filter(|it| ground::any_region_at(map, *it) == region && kind.can_float(map, *it))
         .find(|it| is_free(it))
+}
+
+/// Where somebody lands from a ship at a `place`: on the closest shore that is free. Riders don't
+/// get into woods.
+pub fn ashore(map: &WorldMap, day: &Day, place: Vec2, means: Means) -> Option<Vec2> {
+    let steps = (REACH / LANDING) as usize;
+    let places = (1..=steps).flat_map(|step| {
+        let around = around(0.0).into_iter();
+        around.map(move |ahead| ground::rounded(place + LANDING * step as f32 * ahead))
+    });
+    let is_good = |it: &Vec2| {
+        let region = ground::region_at(map, *it);
+        let is_thicket = means == Means::Horse && ground::is_wooded(map, *it);
+        !is_thicket && first_free(map, day, region, iter::once(*it)).is_some()
+    };
+    places.into_iter().find(is_good)
 }
 
 /// All directions, beginning with the one that something faces. That is an angle clockwise from

@@ -128,6 +128,27 @@ pub enum Event {
     FortLost {
         name: String,
     },
+    /// Somebody has got on a transport.
+    ShipBoarded {
+        name: String,
+        /// For example "Queen" or "with 500 light artillery".
+        what: String,
+        ship: String,
+    },
+    /// They have landed again.
+    ShipLeft {
+        name: String,
+        ship: String,
+    },
+    /// They had to get off, because the ship is gone or belongs to others now.
+    ShipDenied {
+        name: String,
+    },
+    /// The player has changed the cannons that a transport carries. These are all of them.
+    CannonsLoaded {
+        name: String,
+        cannons: Cannons,
+    },
     /// Somebody is the first one in a new army.
     ArmyFormed {
         name: String,
@@ -456,6 +477,15 @@ impl News {
             }
             Event::FortLeft { name } => format!("{name} comes out of the fort{place}"),
             Event::FortLost { name } => format!("{name} has to leave the fort{place}"),
+            Event::ShipBoarded { name, what, ship } => format!("{name}, {what}, gets on {ship}"),
+            Event::ShipLeft { name, ship } => format!("{name} lands{place} from {ship}"),
+            Event::ShipDenied { name } => format!("{name} has to leave the ship"),
+            Event::CannonsLoaded { name, cannons } if cannons.is_empty() => {
+                format!("{country} unloads all cannons from {name}")
+            }
+            Event::CannonsLoaded { name, cannons } => {
+                format!("{country} loads {} on {name}", cannons.in_words())
+            }
             Event::ArmyFormed { name, first } => {
                 format!("{country} forms {name} with {first}{place}")
             }

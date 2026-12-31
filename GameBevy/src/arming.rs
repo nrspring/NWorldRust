@@ -5,12 +5,19 @@
 //! player's shipyards for that, with a way from there to a city. It takes no moves. A fleet gets
 //! cannons like a single ship: the first ship that has room for one gets it. `arming_part.rs` is
 //! for how the player does that.
+//!
+//! Transports can carry cannons without using them (`cargo.rs`). Far from any shipyard, warships
+//! close to them get theirs from there.
+
+use std::mem;
 
 use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    cargo::REACH,
     day::{BuildingKind, Day},
+    ids::ShipId,
     news::{Event, News},
     ships::{Ship, ShipKind},
     stock::Stock,
@@ -37,6 +44,15 @@ impl Gun {
             Self::Light => "Light cannons",
             Self::Medium => "Medium cannons",
             Self::Heavy => "Heavy cannons",
+        }
+    }
+
+    /// How many places it takes on a transport. A person takes one.
+    pub fn space(self) -> u32 {
+        match self {
+            Self::Light => 5,
+            Self::Medium => 10,
+            Self::Heavy => 20,
         }
     }
 
@@ -113,7 +129,11 @@ impl Cannons {
 }
 
 impl ShipKind {
-    /// How many cannons it has room for.
+    pub fn is_warship(self) -> bool {
+        !self.most_cannons().is_empty()
+    }
+
+    /// How many cannons it can use.
     pub fn most_cannons(self) -> Cannons {
         match self {
             Self::Frigate => Cannons::new(16, 8, 0),
@@ -127,7 +147,7 @@ impl ShipKind {
 }
 
 /// Whether a ship is the unit, or is in it.
-fn is_in(ship: &Ship, unit: Unit) -> bool {
+pub fn is_in(ship: &Ship, unit: Unit) -> bool {
     match unit {
         Unit::Ship(id) => ship.id == id,
         Unit::Army(id) => ship.army == Some(id),
@@ -135,25 +155,46 @@ fn is_in(ship: &Ship, unit: Unit) -> bool {
     }
 }
 
+/// Where cannons for a ship come from, and where they go if it doesn't need them anymore.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Depot {
+    /// What the country has.
+    Stock,
+    /// The holds of the transports close by.
+    Transports,
+}
+
 impl Day {
-    /// The cannons of a ship or of a fleet, and how many it has room for.
+    /// The cannons that a ship or a fleet can use, and how many it has room for. What transports
+    /// carry isn't part of that.
     pub fn cannons_of(&self, unit: Unit) -> (Cannons, Cannons) {
         let ships = self.ships.iter().filter(|it| is_in(it, unit));
+        let ships = ships.filter(|it| it.kind.is_warship());
         ships.fold(Default::default(), |(cannons, most): (Cannons, _), it| {
             let room: Cannons = it.kind.most_cannons();
             (cannons.plus(it.cannons), room.plus(most))
         })
     }
 
-    /// Says why the player can't change the cannons of a ship or a fleet where it is, if that is
-    /// so.
-    pub fn check_arming(&self, unit: Unit) -> Result<(), String> {
+    /// The cannons that the transports carry, and how many of each size that could be if there were
+    /// no more of the others than now.
+    pub fn freight_of(&self, unit: Unit) -> (Cannons, Cannons) {
+        let ships = self.ships.iter().filter(|it| is_in(it, unit));
+        let ships = ships.filter(|it| it.kind.hold() > 0);
+        ships.fold(Default::default(), |(cannons, most): (Cannons, _), it| {
+            let mut room = it.cannons;
+            for gun in Gun::ALL {
+                *room.of_mut(gun) += self.hold_left(it) / gun.space();
+            }
+            (cannons.plus(it.cannons), room.plus(most))
+        })
+    }
+
+    /// Says why a ship or a fleet can't get anything from what the country has, if that is so.
+    pub fn check_port(&self, unit: Unit) -> Result<(), String> {
         let info = self.unit(unit).ok_or("There is no such ship.")?;
         self.check_leads(&info)?;
         let name = info.name;
-        if self.cannons_of(unit).1.is_empty() {
-            return Err(format!("{name} has no room for cannons."));
-        }
         let far = || format!("{name} has to be near one of your shipyards for that.");
         let ship = self.ships.iter().find(|it| is_in(it, unit));
         let place: Vec2 = ship.ok_or_else(far)?.place.into();
@@ -179,60 +220,179 @@ impl Day {
         Err(trouble)
     }
 
-    /// Changes how many cannons of a size a ship or a fleet has. If the country doesn't have
-    /// enough, it gets those that there are.
+    /// The transports that a ship or a fleet can get cannons from.
+    fn transports_near(&self, unit: Unit) -> Vec<ShipId> {
+        let Some(ship) = self.ships.iter().find(|it| is_in(it, unit)) else {
+            return Vec::new();
+        };
+        let place = Vec2::from(ship.place);
+        let ships = self.ships.iter().filter(|it| {
+            it.kind.hold() > 0
+                && it.country == ship.country
+                && Vec2::from(it.place).distance(place) <= REACH
+                && !self.is_in_battle(Unit::Ship(it.id))
+        });
+        ships.map(|it| it.id).collect()
+    }
+
+    /// Says where a ship or a fleet gets its cannons from, or why the player can't change them where
+    /// it is.
+    pub fn check_arming(&self, unit: Unit) -> Result<Depot, String> {
+        let info = self.unit(unit).ok_or("There is no such ship.")?;
+        self.check_leads(&info)?;
+        if self.cannons_of(unit).1.is_empty() {
+            return Err(format!("{} has no room for cannons.", info.name));
+        }
+        match self.check_port(unit) {
+            Ok(()) => Ok(Depot::Stock),
+            Err(_) if !self.transports_near(unit).is_empty() => Ok(Depot::Transports),
+            Err(why) => Err(why),
+        }
+    }
+
+    /// How many cannons of a size there are for a ship or a fleet.
+    pub fn cannons_in(&self, depot: Depot, unit: Unit, gun: Gun) -> u64 {
+        match depot {
+            Depot::Stock => {
+                let country = self.unit(unit).and_then(|it| self.country_by(it.country));
+                country.map_or(0, |it| it.stock.cannons_of(gun))
+            }
+            Depot::Transports => {
+                let near = self.transports_near(unit);
+                let ships = self.ships.iter().filter(|it| near.contains(&it.id));
+                ships.map(|it| u64::from(it.cannons.of(gun))).sum()
+            }
+        }
+    }
+
+    /// Changes how many cannons of a size a ship or a fleet has. If there aren't enough, it gets
+    /// those that there are.
     pub fn arm(&mut self, unit: Unit, gun: Gun, count: u32) -> Result<(), String> {
-        self.check_arming(unit)?;
-        let (before, most) = self.cannons_of(unit);
+        let depot = self.check_arming(unit)?;
+        let ships = self.ships.iter().filter(|it| is_in(it, unit));
+        let ships = ships.filter(|it| it.kind.is_warship());
+        let ships = ships.map(|it| (it.id, it.kind.most_cannons().of(gun)));
+        self.shift(unit, gun, count, depot, ships.collect())?;
+        let cannons = self.cannons_of(unit).0;
+        self.tell(unit, |name| Event::ShipArmed { name, cannons });
+        Ok(())
+    }
+
+    /// The same for the cannons that transports carry. Those always come from the country.
+    pub fn load_cannons(&mut self, unit: Unit, gun: Gun, count: u32) -> Result<(), String> {
+        self.check_port(unit)?;
+        let ships = self.holds(gun, |it| is_in(it, unit));
+        self.shift(unit, gun, count, Depot::Stock, ships)?;
+        let cannons = self.freight_of(unit).0;
+        self.tell(unit, |name| Event::CannonsLoaded { name, cannons });
+        Ok(())
+    }
+
+    /// Transports, with how many cannons of a size each of them can carry.
+    fn holds(&self, gun: Gun, is_meant: impl Fn(&Ship) -> bool) -> Vec<(ShipId, u32)> {
+        let ships = self.ships.iter();
+        let ships = ships.filter(|it| it.kind.hold() > 0 && is_meant(it));
+        ships
+            .map(|it| {
+                let room = self.hold_left(it) / gun.space();
+                (it.id, it.cannons.of(gun) + room)
+            })
+            .collect()
+    }
+
+    /// Changes how many cannons all of these `ships` have together. For each of them, it says how
+    /// many it has room for.
+    fn shift(
+        &mut self,
+        unit: Unit,
+        gun: Gun,
+        count: u32,
+        depot: Depot,
+        ships: Vec<(ShipId, u32)>,
+    ) -> Result<(), String> {
         let info = self.unit(unit).ok_or("There is no such ship.")?;
         let (name, owner) = (info.name.to_owned(), info.country);
-        if count > most.of(gun) {
-            let what = gun.name().to_lowercase();
-            return Err(match most.of(gun) {
+        let what = gun.name().to_lowercase();
+        let most: u32 = ships.iter().map(|it| it.1).sum();
+        if count > most {
+            return Err(match most {
                 0 => format!("{name} has no room for {what}."),
                 most => format!("{name} only has room for {most} {what}."),
             });
         }
-        let country = self.countries.iter_mut().find(|it| it.id == owner);
-        let stock = country
-            .ok_or("It belongs to nobody.")?
-            .stock
-            .cannons_mut(gun);
-        let has = before.of(gun);
-        if count > has && *stock == 0 {
-            let what = gun.name().to_lowercase();
-            return Err(format!(
-                "There are no {what} left. An ironworks makes them."
-            ));
+        let mine = self
+            .ships
+            .iter()
+            .filter(|it| ships.iter().any(|ship| ship.0 == it.id));
+        let has: u32 = mine.map(|it| it.cannons.of(gun)).sum();
+        let there = self.cannons_in(depot, unit, gun);
+        if count > has && there == 0 {
+            return Err(match depot {
+                Depot::Stock => format!("There are no {what} left. An ironworks makes them."),
+                Depot::Transports => format!("There are no {what} on the transports close by."),
+            });
         }
-        let mut more = u64::from(count.saturating_sub(has)).min(*stock) as u32;
-        let mut less = has.saturating_sub(count);
-        *stock = *stock + u64::from(less) - u64::from(more);
-        for ship in self.ships.iter_mut().filter(|it| is_in(it, unit)) {
-            let most = ship.kind.most_cannons().of(gun);
-            let cannons = ship.cannons.of_mut(gun);
-            let added = more.min(most.saturating_sub(*cannons));
-            *cannons += added;
-            more -= added;
+        let more = u64::from(count.saturating_sub(has)).min(there) as u32;
+        let less = has.saturating_sub(count);
+        match depot {
+            Depot::Stock => {
+                let country = self.countries.iter_mut().find(|it| it.id == owner);
+                let country = country.ok_or("It belongs to nobody.")?;
+                let stock = country.stock.cannons_mut(gun);
+                *stock = *stock + u64::from(less) - u64::from(more);
+            }
+            Depot::Transports => {
+                let near = self.transports_near(unit);
+                let holds = self.holds(gun, |it| near.contains(&it.id));
+                let room: u32 = holds.iter().map(|it| it.1).sum();
+                if u64::from(room) < there + u64::from(less) {
+                    return Err("There is no room for them on the transports close by.".into());
+                }
+                self.put(gun, less, &holds);
+                self.take(gun, more, &holds);
+            }
         }
-        // The last ones lose theirs first.
-        for ship in self.ships.iter_mut().rev().filter(|it| is_in(it, unit)) {
-            let cannons = ship.cannons.of_mut(gun);
-            let removed = less.min(*cannons);
-            *cannons -= removed;
-            less -= removed;
+        self.put(gun, more, &ships);
+        self.take(gun, less, &ships);
+        Ok(())
+    }
+
+    /// The first ships that have room get these cannons.
+    fn put(&mut self, gun: Gun, mut count: u32, ships: &[(ShipId, u32)]) {
+        for (id, most) in ships {
+            for ship in self.ships.iter_mut().filter(|it| it.id == *id) {
+                let cannons = ship.cannons.of_mut(gun);
+                let added = count.min(most.saturating_sub(*cannons));
+                *cannons += added;
+                count -= added;
+            }
         }
-        let cannons = self.cannons_of(unit).0;
-        if cannons == before {
-            return Ok(());
+    }
+
+    /// The last ones lose theirs first.
+    fn take(&mut self, gun: Gun, mut count: u32, ships: &[(ShipId, u32)]) {
+        for (id, _) in ships.iter().rev() {
+            for ship in self.ships.iter_mut().filter(|it| it.id == *id) {
+                let cannons = ship.cannons.of_mut(gun);
+                let removed = count.min(*cannons);
+                *cannons -= removed;
+                count -= removed;
+            }
         }
-        // The newsreel only says what it has in the end.
-        let news = News::new(Some(owner), Event::ShipArmed { name, cannons }).about(unit);
+    }
+
+    /// Adds something about a ship to the newsreel. That only says what it has in the end, so it
+    /// takes the place of what it has said before.
+    fn tell(&mut self, unit: Unit, event: impl Fn(String) -> Event) {
+        let Some(info) = self.unit(unit) else {
+            return;
+        };
+        let news = News::new(Some(info.country), event(info.name.to_owned())).about(unit);
+        let kind = mem::discriminant(&news.event);
         let is_same =
-            |it: &News| it.subject == news.subject && matches!(it.event, Event::ShipArmed { .. });
+            |it: &News| it.subject == news.subject && mem::discriminant(&it.event) == kind;
         self.newsreel.retain(|it| !is_same(it));
         self.newsreel.push(news);
-        Ok(())
     }
 }
 
@@ -322,6 +482,7 @@ pub mod tests {
             place: Vec2::new(106.0, 70.0).into(),
             under_siege: false,
             at_sea: true,
+            ship: None,
         });
         for ship in day.ships.iter_mut().rev().take(2) {
             ship.army = Some(fleet);
@@ -342,7 +503,7 @@ pub mod tests {
     #[test]
     fn says_why_a_ship_cannot_get_cannons() {
         let (day, ship) = harbor();
-        day.check_arming(ship).unwrap();
+        assert_eq!(day.check_arming(ship), Ok(Depot::Stock));
         let why = |change: fn(&mut Day)| {
             let mut day = day.clone();
             change(&mut day);

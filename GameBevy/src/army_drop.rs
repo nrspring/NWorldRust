@@ -102,6 +102,7 @@ impl Day {
                 under_siege: false,
                 fort: None,
                 army: Some(id),
+                ship: None,
                 rounds: None,
             });
         }
@@ -112,6 +113,7 @@ impl Day {
             place: place.into(),
             under_siege: false,
             at_sea: false,
+            ship: None,
         };
         let event = Event::ArmyDropped {
             name: army.name.clone(),

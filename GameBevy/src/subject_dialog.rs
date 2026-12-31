@@ -13,6 +13,7 @@ use world_view_bevy::widgets::{MUTED, PAPER, bold, text};
 use crate::{
     arming_part::{self, ArmingPartPlugin},
     cards::{Notice, column},
+    cargo_part::{self, CargoPartPlugin},
     day::Day,
     dialogs::{
         Close, CountryRow, ShowDialogs, light_row, spawn_close, spawn_country_row, spawn_dialog,
@@ -43,6 +44,7 @@ impl Plugin for SubjectDialogPlugin {
             RanksPlugin,
             ResupplyingPlugin,
             ArmingPartPlugin,
+            CargoPartPlugin,
         ))
         .add_systems(
             Update,
@@ -107,6 +109,7 @@ fn spawn_rest(card: &mut ChildSpawnerCommands, day: &Day, subject: Subject) {
     }
     if let Subject::Unit(unit @ (Unit::Ship(_) | Unit::Army(_))) = subject {
         arming_part::spawn_arming(card, unit);
+        cargo_part::spawn_cargo(card, unit);
     }
     if subject.can_be_besieged(day) {
         let around = Node {
@@ -142,7 +145,7 @@ fn hint(subject: Subject, countries: usize) -> &'static str {
             "There is no other one yet. A click on your country in the header lets you add one."
         }
         Subject::City(_) => "Choose who it belongs to. The region around it goes with it.",
-        Subject::Unit(Unit::Ship(_)) => "Choose who it belongs to.",
+        Subject::Unit(Unit::Ship(_)) => "Choose who it belongs to, with everybody on it.",
         Subject::Unit(Unit::Army(_)) => "Choose who it belongs to, with everybody in it.",
         Subject::Unit(_) => "Choose who they belong to.",
         Subject::Building(_) => "It belongs to whoever owns the region around it.",

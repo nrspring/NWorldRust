@@ -105,9 +105,11 @@ pub struct Info<'a> {
     pub country: CountryId,
     /// Where they are on the map, unless they aren't there.
     pub place: Option<Vec2>,
-    /// The fort or the army that they are in instead.
+    /// The fort or the army that they are in instead, or the ship that they are on. For those in an
+    /// army on a ship, only the army has that.
     pub fort: Option<BuildingId>,
     pub army: Option<ArmyId>,
+    pub ship: Option<ShipId>,
     /// How many people that is. Nobody counts the crew of a ship.
     pub people: u32,
     /// How many moves they have left today, and how many they get for each day.
@@ -161,10 +163,11 @@ impl<'a> From<&'a Person> for Info<'a> {
             country: person.country,
             place: person
                 .place
-                .filter(|_| person.fort.is_none() && person.army.is_none())
+                .filter(|_| person.fort.is_none() && person.army.is_none() && person.ship.is_none())
                 .map(Vec2::from),
             fort: person.fort,
             army: person.army,
+            ship: person.ship,
             people: 1,
             moves: person.moves,
             all_moves: MOVES,
@@ -186,6 +189,7 @@ impl<'a> From<&'a Ship> for Info<'a> {
             place: ship.army.is_none().then(|| ship.place.into()),
             fort: None,
             army: ship.army,
+            ship: None,
             people: 0,
             moves: ship.moves,
             all_moves: MOVES,
@@ -199,8 +203,10 @@ impl<'a> From<&'a Ship> for Info<'a> {
 
 impl Day {
     pub fn info_of<'a>(&self, troop: &'a Troop) -> Info<'a> {
-        let is_inside =
-            troop.fort.is_some() || troop.army.is_some() || self.training_of(troop.id).is_some();
+        let is_inside = troop.fort.is_some()
+            || troop.army.is_some()
+            || troop.ship.is_some()
+            || self.training_of(troop.id).is_some();
         Info {
             unit: Unit::Troop(troop.id),
             name: &troop.name,
@@ -209,6 +215,7 @@ impl Day {
             place: (!is_inside).then(|| troop.place.into()),
             fort: troop.fort,
             army: troop.army,
+            ship: troop.ship,
             people: troop.members,
             moves: troop.moves,
             all_moves: troop.kind.moves(),
@@ -304,7 +311,7 @@ impl Day {
         Ok(())
     }
 
-    /// Gives a unit to another country.
+    /// Gives a unit to another country. Everybody on a ship goes with it.
     pub fn assign_unit(&mut self, unit: Unit, country: CountryId) -> Result<(), String> {
         match unit {
             Unit::Person(id) => return self.assign_person(id, country),
@@ -327,6 +334,12 @@ impl Day {
                 self.newsreel.push(news.about(unit));
             }
         }
+        if let Unit::Ship(_) = unit {
+            let passengers: Vec<_> = self.passengers(unit).map(|it| it.unit).collect();
+            for passenger in passengers {
+                self.assign_unit(passenger, country)?;
+            }
+        }
         Ok(())
     }
 
@@ -341,6 +354,9 @@ impl Day {
         }
         if self.is_in_battle(unit) {
             return Err(in_battle(info.name));
+        }
+        if self.passengers(unit).next().is_some() && matches!(unit, Unit::Ship(_)) {
+            return Err(format!("There is still somebody on {}.", info.name));
         }
         let (name, what) = (info.name.to_owned(), info.what.clone());
         let event = match unit {

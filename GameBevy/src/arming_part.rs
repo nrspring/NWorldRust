@@ -5,8 +5,9 @@ use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
 use world_view_bevy::widgets::{MUTED, PAPER, WARNING, bold, pill_button, text};
 
 use crate::{
-    arming::Gun,
+    arming::{Depot, Gun},
     cards::{Notice, column},
+    day::Day,
     dialogs::{ShowParts, grouped},
     game::Game,
     units::Unit,
@@ -14,6 +15,9 @@ use crate::{
 
 /// How many cannons come or go with a click: one for each side of the ship.
 const PAIR: u32 = 2;
+
+/// The same for those that a transport carries.
+const CRATES: u32 = 10;
 
 pub struct ArmingPartPlugin;
 
@@ -33,12 +37,31 @@ impl Plugin for ArmingPartPlugin {
 #[derive(Component)]
 struct Part(Unit);
 
-/// A button that changes how many cannons of a size there are.
+/// A button that changes how many cannons of a size there are on a ship or in a fleet.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
-struct Change(Gun, Step);
+pub struct Change {
+    pub unit: Unit,
+    /// Whether they are only carried by it.
+    pub is_freight: bool,
+    pub gun: Gun,
+    pub step: Step,
+}
+
+impl Change {
+    /// How many there are now, how many there can be, and how many there would be after a click.
+    fn counts(&self, day: &Day) -> [u32; 3] {
+        let (cannons, most) = match self.is_freight {
+            true => day.freight_of(self.unit),
+            false => day.cannons_of(self.unit),
+        };
+        let few = if self.is_freight { CRATES } else { PAIR };
+        let [now, most] = [cannons, most].map(|it| it.of(self.gun));
+        [now, most, self.step.after(now, most, few)]
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Step {
+pub enum Step {
     None,
     Less,
     More,
@@ -58,11 +81,11 @@ impl Step {
     }
 
     /// How many there are after it.
-    fn from(self, count: u32, most: u32) -> u32 {
+    fn after(self, count: u32, most: u32, few: u32) -> u32 {
         match self {
             Self::None => 0,
-            Self::Less => count.saturating_sub(PAIR),
-            Self::More => (count + PAIR).min(most),
+            Self::Less => count.saturating_sub(few),
+            Self::More => (count + few).min(most),
             Self::Fill => most,
         }
     }
@@ -91,9 +114,7 @@ fn show_part(game: Res<Game>, part: Single<(Entity, Ref<Part>)>, mut commands: C
         return;
     };
     let is_ours = Some(info.country) == day.player;
-    let stock = day.country_by(info.country).map(|it| it.stock);
-    let stock = stock.unwrap_or_default();
-    let trouble = day.check_arming(unit).err();
+    let depot = day.check_arming(unit);
     part.with_children(|part| {
         let above = Node {
             margin: UiRect::top(px(18)),
@@ -101,68 +122,105 @@ fn show_part(game: Res<Game>, part: Single<(Entity, Ref<Part>)>, mut commands: C
         };
         part.spawn((bold("Cannons", 15.0, PAPER), above));
         for gun in Gun::ALL.into_iter().filter(|it| most.of(*it) > 0) {
-            let (count, most, left) = (cannons.of(gun), most.of(gun), stock.cannons_of(gun));
-            let row = Node {
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Center,
-                column_gap: px(12),
-                min_height: px(32),
-                ..default()
-            };
-            part.spawn(row).with_children(|row| {
-                row.spawn(column(1.0)).with_children(|words| {
-                    words.spawn(text(gun.name(), 14.0, PAPER));
-                    let mut amount = format!("{count} of {most}");
-                    if is_ours {
-                        amount += &format!("  \u{b7}  {} in stock", grouped(left));
-                    }
-                    words.spawn(text(amount, 13.0, MUTED));
-                });
-                if !is_ours {
-                    return;
-                }
-                let buttons = Node {
-                    column_gap: px(6),
-                    ..default()
+            let left = day.cannons_in(depot.clone().unwrap_or(Depot::Stock), unit, gun);
+            let mut amount = format!("{} of {}", cannons.of(gun), most.of(gun));
+            if is_ours {
+                let place = match depot {
+                    Ok(Depot::Transports) => "on transports",
+                    _ => "in stock",
                 };
-                row.spawn(buttons).with_children(|buttons| {
-                    for step in Step::ALL {
-                        let after = step.from(count, most);
-                        let mut pill = buttons.spawn((Change(gun, step), pill_button()));
-                        pill.with_child(text(step.name(), 13.0, PAPER))
-                            .observe(change);
-                        if trouble.is_some() || after == count || after > count && left == 0 {
-                            pill.insert(InteractionDisabled);
-                        }
-                    }
-                });
+                amount += &format!("  \u{b7}  {} {place}", grouped(left));
+            }
+            spawn_row(part, gun, amount, |step| {
+                let change = Change {
+                    unit,
+                    is_freight: false,
+                    gun,
+                    step,
+                };
+                let [count, _, after] = change.counts(day);
+                let is_possible = depot.is_ok() && after != count && (after < count || left > 0);
+                is_ours.then_some((change, is_possible))
             });
         }
-        match trouble {
-            _ if !is_ours => {}
-            Some(why) => _ = part.spawn(text(why, 13.0, WARNING)),
-            None => {
-                let words = "They come from what your country has, and go back there. An ironworks \
-                             makes them.";
-                part.spawn(text(words, 13.0, MUTED));
+        let words = match depot {
+            _ if !is_ours => return,
+            Err(why) => {
+                part.spawn(text(why, 13.0, WARNING));
+                return;
             }
-        }
+            Ok(Depot::Stock) => {
+                "They come from what your country has, and go back there. An ironworks makes them."
+            }
+            Ok(Depot::Transports) => {
+                "They come from the transports close by, and go back there. Near a shipyard, they \
+                 come from what your country has."
+            }
+        };
+        part.spawn(text(words, 13.0, MUTED));
     });
 }
 
-fn change(
+/// A row for cannons of a size. For each button, `change_for` says what it does and whether that is
+/// possible. There can also be no buttons.
+pub fn spawn_row(
+    part: &mut ChildSpawnerCommands,
+    gun: Gun,
+    amount: String,
+    change_for: impl Fn(Step) -> Option<(Change, bool)>,
+) {
+    let row = Node {
+        flex_shrink: 0.0,
+        justify_content: JustifyContent::SpaceBetween,
+        align_items: AlignItems::Center,
+        column_gap: px(12),
+        min_height: px(32),
+        ..default()
+    };
+    part.spawn(row).with_children(|row| {
+        row.spawn(column(1.0)).with_children(|words| {
+            words.spawn(text(gun.name(), 14.0, PAPER));
+            words.spawn(text(amount, 13.0, MUTED));
+        });
+        let buttons = Node {
+            column_gap: px(6),
+            ..default()
+        };
+        row.spawn(buttons).with_children(|buttons| {
+            for (change, is_possible) in Step::ALL.into_iter().filter_map(change_for) {
+                let mut pill = buttons.spawn((change, pill_button()));
+                pill.with_child(text(change.step.name(), 13.0, PAPER))
+                    .observe(use_button);
+                if !is_possible {
+                    pill.insert(InteractionDisabled);
+                }
+            }
+        });
+    });
+}
+
+/// Whether a button for what a transport carries does anything.
+pub fn is_useful(change: &Change, day: &Day) -> bool {
+    let [count, _, after] = change.counts(day);
+    let left = day.cannons_in(Depot::Stock, change.unit, change.gun);
+    after < count || after > count && left > 0
+}
+
+fn use_button(
     activate: On<Activate>,
     changes: Query<&Change>,
-    part: Single<&Part>,
     mut game: ResMut<Game>,
     mut notice: Single<&mut Text, With<Notice>>,
 ) {
-    let Ok(Change(gun, step)) = changes.get(activate.event_target()) else {
+    let Ok(change) = changes.get(activate.event_target()) else {
         return;
     };
-    let (cannons, most) = game.day().cannons_of(part.0);
-    let count = step.from(cannons.of(*gun), most.of(*gun));
-    let result = game.change(|day| day.arm(part.0, *gun, count));
+    let Change { unit, gun, .. } = *change;
+    let [_, _, count] = change.counts(game.day());
+    let result = game.change(|day| match change.is_freight {
+        true => day.load_cannons(unit, gun, count),
+        false => day.arm(unit, gun, count),
+    });
     notice.0 = result.err().unwrap_or_default();
 }
 
@@ -199,7 +257,9 @@ mod tests {
         let press = |app: &mut App, gun, step| {
             let world = app.world_mut();
             let mut all = world.query::<(Entity, &Change)>();
-            let button = all.iter(world).find(|it| *it.1 == Change(gun, step));
+            let button = all
+                .iter(world)
+                .find(|it| (it.1.gun, it.1.step) == (gun, step));
             let button = button.unwrap().0;
             let is_locked = world.get::<InteractionDisabled>(button).is_some();
             if !is_locked {

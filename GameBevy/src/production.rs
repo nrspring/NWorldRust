@@ -200,6 +200,7 @@ impl Day {
             under_siege: false,
             fort: None,
             army: None,
+            ship: None,
             // They have muskets, but nothing to shoot with.
             rounds: Some(0),
         });

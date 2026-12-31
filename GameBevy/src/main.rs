@@ -33,6 +33,8 @@ mod buildings;
 mod calendar;
 mod camps;
 mod cards;
+mod cargo;
+mod cargo_part;
 mod cheats;
 mod claims;
 mod coast;

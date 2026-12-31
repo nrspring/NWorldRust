@@ -315,7 +315,8 @@ fn about(day: &Day, map: &WorldMap, yard: &Building, kind: ShipKind) -> Result<S
     }
 }
 
-/// How many cannons the player can put on a ship later, on a line of its own.
+/// How many cannons the player can put on a ship later, or what a transport carries, on a line of
+/// its own.
 fn guns(kind: ShipKind) -> String {
     let Cannons {
         light,
@@ -323,7 +324,10 @@ fn guns(kind: ShipKind) -> String {
         heavy,
     } = kind.most_cannons();
     match (light, medium, heavy) {
-        (0, 0, 0) => String::new(),
+        (0, 0, 0) => format!(
+            "\n{} places for people and cannons",
+            grouped(kind.hold().into())
+        ),
         (_, _, 0) => format!("\nRoom for {light} light and {medium} medium cannons"),
         _ => format!("\nRoom for {light} light, {medium} medium and {heavy} heavy cannons"),
     }

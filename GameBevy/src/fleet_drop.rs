@@ -155,6 +155,7 @@ impl Day {
             place: place.into(),
             under_siege: false,
             at_sea: true,
+            ship: None,
         });
         self.newsreel
             .push(News::new(Some(country), event).about(fleet));

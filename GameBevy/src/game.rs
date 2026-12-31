@@ -22,7 +22,7 @@ use world_view_bevy::map::WorldMap;
 use crate::{
     buildings,
     calendar::Date,
-    data_folder,
+    cargo, data_folder,
     day::{self, Bridge, Day, Place, RoadEnd},
     forts, ground, json,
     news::{Event, News, place_by_city, place_name},
@@ -197,6 +197,7 @@ impl Game {
         let mut day = self.day.clone();
         let result = change(&mut day)?;
         forts::turn_out(&self.day, &mut day);
+        cargo::go_ashore(&mut day);
         day.end_armies();
         day.end_battles();
         supply::report(&self.day, &mut day);
@@ -306,6 +307,7 @@ fn find_places(day: &mut Day, map: &WorldMap, division: Option<u32>) {
     day.troops.retain(|it| can_be(Means::Land, it.place));
     day.ships
         .retain(|it| can_be(Means::Water(it.kind.into()), it.place));
+    cargo::go_ashore(day);
     let troops: HashSet<_> = day.troops.iter().map(|it| it.id).collect();
     for building in &mut day.buildings {
         building.work = building.work.filter(|work| match work.order {

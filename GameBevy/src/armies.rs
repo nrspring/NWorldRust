@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     day::{Day, Place},
-    ids::{ArmyId, CountryId},
+    ids::{ArmyId, CountryId, ShipId},
     names::{self, SHORT},
     news::{Event, News, counted, people},
     ships::{Sailing, Ship},
@@ -48,6 +48,22 @@ pub struct Army {
     /// Whether it is a fleet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub at_sea: bool,
+    /// The ship that it is on, if there is one. Then `place` is where it has got on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship: Option<ShipId>,
+}
+
+impl Army {
+    /// Nobody goes anywhere else while the army is on a ship.
+    fn check_ashore(&self) -> Result<(), String> {
+        match self.ship {
+            Some(_) => Err(format!(
+                "{} is on a ship, and has to land first.",
+                self.name
+            )),
+            None => Ok(()),
+        }
+    }
 }
 
 /// What an army or a fleet is called in the middle of a sentence.
@@ -118,9 +134,10 @@ impl Day {
             name: &army.name,
             what,
             country: army.country,
-            place: Some(army.place.into()),
+            place: army.ship.is_none().then(|| army.place.into()),
             fort: None,
             army: None,
+            ship: army.ship,
             people: count,
             moves: tenths(share * all_moves),
             all_moves,
@@ -262,6 +279,7 @@ impl Day {
             place: place.into(),
             under_siege: info.is_besieged,
             at_sea,
+            ship: None,
         };
         let event = Event::ArmyFormed {
             name,
@@ -306,6 +324,7 @@ impl Day {
         let army = info.army.and_then(|it| self.army(it));
         let army = army.ok_or("They aren't in an army or a fleet.")?;
         self.check_leads(&info)?;
+        army.check_ashore()?;
         let event = Event::ArmyLeft {
             name: info.name.to_owned(),
             army: army.name.clone(),
@@ -326,6 +345,7 @@ impl Day {
     ) -> Result<(), String> {
         let army = self.army(id).ok_or(NO_ARMY)?;
         self.check_leads(&self.info_of_army(army))?;
+        army.check_ashore()?;
         let units: Vec<_> = self.ranks(id).map(|it| it.unit).collect();
         for (index, unit) in units.iter().enumerate() {
             let is_last = index + 1 == units.len();
@@ -482,6 +502,7 @@ pub mod tests {
             moves: kind.moves(),
             place: CAMP.into(),
             army: None,
+            ship: None,
             rounds: None,
             ..day.troops[0].clone()
         });

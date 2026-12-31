@@ -158,6 +158,9 @@ impl Day {
         {
             return Err(format!("{name} is being trained."));
         }
+        if self.is_aboard(unit) {
+            return Err(format!("{name} is on a ship."));
+        }
         let fort = info.fort.and_then(|it| self.building(it));
         if info.is_besieged || fort.is_some_and(|it| it.siege.is_some()) {
             return Err(format!("{name} is under siege, so nothing gets through."));
@@ -197,7 +200,7 @@ impl Day {
     ) -> Result<Option<String>, String> {
         let units = self.units().filter(|it| {
             let has_missing = self.ammunition_of(it.unit).is_some_and(|it| it < 100);
-            Some(it.country) == self.player && it.army.is_none() && has_missing
+            Some(it.country) == self.player && it.army.is_none() && it.ship.is_none() && has_missing
         });
         let units: Vec<_> = units.map(|it| it.unit).collect();
         if units.is_empty() {
