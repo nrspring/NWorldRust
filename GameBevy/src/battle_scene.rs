@@ -672,7 +672,7 @@ mod tests {
             "Mara Voss",
             "1,000 militia",
             "100 light cavalry",
-            "500 archers",
+            "500 light artillery",
         ];
         assert_eq!(signs, expected);
 
@@ -749,11 +749,11 @@ mod tests {
         let world = shores_map();
         let [land, _, sea] = regions();
         let mut day = at_sea();
-        let archers = add_troop(&mut day, "Archers", TroopKind::Archers, 100);
+        let gunners = add_troop(&mut day, "Gunners", TroopKind::LightArtillery, 100);
         let militia = Unit::Troop(day.troops[0].id);
         let army = day.form_army(militia, "1st Army", Some(land.raw()));
         let here = [Some(land.raw()); 2];
-        day.join_army(archers, army.unwrap(), here).unwrap();
+        day.join_army(gunners, army.unwrap(), here).unwrap();
         let before = Scene::new(&day, &world, &meetings(&day, &world)[0]).unwrap();
         assert_eq!(before.everyone.len(), 2);
         assert!(before.day.cities.is_empty());
@@ -769,7 +769,10 @@ mod tests {
         assert!(scene.map.width() > before.map.width());
         // Both ships are first, and then the two units of the army. They look at the ships.
         let signs: Vec<_> = scene.everyone.iter().map(|it| it.sign.as_str()).collect();
-        assert_eq!(signs, ["Aurora", "Aurora", "1,000 militia", "100 archers"]);
+        assert_eq!(
+            signs,
+            ["Aurora", "Aurora", "1,000 militia", "100 light artillery"]
+        );
         let region_at = |place: Vec2| {
             assert!(ground::is_in_sight(&scene.map, place), "{place}");
             ground::any_region_at(&scene.map, place)

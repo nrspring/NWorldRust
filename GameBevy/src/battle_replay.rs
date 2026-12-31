@@ -52,7 +52,7 @@ impl Plugin for BattleReplayPlugin {
     }
 }
 
-/// Two units, with whether they have shot arrows. The first one attacks the other.
+/// Two units, with whether they have shot. The first one attacks the other.
 type Attack = [(SomeId, bool); 2];
 
 /// The battle that is played again. It exists for as long as that is on the screen.
@@ -189,8 +189,8 @@ fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
     words.join("  \u{b7}  ")
 }
 
-/// Who has attacked whom when a battle went from one state to the next, and which of them have shot
-/// arrows.
+/// Who has attacked whom when a battle went from one state to the next, and which of them have
+/// shot.
 fn attack_in(before: &SavedBattle, now: &SavedBattle, day: &Day) -> Option<Attack> {
     let pairs = now.units.iter().filter_map(|now| {
         let before = before.units.iter().find(|it| it.unit == now.unit)?;
@@ -351,7 +351,7 @@ impl Stage<'_, '_> {
                     color: self.turns.color_of(warrior.country),
                     killed: before.saturating_sub(left),
                     left,
-                    shoots: *shoots,
+                    shoots: warrior.weapon().filter(|_| *shoots),
                 };
                 parties.push((number, party));
             }
@@ -535,8 +535,8 @@ mod tests {
         let captions: Vec<_> = film.steps.iter().map(|it| it.1.as_str()).collect();
         let expected = [
             "The battle begins",
-            "1,000 militia attack  \u{b7}  1,000 militia lose 100  \u{b7}  500 archers lose 50",
-            "450 archers surrender",
+            "1,000 militia attack  \u{b7}  1,000 militia lose 100  \u{b7}  500 light artillery lose 50",
+            "450 light artillery surrender",
             "900 militia split into 500 and 400",
         ];
         assert_eq!(captions, expected);

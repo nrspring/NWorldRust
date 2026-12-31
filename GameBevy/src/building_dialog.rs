@@ -1,7 +1,7 @@
 //! What there is to know about a building that isn't in a city, such as a mine or a barracks. It
 //! shows all sizes, and this is where the player upgrades it to the next one. `orders.rs` has the
-//! part about the military units that some of them make, and `garrison.rs` the one about those who
-//! are in a fort.
+//! part about the military units that some of them make, `factory_part.rs` the one about what
+//! factories make, and `garrison.rs` the one about those who are in a fort.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -20,6 +20,8 @@ use crate::{
     dialogs::{
         Close, ShowDialogs, grouped, scrolling, spawn_close_button, spawn_dialog, spawn_heading,
     },
+    factories::full_batch,
+    factory_part::{self, FactoryPartPlugin},
     forts,
     game::Game,
     garrison::{self, GarrisonPlugin},
@@ -55,7 +57,7 @@ pub struct BuildingDialogPlugin;
 impl Plugin for BuildingDialogPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Pictures>()
-            .add_plugins((OrdersPlugin, GarrisonPlugin))
+            .add_plugins((OrdersPlugin, GarrisonPlugin, FactoryPartPlugin))
             .add_systems(
                 Update,
                 (show_state, show_condition)
@@ -95,8 +97,10 @@ pub fn pictures(kind: BuildingKind) -> Vec<&'static [u8]> {
         BuildingKind::IronMine => files!("iron_mine": "small" "medium" "large"),
         BuildingKind::SulphurMine => files!("sulphur_mine": "small" "medium" "large"),
         BuildingKind::OilWell => files!("oil_well": "small" "medium" "large"),
+        BuildingKind::PowderMill => files!("powder_mill": "medium" "large"),
+        BuildingKind::Ironworks => files!("ironworks": "medium" "large"),
         BuildingKind::Barracks => files!("barracks": "medium" "large"),
-        BuildingKind::ArcheryRange => files!("archery_range": "medium" "large"),
+        BuildingKind::ArtilleryRange => files!("artillery_range": "medium" "large"),
         BuildingKind::Stable => files!("stables": "medium" "large"),
         BuildingKind::Shipyard => files!("shipyard": "medium" "large"),
         BuildingKind::Fort => files!("fort": "medium" "large"),
@@ -189,8 +193,10 @@ pub fn open(
                     siege_switch::spawn_siege(list, Subject::Building(id));
                 } else if building.kind.is_military() {
                     orders::spawn_orders(list, id);
+                } else if building.kind.is_factory() {
+                    factory_part::spawn_part(list, id);
                 }
-                if building.kind.is_military() {
+                if building.kind.is_military() || building.kind.is_factory() {
                     let above = if building.kind == BuildingKind::Fort {
                         18.0
                     } else {
@@ -357,7 +363,11 @@ fn show_state(
         } else {
             ("The upgrade after that", MUTED)
         };
-        words.0 = match output(building.kind, *size) {
+        let made = match building.kind.is_factory() {
+            true => full_batch(building.kind, *size, building.making).made,
+            false => output(building.kind, *size),
+        };
+        words.0 = match made {
             _ if building.kind == BuildingKind::Fort => {
                 let room = grouped(forts::room(*size).into());
                 format!("{state}\nRoom for {room}")
@@ -389,7 +399,7 @@ fn show_state(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::{
         buildings::tests::building_app,
@@ -400,7 +410,7 @@ mod tests {
     };
 
     /// Opens the dialog for a new one in Aldoria's region.
-    fn dialog_app(folder: &Folder, kind: BuildingKind, prepare: impl FnOnce(&mut Day)) -> App {
+    pub fn dialog_app(folder: &Folder, kind: BuildingKind, prepare: impl FnOnce(&mut Day)) -> App {
         let mut app = building_app(folder);
         let mut game = app.world_mut().resource_mut::<Game>();
         let region = game.day().cities[0].region.unwrap();
@@ -503,16 +513,14 @@ mod tests {
             day.choose_country(aldoria).unwrap();
         });
         let button = find::<UpgradeButton>(&mut app);
-        let sizes = 9..14;
+        let sizes = 7..12;
         assert_eq!(words(&mut app)[2..4], ["", CONDITION]);
         assert_eq!(
-            words(&mut app)[4..9],
+            words(&mut app)[4..7],
             [
-                "Drag troops in this region onto the barracks to train them.",
-                "Light troops",
+                "Drag units in this region onto the barracks to train them.",
+                "Troops",
                 "From militia, 100 a day\n20 coins, 1 iron each\nThen 3 coins a day each",
-                "Heavy troops",
-                "Needs a large barracks",
             ]
         );
         assert_eq!(
@@ -536,13 +544,8 @@ mod tests {
                 "What it is now"
             ]
         );
-        assert_eq!(
-            words(&mut app)[7..9],
-            [
-                "Heavy troops",
-                "From light troops, 50 a day\n60 coins, 3 iron each\nThen 5 coins a day each",
-            ]
-        );
+        // Now it is larger than it has to be.
+        assert!(words(&mut app)[6].starts_with("From militia, 200 a day"));
         let node = app.world().get::<Node>(button).unwrap();
         assert_eq!(node.display, Display::None);
     }

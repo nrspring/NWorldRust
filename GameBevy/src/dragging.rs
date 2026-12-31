@@ -4,14 +4,20 @@
 //! anything is paid, a dialog asks whether the player really wants that. Going into a fort or an
 //! army costs nothing, so it doesn't ask.
 
-use bevy::{prelude::*, text::LineBreak, ui_widgets::Activate, window::PrimaryWindow};
+use bevy::{
+    prelude::*, text::LineBreak, ui::InteractionDisabled, ui_widgets::Activate,
+    window::PrimaryWindow,
+};
 use world_view_bevy::{
     Step as Phase,
     camera::Viewpoint,
     controls::{Keys, LeftButton, Pointer},
     map::WorldMap,
     models::Model,
-    widgets::{BRASS, INK, Look, MUTED, Modal, PAPER, WARNING, bold, button, shadow, text},
+    widgets::{
+        BRASS, INK, Lit, Look, MUTED, Modal, PAPER, WARNING, bold, button, pill_button, shadow,
+        text,
+    },
 };
 
 use crate::{
@@ -222,7 +228,7 @@ fn plan(day: &Day, map: &WorldMap, unit: Unit, building: &Building) -> Result<Pl
     let region = region_of(day, unit, map);
     match unit {
         Unit::Troop(troop) if building.kind != BuildingKind::Fort => {
-            let training = day.check_training(troop, building.id, region)?;
+            let training = day.check_training(troop, building.id, None, region)?;
             Ok(Plan::Train(troop, building.id, training))
         }
         _ => {
@@ -293,7 +299,7 @@ fn follow(
     if let Some(target) = &dragging.target {
         match target.plan {
             Ok(Plan::Train(troop, building, _)) => {
-                commands.run_system_cached_with(ask, (troop, building));
+                commands.run_system_cached_with(ask, (troop, building, None));
             }
             Ok(Plan::Stay(fort)) => commands.run_system_cached_with(enter, (unit, fort)),
             Ok(Plan::Join(army)) => commands.run_system_cached_with(join, (unit, army)),
@@ -433,12 +439,20 @@ fn show_words(
     let (title, color, more) = match &target.plan {
         Ok(Plan::Train(troop, _, training)) => {
             let members = day.troop(*troop).map_or(0, |it| it.members);
-            let (members, kind) = (grouped(members.into()), training.kind.noun());
-            (
-                format!("Train {members} {kind}"),
-                PAPER,
-                terms(day, training),
-            )
+            let members = grouped(members.into());
+            // For those with cannons, the dialog asks which ones.
+            match training.kind.is_artillery() {
+                true => (
+                    format!("Train {members} gunners"),
+                    PAPER,
+                    "Then choose their cannons".into(),
+                ),
+                false => (
+                    format!("Train {members} {}", training.kind.noun()),
+                    PAPER,
+                    terms(day, training),
+                ),
+            }
         }
         Ok(Plan::Stay(fort)) => {
             let fort = day.building(*fort);
@@ -475,10 +489,17 @@ fn show_words(
 struct Question {
     troop: TroopId,
     building: BuildingId,
+    /// What they are going to be.
+    kind: TroopKind,
 }
 
+/// The button for something else that they could become there.
+#[derive(Component)]
+struct Choice(TroopKind);
+
+/// Opens the dialog. If `wanted` is nothing, the first thing that they can become is chosen.
 fn ask(
-    In((troop, building)): In<(TroopId, BuildingId)>,
+    In((troop, building, wanted)): In<(TroopId, BuildingId, Option<TroopKind>)>,
     game: Res<Game>,
     map: Res<WorldMap>,
     pictures: Res<Pictures>,
@@ -486,10 +507,14 @@ fn ask(
 ) {
     let day = game.day();
     let region = region_of(day, Unit::Troop(troop), &map);
-    let training = day.check_training(troop, building, region);
+    let check = |kind| day.check_training(troop, building, kind, region);
+    let training = check(wanted);
     let (Ok(training), Some(trained)) = (training, day.troop(troop)) else {
         return;
     };
+    let place = day.building(building).map(|it| it.kind);
+    let choices = place.into_iter().flat_map(|it| trained.kind.choices(it));
+    let choices: Vec<_> = choices.map(|it| (it, check(Some(it)).err())).collect();
     let color = day.country_by(trained.country).map(|it| it.color);
     let picture = pictures.of_troops(training.kind);
     let size = Node {
@@ -508,12 +533,37 @@ fn ask(
         border_radius: BorderRadius::all(px(9)),
         ..below(16.0)
     };
-    let question = Question { troop, building };
+    let question = Question {
+        troop,
+        building,
+        kind: training.kind,
+    };
     spawn_dialog(&mut commands, question, size, |card| {
         let kind = training.kind.noun();
         spawn_heading(card, color, &format!("Train {} as {kind}?", trained.name));
         if let Some(picture) = picture {
             card.spawn((ImageNode::new(picture), image));
+        }
+        if choices.len() > 1 {
+            let row = Node {
+                column_gap: px(8),
+                ..below(14.0)
+            };
+            card.spawn(row).with_children(|row| {
+                for (kind, trouble) in &choices {
+                    let mut pill = row.spawn((Choice(*kind), pill_button()));
+                    pill.with_child(text(kind.name(), 13.0, PAPER))
+                        .observe(choose);
+                    if *kind == training.kind {
+                        pill.insert(Lit);
+                    } else if trouble.is_some() {
+                        pill.insert(InteractionDisabled);
+                    }
+                }
+            });
+            for why in choices.iter().filter_map(|it| it.1.as_ref()) {
+                card.spawn((text(why, 13.0, MUTED), below(8.0)));
+            }
         }
         card.spawn(below(16.0)).with_children(|facts| {
             let members = grouped(trained.members.into());
@@ -544,6 +594,23 @@ fn ask(
     });
 }
 
+/// Asks the same about something else.
+fn choose(
+    activate: On<Activate>,
+    choices: Query<&Choice>,
+    question: Single<&Question>,
+    mut commands: Commands,
+) {
+    let Ok(Choice(kind)) = choices.get(activate.event_target()) else {
+        return;
+    };
+    let Question {
+        troop, building, ..
+    } = **question;
+    commands.trigger(Close);
+    commands.run_system_cached_with(ask, (troop, building, Some(*kind)));
+}
+
 fn train(
     _: On<Activate>,
     question: Single<&Question>,
@@ -552,7 +619,11 @@ fn train(
     mut notice: Single<&mut Text, With<Notice>>,
     mut commands: Commands,
 ) {
-    let Question { troop, building } = **question;
+    let Question {
+        troop,
+        building,
+        kind,
+    } = **question;
     let result = game.change(|day| {
         let region = region_of(day, Unit::Troop(troop), &map);
         let trainer = day.building(building).ok_or("There is no such building.")?;
@@ -560,7 +631,7 @@ fn train(
         // They can also come out where they have gone in.
         let place = place.or_else(|| day.unit(Unit::Troop(troop))?.place);
         let place = place.ok_or("There is no such troop.")?;
-        day.train(troop, building, region, place)
+        day.train(troop, building, Some(kind), region, place)
     });
     match result {
         Ok(()) => commands.trigger(Close),
@@ -650,7 +721,7 @@ mod tests {
         assert_eq!(says(&mut app), None);
         assert!(figures(&mut app)[0].distance(Vec2::new(40.0, 90.0)) < 0.1);
         move_to(&mut app, BARRACKS + Vec2::X);
-        let expected = "Train 250 light troops|5,000 coins, 250 iron  \u{b7}  3 days";
+        let expected = "Train 250 troops|5,000 coins, 250 iron  \u{b7}  3 days";
         assert_eq!(says(&mut app).unwrap(), expected);
         let mark = app.world().resource::<Mark>().0.unwrap();
         assert!(mark.center.distance(BARRACKS) < 0.1);
@@ -700,26 +771,74 @@ mod tests {
             assert!(!is_open(app));
             is_dragging.then(|| words.unwrap())
         };
-        let light = TroopKind::LightTroops;
+        // A larger one is faster than it has to be.
         assert_eq!(
-            drag_as(&mut app, light, BuildingSize::Medium).unwrap(),
-            "Only a large barracks can train heavy troops.|"
+            drag_as(&mut app, TroopKind::Militia, BuildingSize::Large).unwrap(),
+            "Train 250 troops|5,000 coins, 250 iron  \u{b7}  2 days"
         );
         assert_eq!(
-            drag_as(&mut app, light, BuildingSize::Large).unwrap(),
-            "Train 250 heavy troops|15,000 coins, 750 iron  \u{b7}  5 days"
-        );
-        assert_eq!(
-            drag_as(&mut app, TroopKind::Archers, BuildingSize::Large).unwrap(),
-            "Archers can't be trained in this barracks.|"
+            drag_as(&mut app, TroopKind::LightCavalry, BuildingSize::Large).unwrap(),
+            "Light cavalry can't be trained in this barracks.|"
         );
         for kind in [
-            TroopKind::HeavyTroops,
-            TroopKind::LongArchers,
+            TroopKind::Troops,
+            TroopKind::Artillery,
             TroopKind::HeavyCavalry,
         ] {
             assert_eq!(drag_as(&mut app, kind, BuildingSize::Large), None);
         }
+    }
+
+    #[test]
+    fn the_player_chooses_the_cannons() {
+        let folder = Folder::new("dragging-cannons");
+        let mut app = drag_app(&folder);
+        let set_up = |app: &mut App, size: BuildingSize| {
+            let mut game = app.world_mut().resource_mut::<Game>();
+            game.change(|day| {
+                day.buildings[0].kind = BuildingKind::ArtilleryRange;
+                day.buildings[0].size = size;
+                Ok(())
+            })
+            .unwrap();
+            app.update();
+            drag(app, CAMP, BARRACKS);
+            let expected = "Train 250 gunners|Then choose their cannons";
+            assert_eq!(says(app).unwrap(), expected);
+            button(app, false);
+            assert!(is_open(app));
+        };
+        // Which ones there are, and whether they are possible.
+        let choices = |app: &mut App| {
+            let world = app.world_mut();
+            let mut choices = world.query::<(Entity, &Choice, Has<InteractionDisabled>)>();
+            let choices = choices.iter(world).map(|it| (it.0, it.1.0, !it.2));
+            let mut choices: Vec<_> = choices.collect();
+            let place = |kind| TroopKind::ALL.iter().position(|it| *it == kind);
+            choices.sort_by_key(|it| place(it.1));
+            choices
+        };
+        set_up(&mut app, BuildingSize::Medium);
+        let possible: Vec<_> = choices(&mut app).iter().map(|it| it.2).collect();
+        assert_eq!(possible, [true, true, false]);
+        press_on_map(&mut app, KeyCode::Escape);
+
+        set_up(&mut app, BuildingSize::Large);
+        let heavy = choices(&mut app)[2];
+        assert_eq!((heavy.1, heavy.2), (TroopKind::HeavyArtillery, true));
+        click(&mut app, heavy.0);
+        app.update();
+        assert!(is_open(&mut app));
+        let world = app.world_mut();
+        let mut buttons = world.query::<(Entity, &Look)>();
+        let button = buttons.iter(world).find(|it| *it.1 == Look::Primary);
+        let button = button.unwrap().0;
+        let cannons = day(&app).countries[0].stock.cannons;
+        click(&mut app, button);
+        assert_eq!(day(&app).countries[0].stock.cannons, cannons - 25);
+        let day = day(&app);
+        let product = day.product_of(&day.buildings[0]);
+        assert_eq!(product, Some("Heavy artillery"));
     }
 
     #[test]
@@ -736,7 +855,7 @@ mod tests {
         button(&mut app, false);
         let mut game = app.world_mut().resource_mut::<Game>();
         game.change(|day| {
-            day.troops[0].kind = TroopKind::LongArchers;
+            day.troops[0].kind = TroopKind::Artillery;
             let region = day.cities[0].region.unwrap();
             day.build(BuildingKind::Fort, FORT, 0.0, region)
         })
@@ -771,9 +890,9 @@ mod tests {
         let mut app = drag_app(&folder);
         let mut game = app.world_mut().resource_mut::<Game>();
         let army = game.change(|day| {
-            let archers = add_troop(day, "Archers", TroopKind::LongArchers, 40);
+            let gunners = add_troop(day, "Gunners", TroopKind::Artillery, 40);
             day.troops[1].place = ARMY.into();
-            day.form_army(archers, "Guard", None)
+            day.form_army(gunners, "Guard", None)
         });
         let army = army.unwrap();
         app.update();

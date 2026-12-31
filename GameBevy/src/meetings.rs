@@ -343,7 +343,7 @@ pub mod tests {
 
     /// A day on which two countries have met in the region of the player's city. The player has an
     /// army of 1,000 militia and 100 light cavalry there, and the leader is there too. The others
-    /// have 500 archers further east.
+    /// have 500 light artillery further east.
     pub fn met() -> (Day, [CountryId; 2]) {
         let (mut day, militia) = with_militia(1_000);
         day.cities[0].region = HERE;
@@ -355,9 +355,11 @@ pub mod tests {
         day.found_country("Borduria", CountryColor::numbered(0))
             .unwrap();
         let enemy = day.player.unwrap();
-        let archers = add_troop(&mut day, "Archers", TroopKind::Archers, 500);
+        let gunners = add_troop(&mut day, "Gunners", TroopKind::LightArtillery, 500);
         for troop in &mut day.troops {
-            if Unit::Troop(troop.id) == archers {
+            // Everybody has all of their ammunition.
+            troop.rounds = None;
+            if Unit::Troop(troop.id) == gunners {
                 (troop.country, troop.place) = (enemy, Vec2::new(80.0, 60.0).into());
             }
         }
@@ -365,7 +367,7 @@ pub mod tests {
         (day, [player, enemy])
     }
 
-    /// The same with this many other countries. The second one has 200 heavy troops in the south.
+    /// The same with this many other countries. The second one has 200 troops in the south.
     pub fn met_with(others: u32) -> (Day, Vec<CountryId>) {
         let (mut day, countries) = met();
         let mut countries = countries.to_vec();
@@ -374,7 +376,7 @@ pub mod tests {
             day.found_country(&name, CountryColor::numbered(1 + number))
                 .unwrap();
             let country = day.player.unwrap();
-            add_troop(&mut day, "Guards", TroopKind::HeavyTroops, 200);
+            add_troop(&mut day, "Guards", TroopKind::Troops, 200);
             let place = Vec2::new(95.0 - 25.0 * number as f32, 90.0);
             if let Some(troop) = day.troops.last_mut() {
                 (troop.country, troop.place) = (country, place.into());
@@ -454,11 +456,11 @@ pub mod tests {
         assert_eq!(count(&|day| day.player = None), 0);
         // An individual can't fight an army.
         assert_eq!(count(&|day| day.people[0].country = enemy), 1);
-        let without_archers = |day: &mut Day| {
+        let without_guns = |day: &mut Day| {
             day.people[0].country = enemy;
             day.troops.pop();
         };
-        assert_eq!(count(&without_archers), 0);
+        assert_eq!(count(&without_guns), 0);
         // Those in a fort stay there.
         let in_fort = |day: &mut Day| {
             let place = Vec2::new(70.0, 70.0);

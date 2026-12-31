@@ -12,6 +12,7 @@ use crate::{
     battle_saves::SavedBattle,
     calendar::Date,
     colors::CountryColor,
+    factories::Making,
     forts::Siege,
     ids::{ArmyId, BridgeId, BuildingId, CityId, CountryId, LabelId, PersonId, TitleTypeId},
     names::{self, LONG, SHORT},
@@ -29,9 +30,6 @@ pub const VERSION: u32 = 3;
 /// How many people live in a new city. Like the next one, this is large while the game is being
 /// made.
 pub const SETTLERS: u32 = 10_000;
-
-/// How much a new country has of each resource.
-const START: u64 = 100_000;
 
 /// How many moves everybody gets for each day. Some troops get more or fewer, and `reach.rs` says
 /// how far a move takes them.
@@ -107,7 +105,7 @@ pub struct Country {
     pub name: String,
     pub color: CountryColor,
     /// Files from before there were resources don't have this.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "Stock::read")]
     pub stock: Stock,
 }
 
@@ -255,6 +253,9 @@ pub struct Building {
     /// How many days ago it was new. `wear.rs` says how long it lasts.
     #[serde(default)]
     pub worn: u32,
+    /// What an ironworks makes. The others don't have this.
+    #[serde(default, skip_serializing_if = "Making::is_default")]
+    pub making: Making,
     /// Of all buildings, only a fort can be under siege.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub siege: Option<Siege>,
@@ -266,8 +267,8 @@ impl Building {
     }
 }
 
-/// There is one for each resource that the land has, one for each kind of military units, and one
-/// where those are safe.
+/// There is one for each resource that the land has, two that make something of those, one for each
+/// kind of military units, and one where those are safe.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BuildingKind {
@@ -278,10 +279,14 @@ pub enum BuildingKind {
     IronMine,
     SulphurMine,
     OilWell,
-    /// For light and heavy troops.
+    /// These two are for what an army needs (`factories.rs`).
+    PowderMill,
+    Ironworks,
+    /// For troops.
     Barracks,
-    /// For archers and long archers.
-    ArcheryRange,
+    /// For everybody with cannons. In older files, it is for archers.
+    #[serde(alias = "archery_range")]
+    ArtilleryRange,
     /// For light and heavy cavalry.
     Stable,
     /// For warships and transports.
@@ -291,14 +296,16 @@ pub enum BuildingKind {
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Sawmill,
         Self::Quarry,
         Self::IronMine,
         Self::SulphurMine,
         Self::OilWell,
+        Self::PowderMill,
+        Self::Ironworks,
         Self::Barracks,
-        Self::ArcheryRange,
+        Self::ArtilleryRange,
         Self::Stable,
         Self::Shipyard,
         Self::Fort,
@@ -312,7 +319,9 @@ impl BuildingKind {
             Self::SulphurMine => "Sulphur mine",
             Self::OilWell => "Oil well",
             Self::Barracks => "Barracks",
-            Self::ArcheryRange => "Archery range",
+            Self::PowderMill => "Powder mill",
+            Self::Ironworks => "Ironworks",
+            Self::ArtilleryRange => "Artillery range",
             Self::Stable => "Stable",
             Self::Shipyard => "Shipyard",
             Self::Fort => "Fort",
@@ -327,9 +336,9 @@ impl BuildingKind {
     /// The same for one of them, whichever that is.
     pub fn one(self) -> String {
         let article = match self {
-            Self::Sawmill | Self::Quarry | Self::SulphurMine => "a",
+            Self::Sawmill | Self::Quarry | Self::SulphurMine | Self::PowderMill => "a",
             Self::Barracks | Self::Stable | Self::Shipyard | Self::Fort => "a",
-            Self::IronMine | Self::OilWell | Self::ArcheryRange => "an",
+            Self::IronMine | Self::OilWell | Self::Ironworks | Self::ArtilleryRange => "an",
         };
         format!("{article} {}", self.noun())
     }
@@ -343,20 +352,33 @@ impl BuildingKind {
             Self::SulphurMine => "Sulphur mines",
             Self::OilWell => "Oil wells",
             Self::Barracks => "Barracks",
-            Self::ArcheryRange => "Archery ranges",
+            Self::PowderMill => "Powder mills",
+            Self::Ironworks => "Ironworks",
+            Self::ArtilleryRange => "Artillery ranges",
             Self::Stable => "Stables",
             Self::Shipyard => "Shipyards",
             Self::Fort => "Forts",
         }
     }
 
-    /// Whether it is for military units. The others take something from the land.
+    /// Whether it makes something out of what others take from the land.
+    pub fn is_factory(self) -> bool {
+        matches!(self, Self::PowderMill | Self::Ironworks)
+    }
+
+    /// Whether countries only have it in their own regions.
+    fn needs_owner(self) -> bool {
+        self.is_military() || self.is_factory()
+    }
+
+    /// Whether it is for military units.
     pub fn is_military(self) -> bool {
         match self {
             Self::Sawmill | Self::Quarry | Self::IronMine | Self::SulphurMine | Self::OilWell => {
                 false
             }
-            Self::Barracks | Self::ArcheryRange | Self::Stable | Self::Shipyard | Self::Fort => {
+            Self::PowderMill | Self::Ironworks => false,
+            Self::Barracks | Self::ArtilleryRange | Self::Stable | Self::Shipyard | Self::Fort => {
                 true
             }
         }
@@ -375,7 +397,7 @@ impl BuildingKind {
 
     /// The sizes that it can have. It has the first one when it is new.
     pub fn sizes(self) -> &'static [BuildingSize] {
-        match self.is_military() {
+        match self.needs_owner() {
             // There are no small models of these.
             true => &BuildingSize::ALL[1..],
             false => &BuildingSize::ALL,
@@ -622,11 +644,11 @@ impl Day {
     }
 
     /// Says why the player can't build another building of a kind in a region, if that is so.
-    /// There is never more than one of each. Those for military units have to be in a region of
-    /// their own country, but it doesn't matter to the others whose it is. Somebody else has to
+    /// There is never more than one of each. Factories and those for military units have to be in
+    /// a region of their own country, but it doesn't matter to the others whose it is. Somebody else has to
     /// find out whether the ground is right for it.
     pub fn check_building(&self, kind: BuildingKind, region: u16) -> Result<(), String> {
-        if kind.is_military() {
+        if kind.needs_owner() {
             self.check_region(Some(region))?;
             if self.owner_of(region).is_none() {
                 let what = kind.many();
@@ -648,7 +670,7 @@ impl Day {
             return Err(format!("There is already a country called {}.", other.name));
         }
         let id = CountryId::new();
-        let stock = Stock::filled(START);
+        let stock = Stock::START;
         self.countries.push(Country {
             id,
             name,
@@ -904,6 +926,7 @@ impl Day {
             region,
             work: None,
             worn: 0,
+            making: Making::default(),
             siege: None,
         });
         Ok(id)
@@ -1386,7 +1409,7 @@ pub mod tests {
         let size = |day: &Day| day.building(barracks).unwrap().size;
         assert_eq!(size(&day), BuildingSize::Medium);
         day.found_country("Borduria", CountryColor::ALL[1]).unwrap();
-        for kind in BuildingKind::ALL.into_iter().filter(|it| it.is_military()) {
+        for kind in BuildingKind::ALL.into_iter().filter(|it| it.needs_owner()) {
             let error = day.build(kind, SPOT, 3.0, 5).unwrap_err();
             assert_eq!(error, "This region belongs to Aldoria.");
         }
@@ -1513,7 +1536,7 @@ pub mod tests {
     #[test]
     fn every_country_has_a_stock_that_stays() {
         let mut day = founded();
-        assert_eq!(day.countries[0].stock, Stock::filled(100_000));
+        assert_eq!(day.countries[0].stock, Stock::START);
         day.countries[0].stock.iron = 40;
         assert_eq!(day.next().countries[0].stock.iron, 40);
         let text = serde_json::to_string(&day).unwrap();

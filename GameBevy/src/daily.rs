@@ -3,7 +3,8 @@
 //! 1. Everything is a day older, and some of it is worn out now (`wear.rs`).
 //! 2. Troops are trained and ships are done (`production.rs`).
 //! 3. The cities pay taxes, and the buildings in the regions deliver what they take from the land,
-//!    as long as there is a way to a city (`supply.rs`).
+//!    as long as there is a way to a city (`supply.rs`). Powder mills and ironworks use that right
+//!    away (`factories.rs`).
 //! 4. Cities and troops under siege lose some of their people (`siege.rs`). Those in a fort under
 //!    siege live on its supplies (`forts.rs`).
 //! 5. Troops and ships are paid. If there aren't enough coins, some of them leave. Armies that
@@ -51,8 +52,10 @@ pub fn output(kind: BuildingKind, size: BuildingSize) -> Stock {
         BuildingKind::IronMine => stock.iron = rare,
         BuildingKind::SulphurMine => stock.sulphur = rare,
         BuildingKind::OilWell => stock.oil = rare,
+        // These make something out of what the others deliver.
+        BuildingKind::PowderMill | BuildingKind::Ironworks => {}
         BuildingKind::Barracks
-        | BuildingKind::ArcheryRange
+        | BuildingKind::ArtilleryRange
         | BuildingKind::Stable
         | BuildingKind::Shipyard
         | BuildingKind::Fort => {}
@@ -65,10 +68,8 @@ impl TroopKind {
     pub fn pay(self) -> u64 {
         match self {
             Self::Militia => 1,
-            Self::Archers => 2,
-            Self::LightTroops => 3,
-            Self::LongArchers => 4,
-            Self::HeavyTroops => 5,
+            Self::Troops | Self::LightArtillery | Self::Artillery => 3,
+            Self::HeavyArtillery => 4,
             // Their horses eat too.
             Self::LightCavalry => 5,
             Self::HeavyCavalry => 7,
@@ -110,6 +111,7 @@ fn is_routine(event: &Event) -> bool {
         event,
         Event::DayBegan
             | Event::IncomeCame { .. }
+            | Event::FactoriesWorked { .. }
             | Event::UnitsPaid { .. }
             | Event::PopulationGrew { .. }
     )
@@ -126,6 +128,7 @@ impl Day {
         next.wear_down();
         next.finish_work();
         next.collect_income();
+        next.run_factories();
         next.suffer_sieges(self);
         next.use_supplies();
         next.pay_units();
@@ -214,7 +217,7 @@ impl Day {
         self.troops.retain(|it| it.members > 0);
         for building in &mut self.buildings {
             building.work = building.work.filter(|work| match work.order {
-                Order::Training { troop } => self.troops.iter().any(|it| it.id == troop),
+                Order::Training { troop, .. } => self.troops.iter().any(|it| it.id == troop),
                 Order::Ship { .. } => true,
             });
         }
@@ -288,6 +291,7 @@ mod tests {
             under_siege: false,
             fort: None,
             army: None,
+            rounds: None,
         });
         id
     }
@@ -375,14 +379,15 @@ mod tests {
 
     #[test]
     fn larger_buildings_deliver_more() {
+        let delivers = |kind: BuildingKind| !kind.is_military() && !kind.is_factory();
         for kind in BuildingKind::ALL {
             let amounts = kind.sizes().iter().map(|size| {
                 let stock = output(kind, *size);
                 stock.amounts().iter().map(|it| it.1).sum::<u64>()
             });
             let amounts: Vec<_> = amounts.collect();
-            assert!(kind.is_military() || amounts.is_sorted_by(|a, b| a < b));
-            assert_eq!(amounts[0] == 0, kind.is_military());
+            assert!(!delivers(kind) || amounts.is_sorted_by(|a, b| a < b));
+            assert_eq!(amounts[0] == 0, !delivers(kind));
         }
         let large = output(BuildingKind::Quarry, BuildingSize::Large);
         assert_eq!(large.in_words(), "1,000 stone");
@@ -409,14 +414,14 @@ mod tests {
         day.cities[0].population = 1_000;
         *coins(&mut day) = 0;
         let first = add_troop(&mut day, "One", TroopKind::Militia, 700);
-        let second = add_troop(&mut day, "Two", TroopKind::LightTroops, 200);
+        let second = add_troop(&mut day, "Two", TroopKind::Troops, 200);
         let third = add_troop(&mut day, "Three", TroopKind::LightCavalry, 10);
         add_ship(&mut day, "Swan", ShipKind::Frigate);
         let region = GROUND.region.unwrap();
         let barracks = day.build(BuildingKind::Barracks, SPOT, 0.0, region);
         let barracks = barracks.unwrap();
 
-        // 700 are for the first ones, and 300 are enough for 100 light troops.
+        // 700 are for the first ones, and 300 are enough for 100 troops.
         let next = day.next();
         assert_eq!(*coins(&mut next.clone()), 0);
         assert_eq!(next.troop(first).unwrap().members, 700);
@@ -432,9 +437,10 @@ mod tests {
         assert_eq!(news[3..], expected);
 
         // A building doesn't go on with a militia that has left.
-        day.countries[0].stock = Stock::filled(100_000);
+        day.countries[0].stock = Stock::START;
         let place = SPOT + 1.0;
-        day.train(first, barracks, Some(region), place).unwrap();
+        day.train(first, barracks, None, Some(region), place)
+            .unwrap();
         assert!(day.next().building(barracks).unwrap().work.is_some());
         day.cities[0].population = 1;
         *coins(&mut day) = 0;

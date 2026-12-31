@@ -7,6 +7,7 @@
 
 mod aim;
 mod alert;
+mod ammunition;
 mod armies;
 mod army_drop;
 mod battle;
@@ -44,6 +45,8 @@ mod day_menu;
 mod destroying;
 mod dialogs;
 mod dragging;
+mod factories;
+mod factory_part;
 mod flag;
 mod fleet_drop;
 mod footer;
@@ -83,6 +86,7 @@ mod recording;
 mod region_labels;
 mod region_naming;
 mod replay;
+mod resupplying;
 mod roadblocks;
 mod roads;
 mod rules;

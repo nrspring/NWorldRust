@@ -8,6 +8,9 @@
 //! attack. Whoever surrenders can't do anything else anymore. A unit stays entrenched until
 //! it moves, and `battle_earthworks.rs` shows that. Cavalry can't entrench.
 //!
+//! Everybody only has the ammunition that they have brought along (`ammunition.rs`). What is left of
+//! it after the battle is what they still have on the map of the world.
+//!
 //! The player always sees the battlefield from behind the side whose turn it is.
 //!
 //! `battle_combat.rs` has what comes of an attack. `battle.rs` saves all of this after every order, and
@@ -38,7 +41,7 @@ use crate::{
     aim::GOOD,
     battle::ForBattle,
     battle_clash::{Clash, Fighting, Party},
-    battle_combat::{self, ARM, Dice, Fighter, VOLLEYS, fight, forecast},
+    battle_combat::{self, ARM, Dice, Fighter, Weapon, fight, forecast},
     battle_lines::ways_out,
     battle_menu,
     battle_replay::{self, Film},
@@ -67,7 +70,7 @@ const MOVEMENT: f32 = 10.0;
 /// carry less than the others.
 fn pace(kind: Option<TroopKind>) -> f32 {
     match kind {
-        Some(TroopKind::LightTroops) => 1.5,
+        Some(TroopKind::Troops) => 1.5,
         Some(TroopKind::LightCavalry) => 1.25,
         _ => 1.0,
     }
@@ -393,8 +396,9 @@ pub struct Warrior {
     pub all: f32,
     /// How far they can shoot, if they can do that.
     pub shot: Option<f32>,
-    /// How many times they can still do that.
+    /// How many times they can still do that, and how many rounds they can carry.
     pub volleys: u32,
+    pub most: u32,
     has_fought: bool,
     pub is_entrenched: bool,
     /// Whether they have done anything since the battle began.
@@ -432,7 +436,8 @@ impl Warrior {
             left: left.map_or(all, |it| it.clamp(0.0, all)),
             all,
             shot: kind.and_then(battle_combat::shot),
-            volleys: saved.and_then(|it| it.volleys).unwrap_or(VOLLEYS),
+            volleys: saved.and_then(|it| it.volleys).unwrap_or(info.rounds),
+            most: kind.map_or(0, TroopKind::most_rounds),
             has_fought: saved.is_some_and(|it| it.has_fought),
             // In older files, cavalry can be entrenched.
             is_entrenched: can_entrench && saved.is_some_and(|it| it.is_entrenched),
@@ -472,7 +477,12 @@ impl Warrior {
         })
     }
 
-    /// How far they can shoot, as long as they have arrows.
+    /// What they shoot with, if they do that.
+    pub fn weapon(&self) -> Option<Weapon> {
+        self.kind.and_then(Weapon::of)
+    }
+
+    /// How far they can shoot, as long as they have ammunition.
     pub fn range(&self) -> Option<f32> {
         self.shot.filter(|_| self.volleys > 0)
     }
@@ -498,7 +508,7 @@ impl Warrior {
         self.is_entrenched = self.can_entrench && saved.is_entrenched;
         self.has_acted = saved.has_acted;
         self.has_surrendered = saved.has_surrendered;
-        self.volleys = saved.volleys.unwrap_or(VOLLEYS);
+        self.volleys = saved.volleys.unwrap_or(self.most);
         self.lost = 0;
         if let Some(members) = saved.members {
             // Those who have split off weren't killed.
@@ -773,8 +783,9 @@ fn attack(
         return;
     }
     turns.attacks += 1;
-    own.volleys -= u32::from(first.shoots_at(&second));
-    other.volleys -= u32::from(second.shoots_at(&first));
+    let shoots = [first.shoots_at(&second), second.shoots_at(&first)];
+    own.volleys -= u32::from(shoots[0].is_some());
+    other.volleys -= u32::from(shoots[1].is_some());
     let names = [own.name.clone(), other.name.clone()];
     own.lose(killed[0]);
     other.lose(killed[1]);
@@ -785,7 +796,6 @@ fn attack(
     );
     // They are done for this turn, and their buttons would be in front of what happens.
     turns.select(None);
-    let shoots = [first.shoots_at(&second), second.shoots_at(&first)];
     let [name, other_name] = names;
     let party = |number: usize, name: String, warrior: &Warrior| Party {
         figure: figures[number],
@@ -982,7 +992,7 @@ fn find_reach(
 }
 
 /// Puts a ring where a click would send the selected unit, or else around the unit itself. For
-/// archers, there is also a line that shows how far they could shoot from there. On an enemy, it
+/// those with guns, there is also a line that shows how far they could shoot from there. On an enemy, it
 /// says what would come of an attack.
 fn show_goal(
     mut turns: ResMut<Turns>,
@@ -1161,8 +1171,8 @@ enum Power {
     Move,
     /// Two crossed swords, if it can attack somebody from where it is.
     Fight,
-    /// How many times it can still shoot, if it is one of archers.
-    Arrows,
+    /// How many times it can still shoot, if it has any guns.
+    Rounds,
     /// How many of it were killed in the last attack.
     Loss,
 }
@@ -1187,8 +1197,8 @@ fn add_powers(
             let line = TextLayout::linebreak(LineBreak::NoWrap);
             let movement = (Power::Move, bold("", 13.0, BRASS), line, hidden());
             row.spawn((movement, Pickable::IGNORE));
-            let arrows = (Power::Arrows, bold("", 13.0, MUTED), line, hidden());
-            row.spawn((arrows, Pickable::IGNORE));
+            let rounds = (Power::Rounds, bold("", 13.0, MUTED), line, hidden());
+            row.spawn((rounds, Pickable::IGNORE));
             let loss = (Power::Loss, bold("", 13.0, WARNING), line, hidden());
             row.spawn((loss, Pickable::IGNORE));
             row.spawn((Power::Fight, hidden(), Pickable::IGNORE))
@@ -1198,7 +1208,7 @@ fn add_powers(
 }
 
 /// Only the side whose turn it is can do anything. What isn't possible isn't there. Everybody can
-/// see how many arrows archers have.
+/// see how much ammunition the others have.
 fn show_powers(
     turns: Res<Turns>,
     warriors: Query<&Warrior>,
@@ -1222,7 +1232,7 @@ fn show_powers(
             let is_shown = match power {
                 Power::Move => has_turn && warrior.left > 0.0,
                 Power::Fight => has_turn && warrior.has_target(warriors.iter()),
-                Power::Arrows => warrior.shot.is_some(),
+                Power::Rounds => warrior.shot.is_some(),
                 Power::Loss => warrior.lost > 0,
             };
             let display = match is_shown {
@@ -1234,8 +1244,8 @@ fn show_powers(
             }
             if let Some(mut words) = words {
                 words.set_if_neq(Text(match power {
-                    Power::Arrows if warrior.volleys == 0 => "No arrows".into(),
-                    Power::Arrows => format!("Arrows {}", warrior.volleys),
+                    Power::Rounds if warrior.volleys == 0 => "No ammunition".into(),
+                    Power::Rounds => format!("Rounds {}", warrior.volleys),
                     Power::Loss => format!("\u{2212}{}", grouped(warrior.lost.into())),
                     _ => format!("\u{2192} {}", warrior.left),
                 }));
@@ -1378,7 +1388,7 @@ pub mod tests {
         assert!(!is_open(&mut app));
         assert_eq!(turns(&app).countries(), [enemy, own]);
         assert_eq!(turns(&app).side().country, enemy);
-        select(&mut app, "500 archers");
+        select(&mut app, "500 light artillery");
         press_button(&mut app, Order::Entrench);
 
         leave_and_come_back(&mut app);
@@ -1543,19 +1553,22 @@ pub mod tests {
         assert!(!militia(&mut app).is_entrenched);
         press_button(&mut app, Order::EndTurn);
         // Nobody is close enough for an attack.
-        select(&mut app, "500 archers");
+        select(&mut app, "500 light artillery");
         press_on_map(&mut app, KeyCode::KeyF);
-        let archers = find(&mut app, "500 archers").1;
-        assert!(!archers.has_fought && archers.left > 0.0);
+        let cannons = find(&mut app, "500 light artillery").1;
+        assert!(!cannons.has_fought && cannons.left > 0.0);
         let trouble = turns(&app).trouble.as_deref();
-        assert_eq!(trouble, Some("500 archers: no enemy is close enough."));
+        assert_eq!(
+            trouble,
+            Some("500 light artillery: no enemy is close enough.")
+        );
     }
 
     #[test]
     fn everybody_sees_the_battle_from_their_own_side() {
         let folder = Folder::new("battle-views");
         let mut app = begun(&folder);
-        let names = ["1,000 militia", "500 archers"];
+        let names = ["1,000 militia", "500 light artillery"];
         let [own, enemy] = names.map(|it| find(&mut app, it).1.place);
         // Which of these two is closer to the player, after the view has turned.
         let is_own_in_front = |app: &mut App| {
@@ -1588,14 +1601,14 @@ pub mod tests {
     fn units_attack_whoever_is_close_enough() {
         let folder = Folder::new("battle-attack");
         let mut app = begun(&folder);
-        let names = ["1,000 militia", "100 light cavalry", "500 archers"];
-        let [militia, riders, archers] = names.map(|it| find(&mut app, it).0);
-        let enemy = warrior(&app, archers).place;
+        let names = ["1,000 militia", "100 light cavalry", "500 light artillery"];
+        let [militia, riders, cannons] = names.map(|it| find(&mut app, it).0);
+        let enemy = warrior(&app, cannons).place;
         put(&mut app, names[0], enemy - 3.0 * Vec2::X);
         select(&mut app, names[0]);
         press_button(&mut app, Order::Fight);
         app.update();
-        let [now, other] = [militia, archers].map(|it| warrior(&app, it));
+        let [now, other] = [militia, cannons].map(|it| warrior(&app, it));
         assert!(now.has_fought && now.left == 0.0 && !other.has_fought);
         let [left, others_left] = [&now, &other].map(|it| it.members.unwrap());
         assert!(left < 1_000 && others_left < 500, "{left} {others_left}");
@@ -1607,7 +1620,7 @@ pub mod tests {
         assert!(turns(&app).report.is_some());
         // Only once in a turn.
         press_on_map(&mut app, KeyCode::KeyF);
-        assert_eq!(warrior(&app, archers).members, Some(others_left));
+        assert_eq!(warrior(&app, cannons).members, Some(others_left));
 
         // Cavalry can still attack after it has moved.
         put(&mut app, names[1], enemy - 8.0 * Vec2::Y);
@@ -1632,9 +1645,9 @@ pub mod tests {
     fn a_battle_with_fights_gets_a_name() {
         let folder = Folder::new("battle-name");
         let mut app = begun(&folder);
-        let names = ["1,000 militia", "500 archers"];
-        let archers = find(&mut app, names[1]).1;
-        let (enemy, enemy_country) = (archers.place, archers.country);
+        let names = ["1,000 militia", "500 light artillery"];
+        let cannons = find(&mut app, names[1]).1;
+        let (enemy, enemy_country) = (cannons.place, cannons.country);
         put(&mut app, names[0], enemy - 3.0 * Vec2::X);
         select(&mut app, names[0]);
         press_button(&mut app, Order::Fight);
@@ -1761,22 +1774,22 @@ pub mod tests {
     }
 
     #[test]
-    fn archers_run_out_of_arrows() {
-        let folder = Folder::new("battle-arrows");
+    fn cannons_run_out_of_ammunition() {
+        let folder = Folder::new("battle-ammunition");
         let mut app = begun(&folder);
-        let names = ["1,000 militia", "500 archers"];
-        let [militia, archers] = names.map(|it| find(&mut app, it).0);
-        let place = warrior(&app, archers).place - 15.0 * Vec2::X;
+        let names = ["1,000 militia", "500 light artillery"];
+        let [militia, cannons] = names.map(|it| find(&mut app, it).0);
+        let place = warrior(&app, cannons).place - 15.0 * Vec2::X;
         put(&mut app, names[0], place);
-        for left in (0..VOLLEYS).rev() {
+        for left in (0..6).rev() {
             press_button(&mut app, Order::EndTurn);
             select(&mut app, names[1]);
             press_button(&mut app, Order::Fight);
             app.update();
-            assert_eq!(warrior(&app, archers).volleys, left);
+            assert_eq!(warrior(&app, cannons).volleys, left);
             press_button(&mut app, Order::EndTurn);
         }
-        let now = warrior(&app, archers);
+        let now = warrior(&app, cannons);
         assert_eq!(now.members, Some(500));
         assert_eq!(now.range(), None);
         let members = warrior(&app, militia).members;
@@ -1792,6 +1805,15 @@ pub mod tests {
         press_on_map(&mut app, KeyCode::Escape);
         let units = &day(&app).battles[0].units;
         assert!(units.iter().any(|it| it.volleys == Some(0)));
+        // After it, they still don't have any, and the others have everything.
+        let mut day = day(&app).clone();
+        day.end_battle(day.battles[0].region);
+        let left = |kind| {
+            let troop = day.troops.iter().find(|it| it.kind == kind);
+            troop.unwrap().rounds_left()
+        };
+        assert_eq!(left(TroopKind::LightArtillery), 0);
+        assert_eq!(left(TroopKind::Militia), 10);
     }
 
     #[test]
@@ -1799,8 +1821,8 @@ pub mod tests {
         let folder = Folder::new("battle-won");
         let mut app = begun(&folder);
         press_button(&mut app, Order::EndTurn);
-        select(&mut app, "500 archers");
-        let archers = find(&mut app, "500 archers").0;
+        select(&mut app, "500 light artillery");
+        let cannons = find(&mut app, "500 light artillery").0;
         let outcome = |app: &mut App| {
             let world = app.world_mut();
             let mut warriors = world.query::<&Warrior>();
@@ -1815,11 +1837,11 @@ pub mod tests {
         };
         // The first time, it is only a question.
         surrender(&mut app);
-        assert!(!warrior(&app, archers).is_out());
+        assert!(!warrior(&app, cannons).is_out());
         assert_eq!(outcome(&mut app), None);
         surrender(&mut app);
-        assert!(warrior(&app, archers).is_out());
-        let is_hidden = app.world().get::<Visibility>(archers) == Some(&Visibility::Hidden);
+        assert!(warrior(&app, cannons).is_out());
+        let is_hidden = app.world().get::<Visibility>(cannons) == Some(&Visibility::Hidden);
         assert!(is_hidden);
         let won = Some("Aldoria has won the battle".to_owned());
         assert_eq!(outcome(&mut app), won);
@@ -1860,15 +1882,15 @@ pub mod tests {
         let movement = |it: &str| Some(format!("\u{2192} {it}"));
         assert_eq!(shown(&mut app, "1,000 militia"), (movement("10"), false));
         // The swords are only there if somebody can be attacked.
-        let archers = find(&mut app, "500 archers").1.place;
-        put(&mut app, "1,000 militia", archers - 3.0 * Vec2::X);
-        put(&mut app, "100 light cavalry", archers - 3.5 * Vec2::Y);
+        let cannons = find(&mut app, "500 light artillery").1.place;
+        put(&mut app, "1,000 militia", cannons - 3.0 * Vec2::X);
+        put(&mut app, "100 light cavalry", cannons - 3.5 * Vec2::Y);
         app.update();
         assert_eq!(shown(&mut app, "1,000 militia"), (movement("10"), true));
         assert_eq!(shown(&mut app, "100 light cavalry"), (movement("25"), true));
         // Individuals only move, and it isn't the turn of the others.
         assert_eq!(shown(&mut app, "Mara Voss"), (movement("10"), false));
-        assert_eq!(shown(&mut app, "500 archers"), (None, false));
+        assert_eq!(shown(&mut app, "500 light artillery"), (None, false));
 
         // Too far away, but they may be able to go on.
         select(&mut app, "100 light cavalry");
@@ -1883,7 +1905,10 @@ pub mod tests {
         assert_eq!(shown(&mut app, "1,000 militia"), (None, false));
         press_button(&mut app, Order::EndTurn);
         app.update();
-        assert_eq!(shown(&mut app, "500 archers"), (movement("10"), true));
+        assert_eq!(
+            shown(&mut app, "500 light artillery"),
+            (movement("15"), true)
+        );
         assert_eq!(shown(&mut app, "100 light cavalry"), (None, false));
     }
 
@@ -1898,8 +1923,8 @@ pub mod tests {
         assert!(words(&mut app).contains("Aldoria: your turn Round 1"));
         press_button(&mut app, Order::EndTurn);
         assert!(words(&mut app).contains("Borduria: your turn Round 1"));
-        select(&mut app, "500 archers");
-        assert!(words(&mut app).contains("10 of 10 movement left"));
+        select(&mut app, "500 light artillery");
+        assert!(words(&mut app).contains("15 of 15 movement left"));
 
         // The Escape key is for the unit first. After the battle, everything is as before.
         press_on_map(&mut app, KeyCode::Escape);
@@ -1919,13 +1944,13 @@ pub mod tests {
         select(&mut app, "100 light cavalry");
         go(&mut app, Vec2::X, 5.0);
         press_button(&mut app, Order::EndTurn);
-        select(&mut app, "500 archers");
+        select(&mut app, "500 light artillery");
         press_button(&mut app, Order::Entrench);
         let names = [
             "1,000 militia",
             "100 light cavalry",
             "Mara Voss",
-            "500 archers",
+            "500 light artillery",
         ];
         let all = |app: &mut App| names.map(|it| find(app, it).1);
         let before = all(&mut app);
@@ -1943,7 +1968,7 @@ pub mod tests {
         game.change(|day| {
             let country = day.countries[1].id;
             let place = day.troops.last().unwrap().place;
-            add_troop(day, "Late", TroopKind::HeavyTroops, 200);
+            add_troop(day, "Late", TroopKind::Troops, 200);
             let troop = day.troops.last_mut().unwrap();
             (troop.country, troop.place) = (country, place);
             Ok(())
@@ -1960,7 +1985,7 @@ pub mod tests {
             assert_eq!(now.has_fought, before.has_fought);
             assert_eq!(now.is_entrenched, before.is_entrenched);
         }
-        let late = find(&mut app, "200 heavy troops").1;
+        let late = find(&mut app, "200 troops").1;
         assert_eq!(late.left, late.all);
         for other in all(&mut app) {
             assert!(late.place.distance(other.place) > 1.0);
@@ -1968,17 +1993,18 @@ pub mod tests {
     }
 
     #[test]
-    fn light_units_are_faster_and_long_archers_shoot_further() {
+    fn some_are_faster_and_some_shoot_farther() {
         let (day, _) = met();
         let warrior = |kind| Warrior::new(&day.units().next().unwrap(), kind, "", Vec2::ZERO, None);
         let all = |kind| warrior(Some(kind)).all;
         assert_eq!(all(TroopKind::Militia), 10.0);
-        assert_eq!(all(TroopKind::LightTroops), 15.0);
+        assert_eq!(all(TroopKind::Troops), 15.0);
         assert_eq!(all(TroopKind::LightCavalry), 12.5);
         let shot = |kind| warrior(Some(kind)).shot;
-        assert_eq!(shot(TroopKind::LightTroops), None);
+        assert_eq!(shot(TroopKind::HeavyCavalry), None);
+        assert!(shot(TroopKind::LightArtillery) > shot(TroopKind::Troops));
         assert_eq!(warrior(None).shot, None);
-        assert!(shot(TroopKind::LongArchers) > shot(TroopKind::Archers));
+        assert!(shot(TroopKind::Artillery) > shot(TroopKind::LightArtillery));
 
         // They were slower in battles that began before that. Only those who moved had less left.
         let info = day.units().next().unwrap();
@@ -1995,21 +2021,22 @@ pub mod tests {
                 part_of: None,
                 has_acted,
             };
-            let kind = Some(TroopKind::LightTroops);
+            let kind = Some(TroopKind::Troops);
             Warrior::new(&info, kind, "", Vec2::ZERO, Some(&saved)).left
         };
         assert_eq!([false, true].map(left), [15.0, 10.0]);
     }
 
     #[test]
-    fn it_shows_whom_archers_can_hit() {
-        let folder = Folder::new("battle-archers");
+    fn it_shows_whom_somebody_can_hit() {
+        let folder = Folder::new("battle-range");
         let mut app = begun(&folder);
         let firing = |app: &App| app.world().resource::<FiringRange>().0;
         select(&mut app, "1,000 militia");
-        assert_eq!(firing(&app), None);
+        assert_eq!(firing(&app).map(|it| it.1), Some(8.0));
         press_button(&mut app, Order::EndTurn);
-        let (_, archers) = find(&mut app, "500 archers");
+        assert_eq!(firing(&app), None);
+        let (_, cannons) = find(&mut app, "500 light artillery");
         let (figure, _) = find(&mut app, "1,000 militia");
         let sign = |app: &mut App| {
             let world = app.world_mut();
@@ -2019,10 +2046,10 @@ pub mod tests {
         };
         for (distance, is_target) in [(19.0, true), (21.0, false)] {
             let mut militia = app.world_mut().get_mut::<Warrior>(figure).unwrap();
-            militia.place = archers.place - distance * Vec2::X;
-            select(&mut app, "500 archers");
+            militia.place = cannons.place - distance * Vec2::X;
+            select(&mut app, "500 light artillery");
             app.update();
-            assert_eq!(firing(&app), Some((archers.place, 20.0)));
+            assert_eq!(firing(&app), Some((cannons.place, 20.0)));
             assert_eq!(sign(&mut app).contains("In range"), is_target);
         }
         press_on_map(&mut app, KeyCode::Escape);

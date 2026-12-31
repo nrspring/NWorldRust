@@ -145,7 +145,7 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].0, found[0].1.place), (figure, militia.place));
         // Their front is on the side of the enemy.
-        let enemy = find(&mut app, "500 archers").1.place;
+        let enemy = find(&mut app, "500 light artillery").1.place;
         let ahead = Vec2::from_angle(found[0].1.heading - PI / 2.0);
         assert!(ahead.dot((enemy - militia.place).normalize()) > 0.99);
         assert_eq!(
@@ -164,7 +164,7 @@ mod tests {
 
         // Nothing of them stays when the player leaves the battle.
         press_button(&mut app, Order::EndTurn);
-        select(&mut app, "500 archers");
+        select(&mut app, "500 light artillery");
         press_button(&mut app, Order::Entrench);
         app.update();
         assert_eq!(works(&mut app).len(), 1);

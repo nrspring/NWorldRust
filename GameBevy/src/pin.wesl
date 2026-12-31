@@ -62,9 +62,29 @@ fn sword(place: vec2<f32>) -> f32 {
     return min(blade, min(guard, grip));
 }
 
-fn target_rings(place: vec2<f32>) -> f32 {
-    let far = length(place);
-    return min(abs(far - 0.74) - 0.17, far - 0.3);
+// It points up a little, and there is a gap between its wheel and its barrel.
+fn cannon(place: vec2<f32>) -> f32 {
+    let far = length(place - vec2<f32>(-0.18, -0.42));
+    let wheel = min(abs(far - 0.38) - 0.12, far - 0.13);
+    let offset = place - vec2<f32>(-0.05, 0.22);
+    let along = vec2<f32>(0.94 * offset.x + 0.34 * offset.y, 0.94 * offset.y - 0.34 * offset.x);
+    let barrel = box(along, vec2<f32>(0.18, 0.0), vec2<f32>(0.78, 0.2 - 0.05 * along.x));
+    let breech = length(along + vec2<f32>(0.62, 0.0)) - 0.29;
+    return min(wheel, max(min(barrel, breech), 0.6 - far));
+}
+
+fn keg(place: vec2<f32>) -> f32 {
+    let body = max(abs(place.y) - 0.9, abs(place.x) + 0.24 * place.y * place.y - 0.76);
+    return max(body, 0.08 - abs(abs(place.y) - 0.44));
+}
+
+fn anvil(place: vec2<f32>) -> f32 {
+    let top = box(place, vec2<f32>(0.24, 0.38), vec2<f32>(0.64, 0.24));
+    let horn = max(max(place.y - 0.62, place.x + 0.35),
+        0.8 * (0.62 - place.y) - 0.6 * (place.x + 1.0));
+    let waist = box(place, vec2<f32>(0.14, -0.1), vec2<f32>(0.3, 0.4));
+    let foot = box(place, vec2<f32>(0.14, -0.6), vec2<f32>(0.64, 0.2));
+    return min(min(top, horn), min(waist, foot));
 }
 
 fn horseshoe(place: vec2<f32>) -> f32 {
@@ -102,9 +122,11 @@ fn sign_at(place: vec2<f32>) -> f32 {
         case 3u: { return 0.78 * abs(place.x) + 0.62 * abs(place.y) - 0.58; }
         case 4u: { return drop(place); }
         case 5u: { return sword(place); }
-        case 6u: { return target_rings(place); }
+        case 6u: { return cannon(place); }
         case 7u: { return horseshoe(place); }
         case 8u: { return anchor(place); }
+        case 10u: { return keg(place); }
+        case 11u: { return anvil(place); }
         default: { return tower(place); }
     }
 }

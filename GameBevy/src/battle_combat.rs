@@ -8,6 +8,10 @@
 //!
 //! If that was all, luck would make no difference among a thousand people, and the larger unit
 //! would always win. So each side also has some luck as a whole, good or bad, in every attack.
+//!
+//! Muskets don't shoot very far, but cannons do. Every shot takes one of the rounds that a unit has
+//! brought along (`ammunition.rs`). Those who are shot at shoot back if they can, which takes one
+//! too. Whoever has none left can only fight hand-to-hand.
 
 use bevy::math::Vec2;
 
@@ -16,18 +20,11 @@ use crate::{ids, troops::TroopKind, units::Means};
 /// How far away an enemy can be who is attacked hand-to-hand, from middle to middle, in map pixels.
 pub const ARM: f32 = 4.0;
 
-/// How many times archers can shoot in a battle. When others shoot at them, they also use one up if
-/// they shoot back.
-pub const VOLLEYS: u32 = 6;
-
-/// How good the chance is to hit somebody with an arrow, before anything else counts.
-const ARROW: f32 = 0.12;
-
 /// How much better the chances of those are who are attacked hand-to-hand.
 const DEFENSE: f32 = 1.2;
 
 /// How much of the chances is left against heavy armor, against those behind earthworks, for
-/// riders in front of the stakes of these, and for arrows that fly into the woods.
+/// riders in front of the stakes of these, and for shots into the woods.
 const ARMOR: f32 = 0.5;
 const EARTHWORKS: f32 = 0.5;
 const STAKES: f32 = 0.5;
@@ -46,23 +43,47 @@ const ON_FOOT: f32 = 0.75;
 /// of all attacks, the difference is less than half of that.
 const LUCK: f32 = 0.9;
 
-/// How far somebody can shoot, in map pixels. When a battle begins, the front rows are about 48 of
-/// them apart.
-pub fn shot(kind: TroopKind) -> Option<f32> {
-    match kind {
-        TroopKind::Archers => Some(20.0),
-        TroopKind::LongArchers => Some(30.0),
-        _ => None,
+/// What somebody shoots with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weapon {
+    Musket,
+    Cannon,
+}
+
+impl Weapon {
+    /// Cavalry only has sabres.
+    pub fn of(kind: TroopKind) -> Option<Self> {
+        match kind {
+            TroopKind::Militia | TroopKind::Troops => Some(Self::Musket),
+            _ if kind.is_artillery() => Some(Self::Cannon),
+            _ => None,
+        }
     }
+}
+
+/// How far somebody can shoot, in map pixels, and how good the chance of each of them is to kill
+/// somebody that way. When a battle begins, the front rows are about 48 of them apart.
+fn gun(kind: TroopKind) -> Option<(f32, f32)> {
+    match kind {
+        TroopKind::Militia => Some((8.0, 0.07)),
+        TroopKind::Troops => Some((8.0, 0.12)),
+        TroopKind::LightArtillery => Some((20.0, 0.18)),
+        TroopKind::Artillery => Some((30.0, 0.18)),
+        TroopKind::HeavyArtillery => Some((20.0, 0.40)),
+        TroopKind::LightCavalry | TroopKind::HeavyCavalry => None,
+    }
+}
+
+pub fn shot(kind: TroopKind) -> Option<f32> {
+    gun(kind).map(|it| it.0)
 }
 
 /// How good the chance of each of them is to kill somebody hand-to-hand.
 fn blow(kind: TroopKind) -> f32 {
     match kind {
         TroopKind::Militia => 0.10,
-        TroopKind::LightTroops => 0.20,
-        TroopKind::HeavyTroops => 0.25,
-        TroopKind::Archers | TroopKind::LongArchers => 0.06,
+        TroopKind::Troops => 0.20,
+        TroopKind::LightArtillery | TroopKind::Artillery | TroopKind::HeavyArtillery => 0.06,
         TroopKind::LightCavalry => 0.25,
         TroopKind::HeavyCavalry => 0.35,
     }
@@ -78,7 +99,7 @@ pub struct Fighter {
     pub kind: TroopKind,
     pub members: u32,
     pub place: Vec2,
-    /// How many times they can still shoot.
+    /// How many rounds they have left.
     pub volleys: u32,
     pub is_entrenched: bool,
     pub is_in_woods: bool,
@@ -91,10 +112,11 @@ impl Fighter {
         shot.map_or(ARM, |it| it.max(ARM))
     }
 
-    /// Whether they shoot if there is a fight with these others.
-    pub fn shoots_at(&self, other: &Self) -> bool {
+    /// What they shoot with if there is a fight with these others, if they do.
+    pub fn shoots_at(&self, other: &Self) -> Option<Weapon> {
         let distance = self.place.distance(other.place);
-        distance > ARM && distance <= self.reach()
+        let is_far = distance > ARM && distance <= self.reach();
+        Weapon::of(self.kind).filter(|_| is_far)
     }
 
     /// Whether they are riders who can charge these others.
@@ -118,8 +140,11 @@ impl Fighter {
             return 0.0;
         }
         let is_shot = distance > ARM;
-        let mut chance = if is_shot { ARROW } else { blow(self.kind) };
-        // Arrows fly just as well in both directions.
+        let mut chance = match gun(self.kind) {
+            Some((_, chance)) if is_shot => chance,
+            _ => blow(self.kind),
+        };
+        // Nobody has an advantage from afar.
         if is_defending && !is_shot {
             chance *= DEFENSE;
         }
@@ -132,7 +157,7 @@ impl Fighter {
                 _ => 1.0,
             };
         }
-        if matches!(other.kind, TroopKind::HeavyTroops | TroopKind::HeavyCavalry) {
+        if other.kind == TroopKind::HeavyCavalry {
             chance *= ARMOR;
         }
         if other.is_entrenched {
@@ -203,7 +228,7 @@ mod tests {
             kind,
             members,
             place: Vec2::new(x, 0.0),
-            volleys: VOLLEYS,
+            volleys: 6,
             is_entrenched: false,
             is_in_woods: false,
         }
@@ -214,8 +239,8 @@ mod tests {
         let mut dice = Dice(1);
         let mut wins = 0;
         for _ in 0..1_000 {
-            let mut large = fighter(TroopKind::LightTroops, 1_000, 0.0);
-            let mut small = fighter(TroopKind::LightTroops, 800, 2.0);
+            let mut large = fighter(TroopKind::Troops, 1_000, 0.0);
+            let mut small = fighter(TroopKind::Troops, 800, 2.0);
             // They attack in turns until nobody is left on one side.
             while large.members > 0 && small.members > 0 {
                 let [a, b] = fight([&large, &small], &mut dice);
@@ -245,13 +270,13 @@ mod tests {
     #[test]
     fn what_protects_somebody_makes_a_difference() {
         let chance = |from: &Fighter, to: &Fighter| from.chance(to, false);
-        let archers = fighter(TroopKind::Archers, 100, 0.0);
+        let cannons = fighter(TroopKind::LightArtillery, 100, 0.0);
         let mut target = fighter(TroopKind::Militia, 100, 15.0);
-        let open = chance(&archers, &target);
+        let open = chance(&cannons, &target);
         target.is_in_woods = true;
-        assert_eq!(chance(&archers, &target), WOODS * open);
+        assert_eq!(chance(&cannons, &target), WOODS * open);
         target.is_entrenched = true;
-        assert_eq!(chance(&archers, &target), WOODS * EARTHWORKS * open);
+        assert_eq!(chance(&cannons, &target), WOODS * EARTHWORKS * open);
 
         // Hand-to-hand, woods don't help. The stakes are only for riders.
         target.place.x = 2.0;
@@ -260,10 +285,14 @@ mod tests {
             let own = fighter(kind, 100, 0.0);
             chance(&own, &target) / blow(kind)
         };
-        assert_eq!(share(TroopKind::LightTroops), EARTHWORKS);
+        assert_eq!(share(TroopKind::Troops), EARTHWORKS);
         assert_eq!(share(TroopKind::LightCavalry), EARTHWORKS * STAKES);
-        let heavy = fighter(TroopKind::HeavyTroops, 100, 2.0);
-        assert_eq!(chance(&archers, &heavy), ARMOR * blow(TroopKind::Archers));
+        let riders = fighter(TroopKind::LightCavalry, 100, 0.0);
+        let heavy = fighter(TroopKind::HeavyCavalry, 100, 2.0);
+        assert_eq!(
+            chance(&riders, &heavy),
+            ARMOR * blow(TroopKind::LightCavalry)
+        );
     }
 
     #[test]
@@ -273,16 +302,16 @@ mod tests {
             forecast([own, other]).map(|(least, most)| (least + most) / 2)
         };
         let riders = fighter(TroopKind::LightCavalry, 300, 0.0);
-        let mut troops = fighter(TroopKind::LightTroops, 1_000, 2.0);
+        let mut troops = fighter(TroopKind::Troops, 1_000, 2.0);
         assert_eq!(usual(&riders, &troops), [36, 150]);
-        // Heavy cavalry does that to heavy troops too.
+        // Heavy cavalry is even worse.
         let half = |kind| fighter(kind, 500, 0.0);
-        let [own, others] = [TroopKind::HeavyCavalry, TroopKind::HeavyTroops].map(half);
+        let [own, others] = [TroopKind::HeavyCavalry, TroopKind::Troops].map(half);
         let [lost, killed] = usual(&own, &others);
         assert!(killed > 4 * lost, "{killed} {lost}");
 
         // On foot, it is no good idea to attack them there, but not as bad as being attacked.
-        let equal = [TroopKind::LightTroops, TroopKind::LightCavalry].map(half);
+        let equal = [TroopKind::Troops, TroopKind::LightCavalry].map(half);
         assert_eq!(usual(&equal[0], &equal[1]), [225, 75]);
         assert_eq!(usual(&equal[1], &equal[0]), [60, 250]);
         let from_cover = Fighter {
@@ -290,10 +319,10 @@ mod tests {
             ..equal[0]
         };
         assert_eq!(usual(&from_cover, &equal[1]), [150, 100]);
-        // Arrows have nothing to do with that.
-        let mut archers = half(TroopKind::Archers);
-        archers.place.x = 15.0;
-        assert_eq!(usual(&archers, &equal[1]), [0, 60]);
+        // Shots have nothing to do with that.
+        let mut cannons = half(TroopKind::LightArtillery);
+        cannons.place.x = 15.0;
+        assert_eq!(usual(&cannons, &equal[1]), [0, 90]);
         // Neither earthworks nor woods are good for a charge.
         troops.is_in_woods = true;
         let [lost, killed] = usual(&riders, &troops);
@@ -304,29 +333,41 @@ mod tests {
     }
 
     #[test]
-    fn only_archers_can_do_something_from_afar() {
+    fn cannons_shoot_farther_than_muskets() {
         let mut dice = Dice(3);
-        let archers = fighter(TroopKind::LongArchers, 1_000, 0.0);
-        let troops = fighter(TroopKind::LightTroops, 1_000, 25.0);
-        let [own, others] = fight([&archers, &troops], &mut dice);
+        let cannons = fighter(TroopKind::Artillery, 1_000, 0.0);
+        let troops = fighter(TroopKind::Troops, 1_000, 25.0);
+        let [own, others] = fight([&cannons, &troops], &mut dice);
         assert!(own == 0 && others > 0);
-        assert_eq!(fight([&troops, &archers], &mut dice)[1], 0);
+        assert_eq!(fight([&troops, &cannons], &mut dice)[1], 0);
         // Others who can shoot as far shoot back.
-        let others = fighter(TroopKind::LongArchers, 1_000, 25.0);
-        assert!(fight([&archers, &others], &mut dice)[0] > 0);
-        let [own, killed] = forecast([&archers, &others]);
+        let others = fighter(TroopKind::Artillery, 1_000, 25.0);
+        assert!(fight([&cannons, &others], &mut dice)[0] > 0);
+        let [own, killed] = forecast([&cannons, &others]);
         assert_eq!(own, killed);
-        let short = fighter(TroopKind::Archers, 1_000, 25.0);
-        assert_eq!(fight([&archers, &short], &mut dice)[0], 0);
-        // Without arrows, they can do nothing.
+        let short = fighter(TroopKind::LightArtillery, 1_000, 25.0);
+        assert_eq!(fight([&cannons, &short], &mut dice)[0], 0);
+        // Without ammunition, they can do nothing.
         let empty = Fighter {
             volleys: 0,
-            ..archers
+            ..cannons
         };
         assert_eq!(forecast([&empty, &troops]), [(0, 0); 2]);
+        // Muskets are only good for a short distance, but heavy cannons are worse for the others
+        // than all of them.
+        let near = |kind| fighter(kind, 100, 32.0);
+        let killed = |kind| forecast([&near(kind), &troops])[1].0;
+        assert_eq!(
+            near(TroopKind::Militia).shoots_at(&troops),
+            Some(Weapon::Musket)
+        );
+        assert_eq!(near(TroopKind::HeavyCavalry).shoots_at(&troops), None);
+        assert!(killed(TroopKind::Militia) < killed(TroopKind::Troops));
+        assert!(killed(TroopKind::Troops) < killed(TroopKind::LightArtillery));
+        assert!(2 * killed(TroopKind::LightArtillery) < killed(TroopKind::HeavyArtillery));
         // Nobody kills more than there are.
         let few = fighter(TroopKind::Militia, 3, 2.0);
-        assert!(fight([&archers, &few], &mut dice)[1] <= 3);
-        assert!(forecast([&archers, &few])[1].1 <= 3);
+        assert!(fight([&cannons, &few], &mut dice)[1] <= 3);
+        assert!(forecast([&cannons, &few])[1].1 <= 3);
     }
 }

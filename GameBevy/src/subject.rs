@@ -26,6 +26,8 @@ pub struct About<'a> {
     pub facts: Vec<Fact>,
     /// Why it doesn't do what it is there for. That matters even more.
     pub trouble: Option<&'static str>,
+    /// How much ammunition it has, in percent, if the player could give it more.
+    pub short_of: Option<u32>,
     /// Whether it is under siege. Individuals never are, and neither are ships. Of the buildings,
     /// only forts can be.
     pub is_besieged: bool,
@@ -42,17 +44,20 @@ impl Subject {
                     country: day.country_by(city.country),
                     facts: vec![("Population", grouped(city.population.into()))],
                     trouble: None,
+                    short_of: None,
                     is_besieged: city.under_siege,
                 }
             }
             Self::Unit(unit) => {
                 let info = day.unit(unit)?;
                 let moves = ("Moves left today", info.moves_left());
+                let is_ours = Some(info.country) == day.player;
                 About {
                     name: info.name,
                     country: day.country_by(info.country),
                     facts: facts_about(day, unit, moves)?,
                     trouble: None,
+                    short_of: day.ammunition_of(unit).filter(|it| *it < 100 && is_ours),
                     is_besieged: info.is_besieged,
                 }
             }
@@ -73,6 +78,7 @@ impl Subject {
                     country: day.owner_of(building.region),
                     facts: first.into_iter().chain([size]).collect(),
                     trouble,
+                    short_of: None,
                     is_besieged: building.siege.is_some(),
                 }
             }
@@ -141,7 +147,11 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
             let city = troop.city.and_then(|it| day.city(it));
             let city = city.map(|it| ("Raised in", it.name.clone()));
             let pay = pay_fact(day, troop.pay());
-            [members, moves, pay].into_iter().chain(city).collect()
+            let most = troop.kind.most_rounds();
+            let rounds = format!("{} of {most} rounds", troop.rounds_left());
+            let rounds = (most > 0).then_some(("Ammunition", rounds));
+            let facts = [members, moves].into_iter().chain(rounds);
+            facts.chain([pay]).chain(city).collect()
         }
         Unit::Army(id) if day.army(id)?.at_sea => {
             let pay = day.ships_of(id).map(|it| it.kind.pay()).sum();
@@ -166,7 +176,13 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
                 Means::Horse => "Only on roads",
                 Means::Land | Means::Water(_) => "Yes",
             };
-            vec![people, moves, pay, ("Through woods", woods.into())]
+            let ammunition = day
+                .ammunition_of(unit)
+                .map(|it| ("Ammunition", format!("{it}%")));
+            let facts = [people, moves].into_iter().chain(ammunition);
+            facts
+                .chain([pay, ("Through woods", woods.into())])
+                .collect()
         }
         Unit::Ship(id) => {
             let ship = day.ships.iter().find(|it| it.id == id)?;

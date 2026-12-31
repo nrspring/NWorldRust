@@ -153,8 +153,8 @@ mod tests {
                 Step::DropArmy,
                 [
                     "Drop an army",
-                    "1,000 light troops, 500 heavy troops\n300 light cavalry, 100 heavy cavalry\n\
-                     500 archers, 200 long archers",
+                    "1,000 troops, 500 militia\n300 light cavalry, 100 heavy cavalry\n\
+                     200 light artillery, 200 artillery\n100 heavy artillery",
                 ],
             ),
             (

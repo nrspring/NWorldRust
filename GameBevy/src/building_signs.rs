@@ -88,7 +88,7 @@ enum Message {
         is_alert: bool,
     },
     Busy {
-        /// For example "Light troops" and "3 days".
+        /// For example "Troops" and "3 days".
         what: &'static str,
         left: String,
         /// How much of it is done, from 0 to 1.
@@ -549,10 +549,10 @@ mod tests {
             let place = Vec2::new(30.0, 100.0);
             let barracks = day.build(BuildingKind::Barracks, place, 3.0, region.unwrap())?;
             let militia = day.raise_militia(day.cities[0].id, 150, SPOT)?;
-            day.train(militia, barracks, region, SPOT)
+            day.train(militia, barracks, None, region, SPOT)
         });
         let id = day(&app).buildings[0].id;
-        let words = |left: &str| vec![(id, vec!["Light troops".to_owned(), left.into()])];
+        let words = |left: &str| vec![(id, vec!["Troops".to_owned(), left.into()])];
         assert_eq!(signs(&mut app), words("2 days"));
         let next = |app: &mut App| {
             app.world_mut().resource_mut::<Game>().end_day().unwrap();

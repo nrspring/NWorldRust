@@ -5,7 +5,8 @@
 use crate::stock::Stock;
 
 /// While this is on, raising, training and building are free and done at once, and troops and ships
-/// don't have to be paid. Turn it off to have the real rules back.
+/// don't have to be paid. Ammunition still comes from the stock of a country, because it would make
+/// no difference otherwise. Turn it off to have the real rules back.
 const TESTING: bool = true;
 
 /// What it says instead of costs and times.

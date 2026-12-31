@@ -899,7 +899,7 @@ mod tests {
         select(&mut app, "1,000 militia");
         let goal = go(&mut app, Vec2::X, 4.0);
         press_button(&mut app, Order::EndTurn);
-        select(&mut app, "500 archers");
+        select(&mut app, "500 light artillery");
         press_button(&mut app, Order::Entrench);
         app.world_mut().resource_mut::<Next>().0 = Some(Change::End);
         app.update();
@@ -928,7 +928,7 @@ mod tests {
         assert!(app.world().get::<Walk>(figure).is_some());
         let expected = [
             "Aldoria ends its turn",
-            "500 archers entrench",
+            "500 light artillery entrench",
             "The battle is over",
             "The battle is over",
         ];

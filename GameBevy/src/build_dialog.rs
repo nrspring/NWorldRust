@@ -82,14 +82,14 @@ enum Item {
 
 /// All of them, together with those that are like them. Two groups are next to each other if there
 /// is enough room for that, and then every row has the same number of items.
-const GROUPS: [(&str, &[Item]); 4] = [
+const GROUPS: [(&str, &[Item]); 5] = [
     ("Transport", &[Item::Road, Item::Path, Item::Bridge]),
     ("Population", &[Item::City, Item::Individual]),
     (
         "Military",
         &[
             Item::Building(BuildingKind::Barracks),
-            Item::Building(BuildingKind::ArcheryRange),
+            Item::Building(BuildingKind::ArtilleryRange),
             Item::Building(BuildingKind::Stable),
             Item::Building(BuildingKind::Shipyard),
             Item::Building(BuildingKind::Fort),
@@ -103,6 +103,13 @@ const GROUPS: [(&str, &[Item]); 4] = [
             Item::Building(BuildingKind::IronMine),
             Item::Building(BuildingKind::SulphurMine),
             Item::Building(BuildingKind::OilWell),
+        ],
+    ),
+    (
+        "Factories",
+        &[
+            Item::Building(BuildingKind::PowderMill),
+            Item::Building(BuildingKind::Ironworks),
         ],
     ),
 ];
@@ -136,8 +143,10 @@ impl Item {
                 BuildingKind::IronMine => "Goes where there is iron in the ground",
                 BuildingKind::SulphurMine => "Goes where there is sulphur in the ground",
                 BuildingKind::OilWell => "Goes where there is oil, but not at sea",
+                BuildingKind::PowderMill => "Makes gunpowder of sulphur and wood",
+                BuildingKind::Ironworks => "Makes cannons, bullets and balls of iron",
                 BuildingKind::Barracks => "For foot troops, in one of your own regions",
-                BuildingKind::ArcheryRange => "For archers, in one of your own regions",
+                BuildingKind::ArtilleryRange => "For artillery, in one of your own regions",
                 BuildingKind::Stable => "For cavalry, in one of your own regions",
                 BuildingKind::Shipyard => "For ships, on the coast of your own regions",
                 BuildingKind::Fort => "Keeps troops safe, in one of your own regions",

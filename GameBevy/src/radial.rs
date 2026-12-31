@@ -41,6 +41,7 @@ use crate::{
     moves::{self, MovesPlugin, Travel, Travels},
     people::{self, Figures},
     reach::Goal,
+    resupplying,
     signs::{self, Plate},
     subject::{About, Subject},
     subject_dialog::{self, SubjectDialogPlugin},
@@ -418,7 +419,8 @@ fn spawn_labels(
 }
 
 fn fill_layer(layer: &mut ChildSpawnerCommands, about: About) {
-    let count = 3 + usize::from(about.country.is_some());
+    let extra = [about.country.is_some(), about.short_of.is_some()];
+    let count = 3 + extra.into_iter().filter(|it| *it).count();
     spawn_ring(layer, count);
     spawn_label(layer, 0, BRASS, |label| {
         label.spawn((bold(about.name, 15.0, PAPER), single_line()));
@@ -447,6 +449,11 @@ fn fill_layer(layer: &mut ChildSpawnerCommands, about: About) {
             label.spawn(small_flag(country.color, 11.0));
             label.spawn((bold(country.name.clone(), 13.0, PAPER), single_line()));
         });
+    }
+    // It is only there for units, and all of them belong to a country.
+    if let Some(left) = about.short_of {
+        let words = format!("Resupply  \u{b7}  {left}%");
+        spawn_button(layer, count - 1, &words).observe(resupply);
     }
 }
 
@@ -545,6 +552,12 @@ pub fn spawn_label(
             Visibility::Hidden,
         ))
         .with_children(fill);
+}
+
+fn resupply(_: On<Activate>, selected: Res<Selected>, mut commands: Commands) {
+    if let Some(Subject::Unit(unit)) = selected.0 {
+        commands.run_system_cached_with(resupplying::resupply_on_map, unit);
+    }
 }
 
 fn open_dialog(_: On<Activate>, game: Res<Game>, selected: Res<Selected>, mut commands: Commands) {

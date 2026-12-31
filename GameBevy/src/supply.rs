@@ -5,6 +5,9 @@
 //! doesn't have to go on to the city itself, and in the region of a city there is no need for a
 //! road.
 //!
+//! Factories get what they need and deliver what they make in the same way, and so do units that are
+//! resupplied (`ammunition.rs`), wherever they are.
+//!
 //! Buildings for military units don't take anything from the land, so they don't need that. But
 //! every building is offline while it is worn out. `building_signs.rs` shows on the map what is
 //! offline.
@@ -12,7 +15,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    day::{Building, BuildingKind, Day, Road, RoadEnd},
+    day::{Building, BuildingKind, Country, Day, Road, RoadEnd},
     ids::{BridgeId, BuildingId, CountryId},
     news::{Event, News},
 };
@@ -121,9 +124,15 @@ pub fn check_new(day: &Day, kind: BuildingKind, region: u16) -> Result<(), Strin
 
 /// Says why nothing gets from a region to a city of the country that owns it, if that is so.
 fn check(day: &Day, region: u16) -> Result<(), String> {
-    let Some(owner) = day.owner_of(region) else {
-        return Err("Nobody owns this region.".into());
-    };
+    match day.owner_of(region) {
+        Some(owner) => check_way(day, owner, region),
+        None => Err("Nobody owns this region.".into()),
+    }
+}
+
+/// Says why there is no way between a region and the cities of a country, if that is so. It doesn't
+/// matter whose region it is.
+pub fn check_way(day: &Day, owner: &Country, region: u16) -> Result<(), String> {
     let is_supplied = |obstacles| supplied(day, owner.id, obstacles).contains(&region);
     if is_supplied(Obstacles::ALL) {
         return Ok(());

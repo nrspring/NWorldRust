@@ -100,7 +100,7 @@ fn show_raising(game: Res<Game>, raising: Single<(Entity, &mut Raising)>, mut co
             row.spawn((Readout, text("", 14.0, PAPER)));
         });
         let words = match &most {
-            Ok(_) => "People from the city who can become light troops, archers or cavalry later.",
+            Ok(_) => "People from the city who can become troops, artillery or cavalry later.",
             Err(why) => why,
         };
         part.spawn(text(words, 13.0, MUTED));

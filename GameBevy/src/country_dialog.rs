@@ -1,7 +1,7 @@
 //! What there is to know about the countries. A click on the country in the header opens this. All
 //! countries are in a list on the left. The one that the player chooses there becomes the one that
-//! they lead, and what it is like is on the right. They can give it another color there. This is
-//! also where they found others.
+//! they lead, and what it is like is on the right. They can give it another color there, and
+//! ammunition to all of its units. This is also where they found others.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -14,21 +14,23 @@ use world_view_bevy::{
 };
 
 use crate::{
-    cards::{Notice, column},
+    cards::{Notice, column, spawn_end},
     day::{Country, Day},
     dialogs::{
-        Close, CountryRow, Fact, Opener, ShowDialogs, grouped, light_row, scrolling, spawn_close,
-        spawn_country_row, spawn_dialog, spawn_facts, spawn_heading, spawn_tiles,
+        Close, CountryRow, Fact, Opener, ShowDialogs, grouped, light_row, scrolling,
+        spawn_close_button, spawn_country_row, spawn_dialog, spawn_facts, spawn_heading,
+        spawn_tiles,
     },
     flag::Cloth,
     founding::{Founding, Step},
     game::Game,
     palette::{Palette, spawn_palette},
+    resupplying,
 };
 
 /// How large the dialog is, and how wide the list in it, in window pixels.
 const WIDTH: f32 = 760.0;
-const HEIGHT: f32 = 530.0;
+const HEIGHT: f32 = 700.0;
 const LIST_WIDTH: f32 = 236.0;
 
 pub struct CountryDialogPlugin;
@@ -107,7 +109,7 @@ fn spawn_country_dialog(commands: &mut Commands, day: &Day) {
     let size = Node {
         width: px(WIDTH),
         height: px(HEIGHT),
-        max_height: percent(84),
+        max_height: percent(90),
         ..default()
     };
     spawn_dialog(commands, CountryDialog, size, |card| {
@@ -131,7 +133,12 @@ fn spawn_country_dialog(commands: &mut Commands, day: &Day) {
                     spawn_palette(below, "Color", country.color, CountryPalette);
                 });
             }
-            spawn_close(right);
+            spawn_end(right, |row| {
+                if day.country().is_some() {
+                    resupplying::spawn_button_for_everybody(row);
+                }
+                spawn_close_button(row);
+            });
         });
     });
 }
@@ -412,6 +419,14 @@ mod tests {
             "100,000",
             "Sulphur",
             "7",
+            "Gunpowder",
+            "100,000",
+            "Bullets",
+            "100,000",
+            "Cannon balls",
+            "10,000",
+            "Cannons",
+            "200",
         ];
         assert_eq!(words[3..], expected);
     }

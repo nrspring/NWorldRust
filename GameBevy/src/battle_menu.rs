@@ -12,7 +12,6 @@ use world_view_bevy::{
 };
 
 use crate::{
-    battle_combat::VOLLEYS,
     battle_turns::{Order, Turns, Warrior, press},
     people,
     radial::{self, Fan, Labels, outline_of, single_line, spawn_label, spawn_ring},
@@ -64,11 +63,11 @@ pub fn spawn_labels(
 }
 
 fn fill_layer(layer: &mut ChildSpawnerCommands, warrior: &Warrior) {
-    let arrows = ("Volleys", format!("{} of {VOLLEYS}", warrior.volleys));
-    let arrows = warrior.shot.map(|_| arrows);
+    let rounds = ("Rounds", format!("{} of {}", warrior.volleys, warrior.most));
+    let rounds = warrior.shot.map(|_| rounds);
     let movement = ("Movement", format!("{} of {}", warrior.left, warrior.all));
     // The wider one is further up, where there is nothing right next to it.
-    let facts: Vec<_> = arrows.into_iter().chain([movement]).collect();
+    let facts: Vec<_> = rounds.into_iter().chain([movement]).collect();
     let fight = warrior.can_fight.then_some((Order::Fight, "Fight"));
     let entrench = warrior
         .can_entrench
@@ -150,7 +149,8 @@ mod tests {
         };
         assert_eq!(words(&mut app), "");
         select(&mut app, "1,000 militia");
-        let expected = "1,000 militia Fight Entrench Split Surrender Movement 10 of 10";
+        let expected = "1,000 militia Fight Entrench Split Surrender Rounds 10 of 10 \
+                        Movement 10 of 10";
         assert_eq!(words(&mut app), expected);
         let entrench = button(&mut app, Order::Entrench).unwrap();
         click(&mut app, entrench);
@@ -170,8 +170,8 @@ mod tests {
         assert_eq!(words(&mut app), "Mara Voss Movement 10 of 10");
         press_on_map(&mut app, KeyCode::Enter);
         assert_eq!(words(&mut app), "");
-        select(&mut app, "500 archers");
-        assert!(words(&mut app).ends_with("Volleys 6 of 6 Movement 10 of 10"));
+        select(&mut app, "500 light artillery");
+        assert!(words(&mut app).ends_with("Rounds 6 of 6 Movement 15 of 15"));
         press_on_map(&mut app, KeyCode::Escape);
         press_on_map(&mut app, KeyCode::Escape);
         assert!(!app.world().contains_resource::<Turns>());

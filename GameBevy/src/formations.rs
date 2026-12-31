@@ -173,9 +173,9 @@ mod tests {
         let mut game = founded_game(folder);
         let army = game.change(|day| {
             let militia = day.raise_militia(day.cities[0].id, 500, SPOT)?;
-            let archers = add_troop(day, "Archers", TroopKind::Archers, 200);
+            let gunners = add_troop(day, "Gunners", TroopKind::LightArtillery, 200);
             let army = day.form_army(Unit::Troop(militia), "Guard", None)?;
-            for unit in [archers, Unit::Person(day.people[0].id)] {
+            for unit in [gunners, Unit::Person(day.people[0].id)] {
                 day.join_army(unit, army, [Some(1); 2])?;
             }
             Ok(army)
@@ -255,7 +255,7 @@ mod tests {
         let (mut app, army) = army_app(&folder);
         let shown = around(&mut app);
         let models: Vec<_> = shown.iter().map(|it| &*it.0).collect();
-        assert_eq!(models, ["archer_unit", "individual"]);
+        assert_eq!(models, ["light_artillery_unit", "individual"]);
         assert!(shown.iter().all(|it| it.1.distance(SPOT) < 1.5));
         // From further away, they are larger and further apart.
         look_from(&mut app, 90.0);
@@ -295,8 +295,8 @@ mod tests {
             app.update();
             around(app).into_iter().map(|it| it.0).collect::<Vec<_>>()
         };
-        let archers = |day: &Day| Unit::Troop(day.troops[1].id);
-        let left = change(&mut app, &|day| day.leave_army(archers(day), None));
+        let gunners = |day: &Day| Unit::Troop(day.troops[1].id);
+        let left = change(&mut app, &|day| day.leave_army(gunners(day), None));
         assert_eq!(left, ["individual"]);
         assert!(change(&mut app, &|day| day.break_up(army, |_, _| None)).is_empty());
     }

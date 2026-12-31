@@ -1,6 +1,8 @@
 //! The resources that a country has, and what things cost.
 
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::dialogs::grouped;
 
@@ -15,10 +17,23 @@ pub struct Stock {
     pub iron: u64,
     pub oil: u64,
     pub sulphur: u64,
+    /// These come from powder mills and ironworks.
+    pub gunpowder: u64,
+    pub bullets: u64,
+    pub cannon_balls: u64,
+    pub cannons: u64,
 }
 
 impl Stock {
     pub const NOTHING: Self = Self::filled(0);
+
+    /// What a new country has. Like the number of settlers, this is large while the game is being
+    /// made.
+    pub const START: Self = Self {
+        cannon_balls: 10_000,
+        cannons: 200,
+        ..Self::filled(100_000)
+    };
 
     /// The same amount of everything.
     pub const fn filled(amount: u64) -> Self {
@@ -29,11 +44,15 @@ impl Stock {
             iron: amount,
             oil: amount,
             sulphur: amount,
+            gunpowder: amount,
+            bullets: amount,
+            cannon_balls: amount,
+            cannons: amount,
         }
     }
 
     /// All of them, with what they are called.
-    pub fn amounts(&self) -> [(&'static str, u64); 6] {
+    pub fn amounts(&self) -> [(&'static str, u64); 10] {
         [
             ("Coin", self.coin),
             ("Wood", self.wood),
@@ -41,6 +60,10 @@ impl Stock {
             ("Iron", self.iron),
             ("Oil", self.oil),
             ("Sulphur", self.sulphur),
+            ("Gunpowder", self.gunpowder),
+            ("Bullets", self.bullets),
+            ("Cannon balls", self.cannon_balls),
+            ("Cannons", self.cannons),
         ]
     }
 
@@ -72,6 +95,38 @@ impl Stock {
         Ok(())
     }
 
+    /// Reads what a country has. Files from before there was gunpowder don't say how much of the
+    /// new things there is, so the country has as much of them as a new one.
+    pub fn read<'de, D: Deserializer<'de>>(file: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Saved {
+            gunpowder: Option<u64>,
+            #[serde(flatten)]
+            rest: BTreeMap<String, u64>,
+        }
+        let Saved { gunpowder, rest } = Saved::deserialize(file)?;
+        let of = |name: &str| rest.get(name).copied().unwrap_or(0);
+        let stock = Self {
+            coin: of("coin"),
+            wood: of("wood"),
+            stone: of("stone"),
+            iron: of("iron"),
+            oil: of("oil"),
+            sulphur: of("sulphur"),
+            ..Self::START
+        };
+        Ok(match gunpowder {
+            None => stock,
+            Some(gunpowder) => Self {
+                gunpowder,
+                bullets: of("bullets"),
+                cannon_balls: of("cannon_balls"),
+                cannons: of("cannons"),
+                ..stock
+            },
+        })
+    }
+
     fn with(self, other: &Self, mix: impl Fn(u64, u64) -> u64) -> Self {
         Self {
             coin: mix(self.coin, other.coin),
@@ -80,6 +135,10 @@ impl Stock {
             iron: mix(self.iron, other.iron),
             oil: mix(self.oil, other.oil),
             sulphur: mix(self.sulphur, other.sulphur),
+            gunpowder: mix(self.gunpowder, other.gunpowder),
+            bullets: mix(self.bullets, other.bullets),
+            cannon_balls: mix(self.cannon_balls, other.cannon_balls),
+            cannons: mix(self.cannons, other.cannons),
         }
     }
 
@@ -88,6 +147,7 @@ impl Stock {
         let amounts = self.amounts().into_iter().filter(|it| it.1 > 0);
         let words = amounts.map(|(what, amount)| match what {
             "Coin" if amount == 1 => "1 coin".into(),
+            "Cannons" if amount == 1 => "1 cannon".into(),
             "Coin" => format!("{} coins", grouped(amount)),
             _ => format!("{} {}", grouped(amount), what.to_lowercase()),
         });

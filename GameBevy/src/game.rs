@@ -309,7 +309,7 @@ fn find_places(day: &mut Day, map: &WorldMap, division: Option<u32>) {
     let troops: HashSet<_> = day.troops.iter().map(|it| it.id).collect();
     for building in &mut day.buildings {
         building.work = building.work.filter(|work| match work.order {
-            Order::Training { troop } => troops.contains(&troop),
+            Order::Training { troop, .. } => troops.contains(&troop),
             Order::Ship { kind, place, .. } => can_be(Means::Water(kind.into()), place),
         });
     }

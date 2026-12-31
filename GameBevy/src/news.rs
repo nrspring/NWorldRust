@@ -53,6 +53,17 @@ pub enum Event {
     IncomeCame {
         stock: Stock,
     },
+    /// What its powder mills and ironworks have used and made.
+    FactoriesWorked {
+        used: Stock,
+        made: Stock,
+    },
+    /// A unit has got ammunition, or several have.
+    Resupplied {
+        /// Who that is, for example "1st Army" or "3 units".
+        name: String,
+        stock: Stock,
+    },
     /// What its troops and ships have got.
     UnitsPaid {
         coins: u64,
@@ -74,7 +85,7 @@ pub enum Event {
     /// A city or a troop is under siege from now on, or it isn't anymore.
     SiegeBegan {
         name: String,
-        /// For example "with 500 archers" or "a city of 10,000 people".
+        /// For example "with 500 light artillery" or "a city of 10,000 people".
         what: String,
     },
     SiegeLifted {
@@ -106,7 +117,7 @@ pub enum Event {
     /// Somebody has gone into a fort.
     FortEntered {
         name: String,
-        /// For example "Queen" or "with 500 archers".
+        /// For example "Queen" or "with 500 light artillery".
         what: String,
     },
     FortLeft {
@@ -124,7 +135,7 @@ pub enum Event {
     /// Somebody else has gone into it.
     ArmyJoined {
         name: String,
-        /// For example "Queen" or "with 500 archers".
+        /// For example "Queen" or "with 500 light artillery".
         what: String,
         army: String,
     },
@@ -248,7 +259,7 @@ pub enum Event {
     },
     TroopDisbanded {
         name: String,
-        /// For example "500 archers".
+        /// For example "500 light artillery".
         what: String,
     },
     ShipScrapped {
@@ -370,6 +381,16 @@ impl News {
         match &self.event {
             Event::DayBegan => format!("{} begins", new_day(day.date)),
             Event::IncomeCame { stock } => format!("{country} takes in {}", stock.in_words()),
+            Event::FactoriesWorked { used, made } => {
+                format!(
+                    "{country} turns {} into {}",
+                    used.in_words(),
+                    made.in_words()
+                )
+            }
+            Event::Resupplied { name, stock } => {
+                format!("{country} supplies {name} with {}", stock.in_words())
+            }
             Event::UnitsPaid { coins } => {
                 let coins = grouped(*coins);
                 format!("{country} pays {coins} coins for its troops and ships")
@@ -873,10 +894,10 @@ mod tests {
                 Event::TrainingEnded {
                     name: name("Szohod 3f9a2b1c"),
                     members: 1_000,
-                    kind: TroopKind::Archers,
+                    kind: TroopKind::LightArtillery,
                 },
-                "The training of Szohod 3f9a2b1c west of Port Aldor is over: 1,000 archers are \
-                 ready",
+                "The training of Szohod 3f9a2b1c west of Port Aldor is over: 1,000 light artillery \
+                 are ready",
             ),
             (
                 Event::ShipBegan {

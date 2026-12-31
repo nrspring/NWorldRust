@@ -1,6 +1,9 @@
-//! Troops: groups of people who march together. Cities raise them as militia, and training makes
-//! light troops, archers or light cavalry of those. All of them can be trained once more, to become
-//! heavy troops, long archers or heavy cavalry. `production.rs` has the rules for all of that.
+//! Troops: groups of people who march together. Cities raise them as militia, which already have
+//! muskets. Training makes troops, light cavalry or one of three kinds of artillery of those, and
+//! light cavalry can be trained once more, to become heavy cavalry. `production.rs` has the rules
+//! for all of that, and `ammunition.rs` the ones for what they shoot with.
+//!
+//! In older files, there are archers and heavy troops. They become artillery and troops.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,22 +16,36 @@ use crate::{
     units::Means,
 };
 
-/// How many times as many moves riders get.
+/// How many times as many moves riders get, and those with light cannons.
 const RIDING: f32 = 2.0;
+const LIGHT: f32 = 1.5;
 
-/// The share of those moves that the heavy ones get, with all that they carry.
+/// The share of the moves that is left for heavy riders, and for those with heavy cannons.
 const HEAVY: f32 = 0.9;
+const SLOW: f32 = 0.6;
 
 /// The models that aren't in the folder with all the others, but part of the game. A file with the
 /// same name in that folder is used instead.
-pub const MODELS: [(&str, &[u8]); 3] = [
+pub const MODELS: [(&str, &[u8]); 6] = [
     (
-        "heavy_troop_unit",
-        include_bytes!("../assets/models/heavy_troop_unit.glb"),
+        "musket_militia_unit",
+        include_bytes!("../assets/models/musket_militia_unit.glb"),
     ),
     (
-        "long_archer_unit",
-        include_bytes!("../assets/models/long_archer_unit.glb"),
+        "musket_troop_unit",
+        include_bytes!("../assets/models/musket_troop_unit.glb"),
+    ),
+    (
+        "light_artillery_unit",
+        include_bytes!("../assets/models/light_artillery_unit.glb"),
+    ),
+    (
+        "artillery_unit",
+        include_bytes!("../assets/models/artillery_unit.glb"),
+    ),
+    (
+        "heavy_artillery_unit",
+        include_bytes!("../assets/models/heavy_artillery_unit.glb"),
     ),
     (
         "heavy_cavalry_unit",
@@ -63,6 +80,9 @@ pub struct Troop {
     /// The army that they are in, if there is one. Then `place` is where that is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub army: Option<ArmyId>,
+    /// How many rounds they have left to shoot. Without that, they have as many as they can carry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -70,12 +90,17 @@ pub struct Troop {
 pub enum TroopKind {
     /// Nobody has trained them yet.
     Militia,
-    /// Older files call them soldiers.
-    #[serde(alias = "soldiers")]
-    LightTroops,
-    HeavyTroops,
-    Archers,
-    LongArchers,
+    /// Older files have three kinds of them.
+    #[serde(alias = "soldiers", alias = "light_troops", alias = "heavy_troops")]
+    Troops,
+    /// Fast, but it doesn't shoot very far.
+    #[serde(alias = "archers")]
+    LightArtillery,
+    /// This one shoots the farthest.
+    #[serde(alias = "long_archers")]
+    Artillery,
+    /// Slow, and it doesn't shoot very far, but nothing else does as much damage.
+    HeavyArtillery,
     /// Older files only have one kind of cavalry.
     #[serde(alias = "cavalry")]
     LightCavalry,
@@ -83,7 +108,7 @@ pub enum TroopKind {
 }
 
 impl Troop {
-    /// Who they are, for example "500 archers".
+    /// Who they are, for example "500 troops".
     pub fn what(&self) -> String {
         self.kind.count(self.members)
     }
@@ -102,15 +127,15 @@ pub struct School {
 impl TroopKind {
     pub const ALL: [Self; 7] = [
         Self::Militia,
-        Self::LightTroops,
-        Self::HeavyTroops,
-        Self::Archers,
-        Self::LongArchers,
+        Self::Troops,
+        Self::LightArtillery,
+        Self::Artillery,
+        Self::HeavyArtillery,
         Self::LightCavalry,
         Self::HeavyCavalry,
     ];
 
-    /// So many of them, for example "500 archers".
+    /// So many of them, for example "500 troops".
     pub fn count(self, members: u32) -> String {
         format!("{} {}", grouped(members.into()), self.noun())
     }
@@ -119,20 +144,15 @@ impl TroopKind {
     pub fn school(self) -> Option<School> {
         let (before, building, size) = match self {
             Self::Militia => return None,
-            Self::LightTroops => (Self::Militia, BuildingKind::Barracks, BuildingSize::Medium),
-            Self::HeavyTroops => (
-                Self::LightTroops,
-                BuildingKind::Barracks,
-                BuildingSize::Large,
-            ),
-            Self::Archers => (
+            Self::Troops => (Self::Militia, BuildingKind::Barracks, BuildingSize::Medium),
+            Self::LightArtillery | Self::Artillery => (
                 Self::Militia,
-                BuildingKind::ArcheryRange,
+                BuildingKind::ArtilleryRange,
                 BuildingSize::Medium,
             ),
-            Self::LongArchers => (
-                Self::Archers,
-                BuildingKind::ArcheryRange,
+            Self::HeavyArtillery => (
+                Self::Militia,
+                BuildingKind::ArtilleryRange,
                 BuildingSize::Large,
             ),
             Self::LightCavalry => (Self::Militia, BuildingKind::Stable, BuildingSize::Medium),
@@ -155,10 +175,15 @@ impl TroopKind {
         Self::ALL.into_iter().filter(is_there)
     }
 
-    /// What a building makes of them, if they can learn something there.
+    /// Everything that a building can make of them. Only an artillery range has several things.
+    pub fn choices(self, building: BuildingKind) -> impl Iterator<Item = Self> {
+        let is_next = move |it: &Self| it.school().is_some_and(|it| it.before == self);
+        Self::trained_in(building).filter(is_next)
+    }
+
+    /// What a building makes of them if nobody has chosen that.
     pub fn after(self, building: BuildingKind) -> Option<Self> {
-        let is_next = |it: &Self| it.school().is_some_and(|it| it.before == self);
-        Self::trained_in(building).find(is_next)
+        self.choices(building).next()
     }
 
     /// Whether they can become something else at all.
@@ -170,10 +195,10 @@ impl TroopKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Militia => "Militia",
-            Self::LightTroops => "Light troops",
-            Self::HeavyTroops => "Heavy troops",
-            Self::Archers => "Archers",
-            Self::LongArchers => "Long archers",
+            Self::Troops => "Troops",
+            Self::LightArtillery => "Light artillery",
+            Self::Artillery => "Artillery",
+            Self::HeavyArtillery => "Heavy artillery",
             Self::LightCavalry => "Light cavalry",
             Self::HeavyCavalry => "Heavy cavalry",
         }
@@ -185,14 +210,14 @@ impl TroopKind {
     }
 
     /// What each member costs: for militia to raise them, and for the others to train them. What
-    /// they have cost before isn't part of that.
+    /// they have cost before isn't part of that, and neither are their cannons.
     pub fn cost(self) -> Stock {
         let (coin, wood, iron) = match self {
             Self::Militia => (10, 0, 0),
-            Self::LightTroops => (20, 0, 1),
-            Self::HeavyTroops => (60, 0, 3),
-            Self::Archers => (10, 2, 0),
-            Self::LongArchers => (30, 6, 0),
+            Self::Troops => (20, 0, 1),
+            Self::LightArtillery => (20, 1, 0),
+            Self::Artillery => (30, 1, 0),
+            Self::HeavyArtillery => (60, 2, 0),
             Self::LightCavalry => (40, 0, 2),
             Self::HeavyCavalry => (120, 0, 6),
         };
@@ -204,18 +229,32 @@ impl TroopKind {
         }
     }
 
-    /// How many of them a building trains in a day.
-    pub fn trained_per_day(self) -> u32 {
-        match self {
-            Self::HeavyTroops | Self::LongArchers | Self::HeavyCavalry => 50,
+    /// What so many of them cost together, with their cannons.
+    pub fn cost_of(self, members: u32) -> Stock {
+        Stock {
+            cannons: self.cannons(members).into(),
+            ..self.cost().times(members)
+        }
+    }
+
+    /// How many of them a building of this size trains in a day. One that is larger than it has to
+    /// be is twice as fast.
+    pub fn trained_per_day(self, size: BuildingSize) -> u32 {
+        let usual = match self {
+            Self::HeavyArtillery | Self::HeavyCavalry => 50,
             _ => 100,
+        };
+        match self.school().is_some_and(|it| it.size < size) {
+            true => 2 * usual,
+            false => usual,
         }
     }
 
     /// How many moves they get for each day.
     pub fn moves(self) -> f32 {
         match self {
-            Self::HeavyTroops => HEAVY * MOVES,
+            Self::LightArtillery => LIGHT * MOVES,
+            Self::HeavyArtillery => SLOW * MOVES,
             Self::LightCavalry => RIDING * MOVES,
             Self::HeavyCavalry => HEAVY * RIDING * MOVES,
             _ => MOVES,
@@ -231,11 +270,11 @@ impl TroopKind {
 
     pub fn model(self) -> &'static str {
         match self {
-            Self::Militia => "militia_unit",
-            Self::LightTroops => "soldier_unit",
-            Self::HeavyTroops => "heavy_troop_unit",
-            Self::Archers => "archer_unit",
-            Self::LongArchers => "long_archer_unit",
+            Self::Militia => "musket_militia_unit",
+            Self::Troops => "musket_troop_unit",
+            Self::LightArtillery => "light_artillery_unit",
+            Self::Artillery => "artillery_unit",
+            Self::HeavyArtillery => "heavy_artillery_unit",
             Self::LightCavalry => "cavalry_unit",
             Self::HeavyCavalry => "heavy_cavalry_unit",
         }
@@ -252,7 +291,8 @@ mod tests {
             let mut before = kind;
             let mut steps = 0;
             while let Some(school) = before.school() {
-                assert_eq!(school.before.after(school.building), Some(before));
+                let mut choices = school.before.choices(school.building);
+                assert!(choices.any(|it| it == before));
                 assert!(school.building.sizes().contains(&school.size));
                 before = school.before;
                 steps += 1;
@@ -260,40 +300,51 @@ mod tests {
             assert_eq!(before, TroopKind::Militia);
             assert!(steps <= 2);
         }
+        let guns: Vec<_> = TroopKind::Militia
+            .choices(BuildingKind::ArtilleryRange)
+            .collect();
+        assert_eq!(guns.len(), 3);
+        assert_eq!(TroopKind::Troops.after(BuildingKind::ArtilleryRange), None);
+        assert_eq!(TroopKind::trained_in(BuildingKind::Shipyard).count(), 0);
     }
 
     #[test]
-    fn higher_levels_need_more_of_everything() {
+    fn what_is_heavy_takes_more_and_is_slower() {
         for (lower, higher) in [
-            (TroopKind::LightTroops, TroopKind::HeavyTroops),
-            (TroopKind::Archers, TroopKind::LongArchers),
+            (TroopKind::Artillery, TroopKind::HeavyArtillery),
             (TroopKind::LightCavalry, TroopKind::HeavyCavalry),
         ] {
             let [first, second] = [lower, higher].map(|it| it.school().unwrap());
-            assert_eq!(second.before, lower);
             assert_eq!(first.building, second.building);
             assert!(first.size < second.size);
-            assert_eq!(second.size, BuildingSize::Large);
-            assert_eq!(higher.cost(), lower.cost().times(3));
-            assert_eq!(lower.trained_per_day(), 2 * higher.trained_per_day());
+            assert!(higher.cost().coin > lower.cost().coin);
+            let size = BuildingSize::Large;
+            assert_eq!(
+                lower.trained_per_day(size),
+                4 * higher.trained_per_day(size)
+            );
             assert!(higher.pay() > lower.pay());
-            assert!(lower.can_be_trained() && !higher.can_be_trained());
         }
-        assert!(TroopKind::Militia.can_be_trained());
-        // Only the heavy ones are slower than what they were trained from.
+        for kind in TroopKind::ALL {
+            let can_learn = matches!(kind, TroopKind::Militia | TroopKind::LightCavalry);
+            assert_eq!(kind.can_be_trained(), can_learn);
+        }
         assert_eq!(
             TroopKind::ALL.map(TroopKind::moves),
-            [150.0, 150.0, 135.0, 150.0, 150.0, 300.0, 270.0]
+            [150.0, 150.0, 225.0, 150.0, 90.0, 300.0, 270.0]
         );
-        let archers = TroopKind::Archers;
-        assert_eq!(archers.after(BuildingKind::Barracks), None);
-        assert_eq!(TroopKind::trained_in(BuildingKind::Shipyard).count(), 0);
+        let cost = TroopKind::Artillery.cost_of(250).in_words();
+        assert_eq!(cost, "7,500 coins, 250 wood, 25 cannons");
     }
 
     #[test]
     fn older_files_have_other_names() {
         for (before, kind, now) in [
-            ("soldiers", TroopKind::LightTroops, "light_troops"),
+            ("soldiers", TroopKind::Troops, "troops"),
+            ("light_troops", TroopKind::Troops, "troops"),
+            ("heavy_troops", TroopKind::Troops, "troops"),
+            ("archers", TroopKind::LightArtillery, "light_artillery"),
+            ("long_archers", TroopKind::Artillery, "artillery"),
             ("cavalry", TroopKind::LightCavalry, "light_cavalry"),
         ] {
             let read: TroopKind = serde_json::from_value(before.into()).unwrap();

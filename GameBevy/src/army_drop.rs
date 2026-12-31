@@ -25,14 +25,15 @@ use crate::{
     units::{Look, Unit},
 };
 
-/// Who is in it. The first ones are the most, so one of them is in front.
-const TROOPS: [(TroopKind, u32); 6] = [
-    (TroopKind::LightTroops, 1_000),
-    (TroopKind::HeavyTroops, 500),
+/// Who is in it. They bring all the ammunition they can carry. The first ones are the most, so one of them is in front.
+const TROOPS: [(TroopKind, u32); 7] = [
+    (TroopKind::Troops, 1_000),
+    (TroopKind::Militia, 500),
     (TroopKind::LightCavalry, 300),
     (TroopKind::HeavyCavalry, 100),
-    (TroopKind::Archers, 500),
-    (TroopKind::LongArchers, 200),
+    (TroopKind::LightArtillery, 200),
+    (TroopKind::Artillery, 200),
+    (TroopKind::HeavyArtillery, 100),
 ];
 
 /// The ring around all of its figures.
@@ -57,7 +58,7 @@ impl Plugin for ArmyDropPlugin {
     }
 }
 
-/// Who would come. The light and the heavy ones of a kind are on the same line.
+/// Who would come, with two of them on each line.
 pub fn contents() -> String {
     let each = |(kind, members): &(TroopKind, u32)| {
         let members = grouped((*members).into());
@@ -101,6 +102,7 @@ impl Day {
                 under_siege: false,
                 fort: None,
                 army: Some(id),
+                rounds: None,
             });
         }
         let army = Army {
@@ -192,17 +194,18 @@ mod tests {
         assert_eq!(
             kinds.collect::<Vec<_>>(),
             [
-                (TroopKind::LightTroops, 1_000),
-                (TroopKind::HeavyTroops, 500),
+                (TroopKind::Troops, 1_000),
+                (TroopKind::Militia, 500),
                 (TroopKind::LightCavalry, 300),
                 (TroopKind::HeavyCavalry, 100),
-                (TroopKind::Archers, 500),
-                (TroopKind::LongArchers, 200),
+                (TroopKind::LightArtillery, 200),
+                (TroopKind::Artillery, 200),
+                (TroopKind::HeavyArtillery, 100),
             ]
         );
         let army = day.unit(Unit::Army(id)).unwrap();
         assert_eq!(army.name, "1st Army");
-        assert_eq!(army.what, "2,600 people in 6 units");
+        assert_eq!(army.what, "2,400 people in 7 units");
         assert_eq!((army.place, army.moves), (Some(PLACE), army.all_moves));
         assert_eq!(Some(army.country), day.player);
         // The figure in front is the one that was at the cursor.
@@ -210,7 +213,7 @@ mod tests {
         let headline = day.newsreel.last().unwrap().headline(&day);
         assert_eq!(
             headline,
-            "1st Army, 2,600 people in 6 units, appears out of nowhere"
+            "1st Army, 2,400 people in 7 units, appears out of nowhere"
         );
 
         // It takes nothing from anybody, and the city can still raise a militia.

@@ -9,6 +9,7 @@ use world_view_bevy::{
 };
 
 use crate::{
+    ammunition::CREW,
     camps,
     cards::{Notice, column},
     day::{Building, BuildingKind, Day},
@@ -79,20 +80,20 @@ impl Pictures {
 /// The files with the pictures of troops.
 const TROOPS: [(TroopKind, &[u8]); 6] = [
     (
-        TroopKind::LightTroops,
-        include_bytes!("../assets/units/light_troops.png"),
+        TroopKind::Troops,
+        include_bytes!("../assets/units/troops.png"),
     ),
     (
-        TroopKind::HeavyTroops,
-        include_bytes!("../assets/units/heavy_troops.png"),
+        TroopKind::LightArtillery,
+        include_bytes!("../assets/units/light_artillery.png"),
     ),
     (
-        TroopKind::Archers,
-        include_bytes!("../assets/units/archers.png"),
+        TroopKind::Artillery,
+        include_bytes!("../assets/units/artillery.png"),
     ),
     (
-        TroopKind::LongArchers,
-        include_bytes!("../assets/units/long_archers.png"),
+        TroopKind::HeavyArtillery,
+        include_bytes!("../assets/units/heavy_artillery.png"),
     ),
     (
         TroopKind::LightCavalry,
@@ -192,7 +193,7 @@ fn spawn_troops(
     pictures: &Pictures,
 ) {
     let noun = building.kind.noun();
-    let words = format!("Drag troops in this region onto the {noun} to train them.");
+    let words = format!("Drag units in this region onto the {noun} to train them.");
     part.spawn(text(words, 14.0, MUTED));
     part.spawn(tiles::grid(NARROWEST, GAP))
         .with_children(|grid| {
@@ -215,13 +216,17 @@ fn about_troops(rules: Rules, building: &Building, kind: TroopKind) -> Result<St
     if building.size < school.size {
         return Err(format!("Needs a large {}", building.kind.noun()));
     }
-    let (before, count) = (school.before.noun(), kind.trained_per_day());
+    let (before, count) = (school.before.noun(), kind.trained_per_day(building.size));
     if rules.is_testing() {
         return Ok(format!("From {before}\n{FREE}"));
     }
     let (cost, pay) = (kind.cost().in_words(), kind.pay());
+    let cannons = match kind.is_artillery() {
+        true => format!("\nA cannon for every {CREW} of them"),
+        false => String::new(),
+    };
     Ok(format!(
-        "From {before}, {count} a day\n{cost} each\nThen {pay} coins a day each"
+        "From {before}, {count} a day\n{cost} each{cannons}\nThen {pay} coins a day each"
     ))
 }
 
@@ -241,7 +246,7 @@ fn shown(picture: Handle<Image>, about: Result<String, String>) -> (ImageNode, i
 /// Says what a building is busy with, and how far it has got.
 fn spawn_work(part: &mut ChildSpawnerCommands, day: &Day, building: &Building, work: &Work) {
     let what = match work.order {
-        Order::Training { troop } => {
+        Order::Training { troop, .. } => {
             let members = day.troop(troop).map_or(0, |it| it.members);
             let noun = day.product_of(building).unwrap_or_default().to_lowercase();
             format!("Training {} {noun}", grouped(members.into()))

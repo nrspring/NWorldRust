@@ -2,7 +2,7 @@
 //! more of them are all around the middle of the battlefield, which everybody looks at.
 //!
 //! The units of an army stay together. Those who fight up close are in front, with the riders at
-//! both ends of that line, then the archers, and the individuals behind them. The armies of a
+//! both ends of that line, then the artillery, and the individuals behind them. The armies of a
 //! country are next to each other. The map gets as large as it takes for all of that.
 
 use std::{
@@ -86,7 +86,7 @@ impl Fighter {
     /// The row that they belong in, from the front.
     fn row(self) -> usize {
         match (self.kind, self.means) {
-            (Some(TroopKind::Archers | TroopKind::LongArchers), _) => 1,
+            (Some(kind), _) if kind.is_artillery() => 1,
             (Some(_), _) | (None, Means::Water(_)) => 0,
             (None, _) => 2,
         }
@@ -500,11 +500,11 @@ mod tests {
         let kinds = [
             None,
             Some(TroopKind::LightCavalry),
-            Some(TroopKind::LightTroops),
-            Some(TroopKind::HeavyTroops),
-            Some(TroopKind::Archers),
+            Some(TroopKind::Troops),
+            Some(TroopKind::Militia),
+            Some(TroopKind::LightArtillery),
             Some(TroopKind::HeavyCavalry),
-            Some(TroopKind::LongArchers),
+            Some(TroopKind::Artillery),
         ];
         let army = Some(ArmyId::new());
         let fighters = kinds.map(|it| Fighter {
@@ -566,8 +566,8 @@ mod tests {
                 for foot_or_horse in [1, 3, 5] {
                     assert!((ways[foot_or_horse] - front).abs() < 1.5);
                 }
-                for archers in [4, 6] {
-                    assert!((ways[archers] - front + ROWS_APART).abs() < 1.5);
+                for cannons in [4, 6] {
+                    assert!((ways[cannons] - front + ROWS_APART).abs() < 1.5);
                 }
                 assert!((ways[0] - front + 2.0 * ROWS_APART).abs() < 1.5);
             }
@@ -654,7 +654,7 @@ mod tests {
         let place = Vec2::new(80.0, 60.0);
         let mut taken = Vec::new();
         let places = all(&field.stand_around(place, army(), Vec2::X, &mut taken));
-        // The front row is there, and the archers are behind that.
+        // The front row is there, and the cannons are behind that.
         assert!(places[2].distance(place) < SPACE);
         assert!((places[4].x - places[2].x - ROWS_APART).abs() < 1.5);
         // The next ones stand next to them, and all of them are together.

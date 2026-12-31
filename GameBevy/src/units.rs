@@ -100,7 +100,7 @@ impl Look {
 pub struct Info<'a> {
     pub unit: Unit,
     pub name: &'a str,
-    /// What they are, for example "Queen", "500 archers" or "1,200 people in 3 units".
+    /// What they are, for example "Queen", "500 light artillery" or "1,200 people in 3 units".
     pub what: String,
     pub country: CountryId,
     /// Where they are on the map, unless they aren't there.
@@ -113,6 +113,8 @@ pub struct Info<'a> {
     /// How many moves they have left today, and how many they get for each day.
     pub moves: f32,
     pub all_moves: f32,
+    /// How many rounds a troop has left to shoot (`ammunition.rs`). It is 0 for everybody else.
+    pub rounds: u32,
     /// Whether a siege takes some of them whenever a day ends.
     pub is_besieged: bool,
     pub means: Means,
@@ -166,6 +168,7 @@ impl<'a> From<&'a Person> for Info<'a> {
             people: 1,
             moves: person.moves,
             all_moves: MOVES,
+            rounds: 0,
             is_besieged: false,
             means: Means::Land,
             look: Look::PERSON,
@@ -186,6 +189,7 @@ impl<'a> From<&'a Ship> for Info<'a> {
             people: 0,
             moves: ship.moves,
             all_moves: MOVES,
+            rounds: 0,
             is_besieged: false,
             means: Means::Water(ship.kind.into()),
             look: Look::of_ship(ship.kind, ship.heading),
@@ -208,6 +212,7 @@ impl Day {
             people: troop.members,
             moves: troop.moves,
             all_moves: troop.kind.moves(),
+            rounds: troop.rounds_left(),
             is_besieged: self.is_besieged(troop),
             means: troop.kind.means(),
             look: Look::of_troop(troop.kind),

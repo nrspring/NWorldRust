@@ -5,7 +5,8 @@
 //! region with woods. The others of these stand on a deposit of what they take from the ground, and
 //! it is enough to point at the deposit or its marker to find a place there.
 //!
-//! The others are for military units. Countries only have them in their own regions. Most of them
+//! The others are for military units, or make something for these. Countries only have them in their
+//! own regions. Most of them
 //! can be anywhere there, but a shipyard stands at the sea, and it finds the shore on its own if
 //! the player points somewhere near it. `shores.rs` is for that.
 //!
@@ -81,7 +82,8 @@ pub fn reach(kind: BuildingKind) -> f32 {
         BuildingKind::IronMine | BuildingKind::SulphurMine => 1.15,
         BuildingKind::OilWell => 0.9,
         BuildingKind::Barracks | BuildingKind::Fort => 1.35,
-        BuildingKind::ArcheryRange | BuildingKind::Stable | BuildingKind::Shipyard => 1.15,
+        BuildingKind::ArtilleryRange | BuildingKind::Stable | BuildingKind::Shipyard => 1.15,
+        BuildingKind::PowderMill | BuildingKind::Ironworks => 1.15,
     }
 }
 
@@ -92,6 +94,34 @@ pub fn ring(kind: BuildingKind) -> Ring {
         smallest: 9.0,
     }
 }
+
+/// The models that aren't in the folder with all the others, but part of the game.
+pub const MODELS: [(&str, &[u8]); 6] = [
+    (
+        "medium_artillery_range",
+        include_bytes!("../assets/models/medium_artillery_range.glb"),
+    ),
+    (
+        "large_artillery_range",
+        include_bytes!("../assets/models/large_artillery_range.glb"),
+    ),
+    (
+        "medium_powder_mill",
+        include_bytes!("../assets/models/medium_powder_mill.glb"),
+    ),
+    (
+        "large_powder_mill",
+        include_bytes!("../assets/models/large_powder_mill.glb"),
+    ),
+    (
+        "medium_ironworks",
+        include_bytes!("../assets/models/medium_ironworks.glb"),
+    ),
+    (
+        "large_ironworks",
+        include_bytes!("../assets/models/large_ironworks.glb"),
+    ),
+];
 
 pub struct BuildingsPlugin;
 
@@ -144,7 +174,9 @@ fn model_name(kind: BuildingKind, size: BuildingSize) -> String {
         BuildingKind::SulphurMine => "sulphur_mine",
         BuildingKind::OilWell => "oil_well",
         BuildingKind::Barracks => "barracks",
-        BuildingKind::ArcheryRange => "archery_range",
+        BuildingKind::PowderMill => "powder_mill",
+        BuildingKind::Ironworks => "ironworks",
+        BuildingKind::ArtilleryRange => "artillery_range",
         BuildingKind::Stable => "stables",
         BuildingKind::Shipyard => "shipyard",
         BuildingKind::Fort => "fort",
@@ -910,7 +942,7 @@ pub mod tests {
         let mut game = app.world_mut().resource_mut::<Game>();
         game.change(|day| day.choose_country(day.countries[1].id))
             .unwrap();
-        begin(&mut app, BuildingKind::ArcheryRange);
+        begin(&mut app, BuildingKind::ArtilleryRange);
         let why = spot(&mut app, [30.0, 80.0]).unwrap_err();
         assert_eq!(why, "This region belongs to Aldoria.");
     }
@@ -974,10 +1006,10 @@ pub mod tests {
         assert_eq!(names[0], "small_sawmill");
         assert_eq!(names[4], "medium_quarry");
         assert_eq!(names[14], "large_oil_well");
-        assert_eq!(names[15], "medium_barracks");
-        assert_eq!(names[22], "large_shipyard");
-        assert_eq!(names[23], "medium_fort");
-        assert_eq!(names.len(), 25);
+        assert_eq!(names[15], "medium_powder_mill");
+        assert_eq!(names[26], "large_shipyard");
+        assert_eq!(names[27], "medium_fort");
+        assert_eq!(names.len(), 29);
         let count = names.iter().collect::<HashSet<_>>().len();
         assert_eq!(count, names.len());
     }

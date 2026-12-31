@@ -281,7 +281,8 @@ mod tests {
         let region = GROUND.region;
         let spot = Vec2::new(40.0, 30.0);
         let barracks = day.build(BuildingKind::Barracks, spot, 0.0, region.unwrap());
-        day.train(id, barracks.unwrap(), region, spot).unwrap();
+        day.train(id, barracks.unwrap(), None, region, spot)
+            .unwrap();
         assert!(!day.is_besieged(day.troop(id).unwrap()));
         assert!(day.set_troop_siege(id, false).is_err());
         assert_eq!(day.next().troop(id).unwrap().members, 200);
@@ -290,7 +291,7 @@ mod tests {
         assert!(done.next().troop(id).unwrap().members < 200);
         assert!(done.is_besieged(done.troop(id).unwrap()));
         done.set_troop_siege(id, false).unwrap();
-        let lifted = format!("The siege of {name}, with 200 light troops, is lifted");
+        let lifted = format!("The siege of {name}, with 200 troops, is lifted");
         assert_eq!(headlines(&done).last(), Some(&lifted));
     }
 

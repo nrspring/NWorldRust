@@ -21,6 +21,7 @@ use crate::{
     aim::Aiming,
     alert::{self, Alert},
     battle::PutAway,
+    buildings,
     colors::CountryColor,
     crowds::{self, Candidate, Crowd, Crowds, Range},
     day::Day,
@@ -135,7 +136,7 @@ pub fn color_of(day: &Day, unit: &Info) -> CountryColor {
 }
 
 fn bring_models(mut files: ResMut<ModelFiles>) {
-    for (name, content) in troops::MODELS {
+    for (name, content) in troops::MODELS.into_iter().chain(buildings::MODELS) {
         files.bring(name, content);
     }
 }

@@ -87,9 +87,12 @@ fn sign_of(kind: BuildingKind) -> u32 {
         BuildingKind::IronMine => 2,
         BuildingKind::SulphurMine => 3,
         BuildingKind::OilWell => 4,
-        // A sword, a target, a horseshoe, an anchor and a tower.
+        // A keg and an anvil.
+        BuildingKind::PowderMill => 10,
+        BuildingKind::Ironworks => 11,
+        // A sword, a cannon, a horseshoe, an anchor and a tower.
         BuildingKind::Barracks => 5,
-        BuildingKind::ArcheryRange => 6,
+        BuildingKind::ArtilleryRange => 6,
         BuildingKind::Stable => 7,
         BuildingKind::Shipyard => 8,
         BuildingKind::Fort => 9,
@@ -138,7 +141,7 @@ mod tests {
     fn every_kind_has_its_own_sign() {
         let signs: HashSet<_> = BuildingKind::ALL.into_iter().map(sign_of).collect();
         assert_eq!(signs.len(), BuildingKind::ALL.len());
-        assert!(signs.iter().all(|it| *it < 10));
+        assert!(signs.iter().all(|it| *it < 12));
     }
 
     #[test]

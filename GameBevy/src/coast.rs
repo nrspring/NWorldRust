@@ -215,7 +215,7 @@ pub mod tests {
         assert!(coast.units.is_empty() && coast.ways.is_empty());
 
         let mut day = day;
-        let archers = add_troop(&mut day, "Archers", TroopKind::Archers, 100);
+        let gunners = add_troop(&mut day, "Gunners", TroopKind::LightArtillery, 100);
         day.troops[1].place = Vec2::new(96.0, 50.0).into();
         let place = Vec2::new(97.0, 90.0);
         day.build(BuildingKind::Fort, place, 0.0, land.raw())
@@ -224,7 +224,7 @@ pub mod tests {
         day.cities[0].x = 92.0;
         for region in [shallow, deep] {
             let coast = Coast::around(region, &day, &map);
-            assert_eq!(coast.units, [archers]);
+            assert_eq!(coast.units, [gunners]);
             assert_eq!(coast.cities, [day.cities[0].id]);
             assert_eq!(coast.buildings, [day.buildings[0].id]);
             assert_eq!(coast.ways.len(), 3);

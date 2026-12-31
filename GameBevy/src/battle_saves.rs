@@ -67,7 +67,7 @@ pub struct SavedWarrior {
     /// How many of a troop are still alive. Older files don't have that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub members: Option<u32>,
-    /// How many times archers can still shoot. Older files don't have that either.
+    /// How many times they can still shoot. Older files don't have that either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volleys: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -215,6 +215,10 @@ impl Day {
                 true => 0,
                 false => saved.members.unwrap_or(troop.members).min(troop.members),
             };
+            // Without a shot, nothing is different.
+            if let Some(left) = saved.volleys.filter(|it| *it != troop.rounds_left()) {
+                troop.rounds = Some(left);
+            }
         }
         // Whoever has split off goes back to the others, even if none of those are left.
         for warrior in units {
@@ -224,7 +228,18 @@ impl Day {
             if let Some(whole) = whole.and_then(place)
                 && let Some(part) = place(warrior.unit)
             {
-                self.troops[whole].members += mem::take(&mut self.troops[part].members);
+                let rounds = [whole, part].map(|it| {
+                    let troop = &self.troops[it];
+                    u64::from(troop.members) * u64::from(troop.rounds_left())
+                });
+                let members = mem::take(&mut self.troops[part].members);
+                let whole = &mut self.troops[whole];
+                whole.members += members;
+                // They share what they have left.
+                if members > 0 {
+                    let each = rounds.iter().sum::<u64>() / u64::from(whole.members);
+                    whole.rounds = Some(each as u32);
+                }
             }
         }
         self.troops.retain(|it| it.members > 0);

@@ -1,5 +1,6 @@
 //! What there is to know about a city or a unit. This is where the player gives them to another
-//! country, puts them under siege, lets a city raise a militia, and puts units into armies and fleets.
+//! country, puts them under siege, lets a city raise a militia, gives units ammunition, and puts them
+//! into armies and fleets.
 //! `building_dialog.rs` is for buildings such as mines.
 
 use bevy::{
@@ -20,6 +21,7 @@ use crate::{
     mustering::{self, MusteringPlugin},
     raising::{self, RaisingPlugin},
     ranks::{self, RanksPlugin},
+    resupplying::{self, ResupplyingPlugin},
     siege_switch::{self, SiegeSwitchPlugin},
     subject::Subject,
     units::Unit,
@@ -38,6 +40,7 @@ impl Plugin for SubjectDialogPlugin {
             SiegeSwitchPlugin,
             MusteringPlugin,
             RanksPlugin,
+            ResupplyingPlugin,
         ))
         .add_systems(
             Update,
@@ -96,6 +99,9 @@ fn spawn_rest(card: &mut ChildSpawnerCommands, day: &Day, subject: Subject) {
     };
     if let (Subject::Unit(Unit::Army(army)), Some(at_sea)) = (subject, at_sea) {
         ranks::spawn_ranks(card, army, at_sea);
+    }
+    if let Subject::Unit(unit @ (Unit::Troop(_) | Unit::Army(_))) = subject {
+        resupplying::spawn_resupply(card, unit);
     }
     if subject.can_be_besieged(day) {
         let around = Node {

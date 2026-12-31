@@ -1,6 +1,6 @@
 //! What there is to see when a unit attacks another one. Those who are close to each other clash:
-//! the attackers run at the others, and there is dust where they meet. Archers shoot arrows. When
-//! that is over, a bubble says for a short time how it went.
+//! the attackers run at the others, and there is dust where they meet. Muskets and cannons shoot,
+//! with a lot of smoke. When that is over, a bubble says for a short time how it went.
 //!
 //! All of that is only a picture. The attack itself has already happened and is saved by then, but
 //! the figures and the signs only show what came of it at the end.
@@ -19,7 +19,9 @@ use world_view_bevy::{
 };
 
 use crate::{
+    ammunition::CREW,
     battle::ForBattle,
+    battle_combat::Weapon,
     battle_turns::{Turns, Warrior},
     cards::column,
     colors::CountryColor,
@@ -43,22 +45,52 @@ const STRIKES: [f32; 4] = [0.45, 0.75, 1.05, 1.35];
 const CLOSEST: f32 = 1.5;
 const SWING: f32 = 0.4;
 
-/// How many arrows there are to see for a volley, from the smallest to the largest unit.
-const ARROWS: [f32; 2] = [10.0, 32.0];
+/// How many muskets and cannons there are to see for a volley, from the smallest to the largest
+/// unit, and how much later than the first one the last one shoots, in seconds.
+const MUSKETS: [f32; 2] = [10.0, 32.0];
+const CANNONS: [f32; 2] = [3.0, 12.0];
+const SPREAD: f32 = 0.55;
 
-/// How long an arrow flies, how much later than the first one the last one is, and how long they
-/// stay where they have hit, in seconds.
-const FLIGHT: f32 = 0.9;
-const SPREAD: f32 = 0.5;
-const STUCK: f32 = 0.7;
+/// How long a bullet is, in map pixels, and how thick it is compared to that.
+const BULLET: f32 = 0.6;
+const THICKNESS: f32 = 0.08;
 
-/// How long an arrow is, in map pixels, and how thick it is compared to that.
-const ARROW: f32 = 0.75;
-const THICKNESS: f32 = 0.07;
+/// How large a cannon ball is, in map pixels. All of this is larger than it would be.
+const BALL: f32 = 0.13;
 
-/// How long a cloud of dust stays, in seconds, and how large it gets, in map pixels.
+/// How long a cloud of dust or of smoke stays, in seconds, and how large one of dust gets, in map
+/// pixels.
 const DUST: f32 = 0.6;
+const SMOKE: f32 = 1.2;
 const CLOUD: f32 = 0.6;
+
+/// How a shot looks.
+struct Flight {
+    /// How long it takes, in seconds.
+    lasts: f32,
+    /// How high it goes for each map pixel of its way.
+    height: f32,
+    /// How large the smoke is where it comes from, and the dust where it hits, in map pixels.
+    smoke: f32,
+    dust: f32,
+}
+
+fn flight(weapon: Weapon) -> Flight {
+    match weapon {
+        Weapon::Musket => Flight {
+            lasts: 0.16,
+            height: 0.0,
+            smoke: 0.34,
+            dust: 0.18,
+        },
+        Weapon::Cannon => Flight {
+            lasts: 0.7,
+            height: 0.1,
+            smoke: 0.85,
+            dust: 0.8,
+        },
+    }
+}
 
 /// How long the bubble stays, and how long it takes to show up and to go away, in seconds.
 const STAYS: f32 = 4.5;
@@ -89,13 +121,13 @@ impl Plugin for BattleClashPlugin {
 #[derive(Clone, Debug)]
 pub struct Party {
     pub figure: Entity,
-    /// What it was called before the attack, for example "500 archers".
+    /// What it was called before the attack, for example "500 light artillery".
     pub name: String,
     pub color: CountryColor,
     pub killed: u32,
     pub left: u32,
-    /// Whether it has shot arrows.
-    pub shoots: bool,
+    /// What it has shot with, if it has.
+    pub shoots: Option<Weapon>,
 }
 
 /// An attack that is shown. The first one attacks the other.
@@ -132,7 +164,7 @@ impl Clash {
     }
 
     fn is_volley(&self) -> bool {
-        self.parties.iter().any(|it| it.shoots)
+        self.parties.iter().any(|it| it.shoots.is_some())
     }
 
     fn length(&self) -> f32 {
@@ -182,38 +214,48 @@ fn on_ground(map: &WorldMap, place: Vec2) -> Vec3 {
     Vec3::new(place.x, height_at(map, place), place.y)
 }
 
+/// A bullet or a cannon ball.
 #[derive(Component)]
 #[require(ForBattle, Passing)]
-struct Arrow {
+struct Missile {
     from: Vec3,
     to: Vec3,
-    /// How long it still waits if this is below 0, and then how long it has been flying.
+    /// How high it goes in the middle of its way, and how large it is.
+    height: f32,
+    size: f32,
+    /// How long it takes. The `age` is below 0 while it still waits.
+    lasts: f32,
     age: f32,
     speed: f32,
 }
 
-impl Arrow {
+impl Missile {
     fn at(&self, share: f32) -> Vec3 {
-        let height = 0.6 + 0.22 * self.from.distance(self.to);
-        self.from.lerp(self.to, share) + 4.0 * height * share * (1.0 - share) * Vec3::Y
+        self.from.lerp(self.to, share) + 4.0 * self.height * share * (1.0 - share) * Vec3::Y
     }
 }
 
-/// A cloud of dust.
+/// A cloud of dust or smoke.
 #[derive(Component)]
 #[require(ForBattle, Passing)]
-struct Dust {
+struct Cloud {
     place: Vec3,
     size: f32,
+    /// How long it stays. The `age` is below 0 while it isn't there yet.
+    lasts: f32,
     age: f32,
     speed: f32,
 }
+
+type Look = (Handle<Mesh>, Handle<StandardMaterial>);
 
 /// The meshes and materials for all of that. They are made for the first attack.
 #[derive(Clone)]
 struct Looks {
-    arrow: (Handle<Mesh>, Handle<StandardMaterial>),
-    dust: (Handle<Mesh>, Handle<StandardMaterial>),
+    bullet: Look,
+    ball: Look,
+    dust: Look,
+    smoke: Look,
 }
 
 impl Looks {
@@ -226,24 +268,70 @@ impl Looks {
                 ..default()
             })
         };
-        let arrow = material(Color::srgb(0.96, 0.9, 0.74), AlphaMode::Opaque);
+        let bullet = material(Color::srgb(1.0, 0.86, 0.5), AlphaMode::Opaque);
+        let ball = material(Color::srgb(0.07, 0.07, 0.08), AlphaMode::Opaque);
         let dust = material(Color::srgba(0.8, 0.7, 0.53, 0.5), AlphaMode::Blend);
+        let smoke = material(Color::srgba(0.93, 0.93, 0.92, 0.34), AlphaMode::Blend);
+        let sphere = meshes.add(Sphere::new(1.0));
         Self {
-            arrow: (meshes.add(Cuboid::new(THICKNESS, 1.0, THICKNESS)), arrow),
-            dust: (meshes.add(Sphere::new(1.0)), dust),
+            bullet: (meshes.add(Cuboid::new(THICKNESS, 1.0, THICKNESS)), bullet),
+            ball: (sphere.clone(), ball),
+            dust: (sphere.clone(), dust),
+            smoke: (sphere, smoke),
         }
     }
 
-    fn spawn_dust(&self, commands: &mut Commands, place: Vec3, size: f32, speed: f32) {
-        let (mesh, material) = self.dust.clone();
-        let dust = Dust {
-            place,
-            size,
-            age: 0.0,
+    fn spawn_cloud(&self, commands: &mut Commands, is_smoke: bool, cloud: Cloud) {
+        let look = if is_smoke { &self.smoke } else { &self.dust };
+        let (mesh, material) = look.clone();
+        let hidden = Transform::from_scale(Vec3::ZERO);
+        commands.spawn((cloud, Mesh3d(mesh), MeshMaterial3d(material), hidden));
+    }
+
+    /// A single shot, with the smoke where it comes from and the dust where it hits. The figures
+    /// around it are so many times as large as usual.
+    fn spawn_shot(
+        &self,
+        commands: &mut Commands,
+        weapon: Weapon,
+        [from, to]: [Vec3; 2],
+        size: f32,
+        speed: f32,
+    ) {
+        let Flight {
+            lasts,
+            height,
+            smoke,
+            dust,
+        } = flight(weapon);
+        let waits = SPREAD * random();
+        let (look, own_size) = match weapon {
+            Weapon::Musket => (&self.bullet, BULLET),
+            Weapon::Cannon => (&self.ball, BALL),
+        };
+        let missile = Missile {
+            from,
+            to,
+            height: height * from.distance(to),
+            size: own_size * size,
+            lasts,
+            age: -waits,
             speed,
         };
+        let (mesh, material) = look.clone();
         let hidden = Transform::from_scale(Vec3::ZERO);
-        commands.spawn((dust, Mesh3d(mesh), MeshMaterial3d(material), hidden));
+        commands.spawn((missile, Mesh3d(mesh), MeshMaterial3d(material), hidden));
+        let cloud = |place: Vec3, size: f32, lasts: f32, waits: f32| Cloud {
+            place,
+            size: size * (0.7 + 0.6 * random()),
+            lasts,
+            age: -waits,
+            speed,
+        };
+        let ahead = (to - from).normalize_or(Vec3::X);
+        let muzzle = from + 0.6 * smoke * size * ahead;
+        self.spawn_cloud(commands, true, cloud(muzzle, smoke * size, SMOKE, waits));
+        self.spawn_cloud(commands, false, cloud(to, dust * size, DUST, waits + lasts));
     }
 }
 
@@ -322,25 +410,24 @@ fn play(
                 })
             });
             for (number, party) in clash.parties.iter().enumerate() {
-                if let Some(looks) = looks.as_ref().filter(|_| begins && party.shoots) {
-                    let (from, to) = (places[number], places[1 - number]);
-                    let people = (party.left + party.killed) as f32;
-                    let count = people.sqrt().clamp(ARROWS[0], ARROWS[1]) as usize;
-                    for _ in 0..count {
-                        let size = sizes[number];
-                        let up = size * Vec3::Y;
-                        let arrow = Arrow {
-                            from: on_ground(&map, from + 0.6 * size * somewhere()) + up,
-                            to: on_ground(&map, to + 0.8 * size * somewhere()) + 0.2 * up,
-                            age: -SPREAD * random(),
-                            speed: clash.speed,
-                        };
-                        let (mesh, material) = looks.arrow.clone();
-                        let hidden = Transform::from_scale(Vec3::ZERO);
-                        let size = Size(ARROW * size);
-                        let look = (Mesh3d(mesh), MeshMaterial3d(material), hidden);
-                        commands.spawn((arrow, size, look));
-                    }
+                let looks = looks.as_ref().filter(|_| begins);
+                let Some((looks, weapon)) = looks.zip(party.shoots) else {
+                    continue;
+                };
+                let (from, to) = (places[number], places[1 - number]);
+                let people = party.left + party.killed;
+                let (count, [least, most]) = match weapon {
+                    Weapon::Musket => ((people as f32).sqrt(), MUSKETS),
+                    Weapon::Cannon => (people as f32 / CREW as f32, CANNONS),
+                };
+                for _ in 0..count.clamp(least, most) as usize {
+                    let size = sizes[number];
+                    let up = 0.7 * size * Vec3::Y;
+                    let way = [
+                        on_ground(&map, from + 0.7 * size * somewhere()) + up,
+                        on_ground(&map, to + 0.9 * size * somewhere()) + 0.2 * up,
+                    ];
+                    looks.spawn_shot(&mut commands, weapon, way, size, clash.speed);
                 }
             }
         } else {
@@ -356,8 +443,14 @@ fn play(
                 let middle = places[1] - 0.5 * CLOSEST * ahead;
                 for _ in 0..8 {
                     let place = on_ground(&map, middle + 0.9 * somewhere());
-                    let size = CLOUD * (0.6 + 0.6 * random());
-                    looks.spawn_dust(&mut commands, place, size, clash.speed);
+                    let cloud = Cloud {
+                        place,
+                        size: CLOUD * (0.6 + 0.6 * random()),
+                        lasts: DUST,
+                        age: 0.0,
+                        speed: clash.speed,
+                    };
+                    looks.spawn_cloud(&mut commands, false, cloud);
                 }
             }
         }
@@ -395,31 +488,27 @@ fn play(
     }
 }
 
-/// How long an arrow is, in map pixels.
-#[derive(Component)]
-struct Size(f32);
-
 fn fly(
     time: Res<Time<Real>>,
     map: Res<WorldMap>,
-    mut arrows: Query<(Entity, &mut Arrow, &Size, &mut Transform)>,
+    mut missiles: Query<(Entity, &mut Missile, &mut Transform)>,
     mut commands: Commands,
 ) {
-    for (entity, mut arrow, Size(size), mut transform) in &mut arrows {
-        arrow.age += time.delta_secs().min(0.05) * arrow.speed;
-        if arrow.age < 0.0 {
+    for (entity, mut missile, mut transform) in &mut missiles {
+        missile.age += time.delta_secs().min(0.05) * missile.speed;
+        if missile.age < 0.0 {
             continue;
         }
-        if arrow.age > FLIGHT + STUCK {
+        let share = missile.age / missile.lasts;
+        if share > 1.0 {
             commands.entity(entity).despawn();
             continue;
         }
-        let share = (arrow.age / FLIGHT).min(1.0);
-        let way = arrow.at(share) - arrow.at(share - 0.02);
+        let way = missile.at(share) - missile.at(share - 0.02);
         *transform = Transform {
-            translation: to_world(arrow.at(share), map.size()),
+            translation: to_world(missile.at(share), map.size()),
             rotation: Quat::from_rotation_arc(Vec3::Y, way.normalize_or(Vec3::Y)),
-            scale: Vec3::splat(*size),
+            scale: Vec3::splat(missile.size),
         };
     }
 }
@@ -427,19 +516,22 @@ fn fly(
 fn drift(
     time: Res<Time<Real>>,
     map: Res<WorldMap>,
-    mut clouds: Query<(Entity, &mut Dust, &mut Transform)>,
+    mut clouds: Query<(Entity, &mut Cloud, &mut Transform)>,
     mut commands: Commands,
 ) {
-    for (entity, mut dust, mut transform) in &mut clouds {
-        dust.age += time.delta_secs().min(0.05) * dust.speed;
-        let share = dust.age / DUST;
+    for (entity, mut cloud, mut transform) in &mut clouds {
+        cloud.age += time.delta_secs().min(0.05) * cloud.speed;
+        let share = cloud.age / cloud.lasts;
+        if share < 0.0 {
+            continue;
+        }
         if share >= 1.0 {
             commands.entity(entity).despawn();
             continue;
         }
-        let place = dust.place + (0.2 + 0.7 * share) * dust.size * Vec3::Y;
+        let place = cloud.place + (0.2 + 0.7 * share) * cloud.size * Vec3::Y;
         transform.translation = to_world(place, map.size());
-        transform.scale = Vec3::splat(dust.size * (PI * share.sqrt()).sin().max(0.0));
+        transform.scale = Vec3::splat(cloud.size * (PI * share.sqrt()).sin().max(0.0));
     }
 }
 
@@ -596,8 +688,9 @@ pub mod tests {
     fn a_clash_ends_with_a_bubble_that_goes_away() {
         let folder = Folder::new("battle-clash");
         let mut app = begun(&folder);
-        let [militia, archers] = ["1,000 militia", "500 archers"].map(|it| find(&mut app, it).0);
-        fight_at(&mut app, ["1,000 militia", "500 archers"], 3.0);
+        let [militia, gunners] =
+            ["1,000 militia", "500 light artillery"].map(|it| find(&mut app, it).0);
+        fight_at(&mut app, ["1,000 militia", "500 light artillery"], 3.0);
         assert_eq!(
             (count::<Clash>(&mut app), count::<Fighting>(&mut app)),
             (1, 2)
@@ -605,7 +698,7 @@ pub mod tests {
         let place = |app: &App, it: Entity| app.world().get::<Model>(it).unwrap().place;
         let from = place(&app, militia);
         wait(&mut app, 0.6);
-        let there = place(&app, archers);
+        let there = place(&app, gunners);
         assert!(place(&app, militia).distance(there) < from.distance(there) - 0.8);
         assert_eq!(count::<Bubble>(&mut app), 0);
 
@@ -630,11 +723,11 @@ pub mod tests {
     fn it_says_how_many_are_left() {
         let party = |killed, left| Party {
             figure: Entity::PLACEHOLDER,
-            name: "500 archers".into(),
+            name: "500 light artillery".into(),
             color: CountryColor::numbered(0),
             killed,
             left,
-            shoots: false,
+            shoots: None,
         };
         assert_eq!(result_of(&party(1_200, 300)), ["\u{2212}1,200", "300 left"]);
         assert_eq!(result_of(&party(0, 500)), ["no losses", "500 left"]);
@@ -642,14 +735,24 @@ pub mod tests {
     }
 
     #[test]
-    fn arrows_come_down_on_the_others() {
-        let arrow = Arrow {
+    fn cannon_balls_come_down_on_the_others() {
+        let missile = |weapon| Missile {
             from: Vec3::ZERO,
             to: 10.0 * Vec3::X,
+            height: 10.0 * flight(weapon).height,
+            size: 1.0,
+            lasts: 1.0,
             age: 0.0,
             speed: 1.0,
         };
-        assert_eq!((arrow.at(0.0), arrow.at(1.0)), (arrow.from, arrow.to));
-        assert!(arrow.at(0.5).y > 2.0);
+        let ball = missile(Weapon::Cannon);
+        assert_eq!((ball.at(0.0), ball.at(1.0)), (ball.from, ball.to));
+        assert_eq!(ball.at(0.5).y, 1.0);
+        // Bullets fly straight.
+        assert_eq!(missile(Weapon::Musket).at(0.5).y, 0.0);
+        for weapon in [Weapon::Musket, Weapon::Cannon] {
+            // The last ones hit before the bubble is there.
+            assert!(SPREAD + flight(weapon).lasts < VOLLEY);
+        }
     }
 }

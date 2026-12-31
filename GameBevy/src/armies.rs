@@ -124,6 +124,7 @@ impl Day {
             people: count,
             moves: tenths(share * all_moves),
             all_moves,
+            rounds: 0,
             is_besieged: army.under_siege,
             means,
             look: *self.looks_of(army.id).first().unwrap_or(&Look::PERSON),
@@ -481,6 +482,7 @@ pub mod tests {
             moves: kind.moves(),
             place: CAMP.into(),
             army: None,
+            rounds: None,
             ..day.troops[0].clone()
         });
         Unit::Troop(id)
@@ -604,10 +606,10 @@ pub mod tests {
         let error = day.form_army(militia, "2nd Army", None).unwrap_err();
         assert!(error.ends_with("is in an army already."));
         assert!(day.join_army(Unit::Army(id), id, HERE).is_err());
-        let other = add_troop(&mut day, "Archers", TroopKind::Archers, 5);
+        let other = add_troop(&mut day, "Gunners", TroopKind::LightArtillery, 5);
         for regions in [[Some(3), GROUND.region], [None, None]] {
             let error = day.join_army(other, id, regions).unwrap_err();
-            assert_eq!(error, "Archers has to be in the same region as 1st Army.");
+            assert_eq!(error, "Gunners has to be in the same region as 1st Army.");
         }
         assert!(day.join_army(other, ArmyId::new(), HERE).is_err());
         assert!(day.leave_army(other, None).is_err());
@@ -626,12 +628,12 @@ pub mod tests {
         // Whoever is inside of something isn't there, and other countries have their own armies.
         let region = GROUND.region.unwrap();
         let fort = day.build(BuildingKind::Fort, SPOT, 0.0, region).unwrap();
-        let inside = add_troop(&mut day, "Inside", TroopKind::Archers, 5);
+        let inside = add_troop(&mut day, "Inside", TroopKind::LightArtillery, 5);
         day.enter_fort(inside, fort, GROUND.region).unwrap();
         let error = day.join_army(inside, id, HERE).unwrap_err();
         assert_eq!(error, "Inside has to be on the map for that.");
-        let archers = Unit::Army(day.armies[1].id);
-        assert!(day.enter_fort(archers, fort, GROUND.region).is_err());
+        let gunners = Unit::Army(day.armies[1].id);
+        assert!(day.enter_fort(gunners, fort, GROUND.region).is_err());
         day.found_country("Borduria", CountryColor::ALL[1]).unwrap();
         assert_eq!(day.next_army_name(), "1st Army");
         for result in [
@@ -716,7 +718,7 @@ pub mod tests {
     fn a_siege_is_about_the_whole_army() {
         let (mut day, militia) = with_militia(1_000);
         let first = Unit::Troop(militia);
-        let second = add_troop(&mut day, "Second", TroopKind::Archers, 200);
+        let second = add_troop(&mut day, "Second", TroopKind::LightArtillery, 200);
         day.set_troop_siege(militia, true).unwrap();
         let id = day.form_army(first, "Guard", GROUND.region).unwrap();
         day.join_army(second, id, HERE).unwrap();
@@ -750,11 +752,11 @@ pub mod tests {
             let looks = day.looks_of(id).into_iter();
             looks.map(|it| it.model).collect::<Vec<_>>()
         };
-        assert_eq!(models(&day), ["militia_unit", "cavalry_unit"]);
+        assert_eq!(models(&day), ["musket_militia_unit", "cavalry_unit"]);
         for (kind, members) in [
             (TroopKind::Militia, 900),
             (TroopKind::Militia, 800),
-            (TroopKind::Archers, 1_100),
+            (TroopKind::LightArtillery, 1_100),
         ] {
             let more = add_troop(&mut day, "More", kind, members);
             day.join_army(more, id, HERE).unwrap();
@@ -763,14 +765,14 @@ pub mod tests {
         day.join_army(leader, id, HERE).unwrap();
         // The third militia has none.
         let expected = [
-            "archer_unit",
-            "militia_unit",
+            "light_artillery_unit",
+            "musket_militia_unit",
             "cavalry_unit",
             "individual",
-            "militia_unit",
+            "musket_militia_unit",
         ];
         assert_eq!(models(&day), expected);
-        assert_eq!(info(&day, id).look.model, "archer_unit");
+        assert_eq!(info(&day, id).look.model, "light_artillery_unit");
     }
 
     /// Two warships of the player's country on the open sea, and a fleet with both of them.

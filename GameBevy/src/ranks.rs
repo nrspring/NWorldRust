@@ -311,7 +311,7 @@ mod tests {
     /// Where the army is in these tests.
     const CAMP: Vec2 = Vec2::new(25.0, 85.0);
 
-    /// Opens the dialog of an army with a militia in it. Archers are in the same region.
+    /// Opens the dialog of an army with a militia in it. Gunners are in the same region.
     fn ranks_app(folder: &Folder) -> App {
         let mut app = building_app(folder);
         let mut game = app.world_mut().resource_mut::<Game>();
@@ -319,7 +319,7 @@ mod tests {
             day.choose_country(day.countries[0].id)?;
             day.cities[0].population = 5_000;
             let militia = day.raise_militia(day.cities[0].id, 250, CAMP)?;
-            add_troop(day, "Archers", TroopKind::Archers, 40);
+            add_troop(day, "Gunners", TroopKind::LightArtillery, 40);
             day.troops[1].place = Vec2::new(40.0, 80.0).into();
             day.form_army(Unit::Troop(militia), "Guard", day.cities[0].region)
         });
@@ -360,13 +360,13 @@ mod tests {
         let leader = ["Mara Voss", "Queen", "Add"];
         let [inside, outside] = lists(&mut app);
         assert_eq!(inside, first);
-        let archers = ["Archers", "40 archers", "Add"];
-        assert_eq!(outside, [leader, archers].concat());
+        let gunners = ["Gunners", "40 light artillery", "Add"];
+        assert_eq!(outside, [leader, gunners].concat());
 
         click_first::<Add>(&mut app);
         let [inside, outside] = lists(&mut app);
         assert_eq!(inside, [["Mara Voss", "Queen", "Take out"], first].concat());
-        assert_eq!(outside, archers);
+        assert_eq!(outside, gunners);
         click_first::<Add>(&mut app);
         assert_eq!(lists(&mut app)[1], ["Nobody else is there at the moment."]);
         let army = day(&app).armies[0].clone();
@@ -399,13 +399,13 @@ mod tests {
         // Somebody in another region isn't close enough.
         let mut game = app.world_mut().resource_mut::<Game>();
         game.change(|day| {
-            let archers = Unit::Troop(day.troops[1].id);
-            day.move_unit(archers, Vec2::new(70.0, 80.0), 0.0, None, 1.0)
+            let gunners = Unit::Troop(day.troops[1].id);
+            day.move_unit(gunners, Vec2::new(70.0, 80.0), 0.0, None, 1.0)
         })
         .unwrap();
         app.update();
         app.update();
-        assert!(!lists(&mut app)[1].contains(&"Archers".into()));
+        assert!(!lists(&mut app)[1].contains(&"Gunners".into()));
 
         let mut game = app.world_mut().resource_mut::<Game>();
         game.change(|day| day.choose_country(day.countries[1].id))

@@ -78,6 +78,9 @@ fn lines(today: &Day, tomorrow: &Day) -> Vec<Line> {
             Event::IncomeCame { stock } => {
                 facts.push(Line::Fact("Income", format!("+{}", stock.in_words())));
             }
+            Event::FactoriesWorked { made, .. } => {
+                facts.push(Line::Fact("Factories", format!("+{}", made.in_words())));
+            }
             Event::UnitsPaid { coins } => {
                 let coins = format!("\u{2212}{} coins", grouped(*coins));
                 facts.push(Line::Fact("Troops and ships", coins));
@@ -266,7 +269,7 @@ mod tests {
 
         let barracks = place(&mut day, BuildingKind::Barracks);
         let yard = place(&mut day, BuildingKind::Shipyard);
-        day.train(militia, barracks, region, SPOT).unwrap();
+        day.train(militia, barracks, None, region, SPOT).unwrap();
         day.order_ship(yard, ShipKind::Frigate, SPOT, 0.0).unwrap();
         let ready = day.date.next();
         for building in day.buildings.iter_mut().filter(|it| it.id == yard) {
@@ -274,7 +277,7 @@ mod tests {
         }
         let lines = forecast(&day);
         assert_eq!(lines[1], fact("Troops and ships", "\u{2212}350 coins"));
-        assert_eq!(lines[3], fact("Ready", "100 light troops, frigate"));
+        assert_eq!(lines[3], fact("Ready", "100 troops, frigate"));
         assert_eq!(lines[4], Line::Note("1 unit hasn't moved today".into()));
         // It is about the player's country only.
         let color = crate::colors::CountryColor::ALL[1];
