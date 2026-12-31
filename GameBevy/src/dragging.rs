@@ -833,9 +833,9 @@ mod tests {
         let mut buttons = world.query::<(Entity, &Look)>();
         let button = buttons.iter(world).find(|it| *it.1 == Look::Primary);
         let button = button.unwrap().0;
-        let cannons = day(&app).countries[0].stock.cannons;
+        let cannons = day(&app).countries[0].stock.heavy_cannons;
         click(&mut app, button);
-        assert_eq!(day(&app).countries[0].stock.cannons, cannons - 25);
+        assert_eq!(day(&app).countries[0].stock.heavy_cannons, cannons - 25);
         let day = day(&app);
         let product = day.product_of(&day.buildings[0]);
         assert_eq!(product, Some("Heavy artillery"));

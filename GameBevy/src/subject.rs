@@ -166,6 +166,9 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
                 pay_fact(day, pay),
                 ("Waters", waters.into()),
             ]
+            .into_iter()
+            .chain(cannons_fact(day, unit))
+            .collect()
         }
         Unit::Army(id) => {
             let info = day.unit(unit)?;
@@ -187,9 +190,17 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
         Unit::Ship(id) => {
             let ship = day.ships.iter().find(|it| it.id == id)?;
             let kind = ("Type of ship", ship.kind.name().into());
-            vec![moves, kind, pay_fact(day, ship.kind.pay())]
+            let facts = [moves, kind, pay_fact(day, ship.kind.pay())];
+            facts.into_iter().chain(cannons_fact(day, unit)).collect()
         }
     })
+}
+
+/// How many cannons a ship or a fleet has, if there is room for any.
+fn cannons_fact(day: &Day, unit: Unit) -> Option<Fact> {
+    let (cannons, most) = day.cannons_of(unit);
+    let words = format!("{} of {}", cannons.count(), most.count());
+    (!most.is_empty()).then_some(("Cannons", words))
 }
 
 fn pay_fact(day: &Day, coins: u64) -> Fact {

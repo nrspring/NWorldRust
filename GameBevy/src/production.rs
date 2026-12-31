@@ -15,6 +15,7 @@ use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    arming::Cannons,
     calendar::Date,
     day::{Building, BuildingKind, BuildingSize, Day, MOVES, Place},
     dialogs::grouped,
@@ -432,6 +433,7 @@ impl Day {
                         heading,
                         moves: MOVES,
                         army: None,
+                        cannons: Cannons::default(),
                     });
                     (News::new(Some(country), event), SomeId::from(id))
                 }
@@ -577,7 +579,7 @@ pub mod tests {
                 coin,
                 wood,
                 iron,
-                cannons: if kind.is_artillery() { 25 } else { 0 },
+                light_cannons: if kind.is_artillery() { 25 } else { 0 },
                 ..Stock::NOTHING
             };
             expected.pay(&cost, "Aldoria").unwrap();
@@ -662,13 +664,17 @@ pub mod tests {
             (
                 TroopKind::LightArtillery,
                 2,
-                "5,000 coins, 250 wood, 25 cannons",
+                "5,000 coins, 250 wood, 25 light cannons",
             ),
-            (TroopKind::Artillery, 2, "7,500 coins, 250 wood, 25 cannons"),
+            (
+                TroopKind::Artillery,
+                2,
+                "7,500 coins, 250 wood, 25 medium cannons",
+            ),
             (
                 TroopKind::HeavyArtillery,
                 5,
-                "15,000 coins, 500 wood, 25 cannons",
+                "15,000 coins, 500 wood, 25 heavy cannons",
             ),
         ] {
             let training = check(&day, kind).unwrap();
@@ -685,7 +691,7 @@ pub mod tests {
         let mut poor = day.clone();
         poor.countries[0].stock.cannons = 24;
         let error = check(&poor, TroopKind::Artillery).unwrap_err();
-        assert!(error.contains("enough cannons"), "{error}");
+        assert!(error.contains("enough medium cannons"), "{error}");
     }
 
     #[test]
@@ -872,6 +878,7 @@ pub mod tests {
             heading: 0.0,
             moves: 20.0,
             army: None,
+            cannons: Cannons::default(),
         });
         let [troop, ship] = [Unit::Troop(id), Unit::Ship(day.ships[0].id)];
         assert_eq!(day.units().count(), 3);

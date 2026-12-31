@@ -14,6 +14,7 @@ use world_view_bevy::{
 };
 
 use crate::{
+    arming::Cannons,
     battle_report::in_sentence,
     calendar::Date,
     colors::CountryColor,
@@ -264,6 +265,11 @@ pub enum Event {
     },
     ShipScrapped {
         name: String,
+    },
+    /// The player has changed the cannons of a ship or a fleet. These are all that it has now.
+    ShipArmed {
+        name: String,
+        cannons: Cannons,
     },
     CityFounded {
         name: String,
@@ -571,6 +577,12 @@ impl News {
                 format!("{country} disbands {name}, with {what}")
             }
             Event::ShipScrapped { name } => format!("{country} scraps {name}"),
+            Event::ShipArmed { name, cannons } if cannons.is_empty() => {
+                format!("{country} takes all cannons off {name}")
+            }
+            Event::ShipArmed { name, cannons } => {
+                format!("{country} arms {name} with {}", cannons.in_words())
+            }
             Event::CityFounded { name, population } => {
                 format!("{country} founds {name}, {}", city_of(*population))
             }

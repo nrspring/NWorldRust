@@ -10,6 +10,7 @@ use world_view_bevy::{
 
 use crate::{
     ammunition::CREW,
+    arming::Cannons,
     camps,
     cards::{Notice, column},
     day::{Building, BuildingKind, Day},
@@ -221,9 +222,9 @@ fn about_troops(rules: Rules, building: &Building, kind: TroopKind) -> Result<St
         return Ok(format!("From {before}\n{FREE}"));
     }
     let (cost, pay) = (kind.cost().in_words(), kind.pay());
-    let cannons = match kind.is_artillery() {
-        true => format!("\nA cannon for every {CREW} of them"),
-        false => String::new(),
+    let cannons = match kind.gun() {
+        Some(gun) => format!("\n{} for every {CREW} of them", gun.one()),
+        None => String::new(),
     };
     Ok(format!(
         "From {before}, {count} a day\n{cost} each{cannons}\nThen {pay} coins a day each"
@@ -296,17 +297,35 @@ fn about(day: &Day, map: &WorldMap, yard: &Building, kind: ShipKind) -> Result<S
     if camps::berth(map, day, yard, kind).is_none() {
         return Err(no_water(kind));
     }
+    let guns = guns(kind);
     if day.rules.is_testing() {
-        return Ok(format!("{}\n{FREE}", kind.waters()));
+        return Ok(format!("{}\n{FREE}{guns}", kind.waters()));
     }
     // Each amount stays in one piece.
     let cost = kind.cost().in_words().replace(' ', "\u{a0}");
     let cost = cost.replace(",\u{a0}", ", ");
     let pay = format!("Then {} coins a day", kind.pay());
-    let words = format!("{days} days  \u{b7}  {}\n{cost}\n{pay}", kind.waters());
+    let words = format!(
+        "{days} days  \u{b7}  {}\n{cost}\n{pay}{guns}",
+        kind.waters()
+    );
     match day.check_ship(yard.id, kind) {
         Ok(_) => Ok(words),
         Err(_) => Err(format!("Too expensive: {cost}")),
+    }
+}
+
+/// How many cannons the player can put on a ship later, on a line of its own.
+fn guns(kind: ShipKind) -> String {
+    let Cannons {
+        light,
+        medium,
+        heavy,
+    } = kind.most_cannons();
+    match (light, medium, heavy) {
+        (0, 0, 0) => String::new(),
+        (_, _, 0) => format!("\nRoom for {light} light and {medium} medium cannons"),
+        _ => format!("\nRoom for {light} light, {medium} medium and {heavy} heavy cannons"),
     }
 }
 
@@ -508,7 +527,9 @@ mod tests {
         .unwrap();
         app.update();
         let tile = tile(&mut app, ShipKind::Frigate);
-        assert!(words_in(&mut app, tile).contains(&format!("Rivers and coasts\n{FREE}")));
+        assert!(words_in(&mut app, tile).contains(&format!(
+            "Rivers and coasts\n{FREE}\nRoom for 16 light and 8 medium cannons"
+        )));
         click(&mut app, tile);
         click(&mut app, button);
         assert!(!is_open(&mut app));

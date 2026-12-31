@@ -129,8 +129,8 @@ mod tests {
             words_in(app, part)
         };
         let shown = words(&mut app);
-        assert_eq!(shown[1..5], Making::ALL.map(Making::name));
-        assert!(shown[5].starts_with("Each day, it turns 60 iron into 800 bullets, 80"));
+        assert_eq!(shown[1..7], Making::ALL.map(Making::name));
+        assert!(shown[7].starts_with("Each day, it turns 60 iron into 800 bullets, 80"));
         let world = app.world_mut();
         let mut choices = world.query::<(Entity, &Choice)>();
         let choice = choices.iter(world).find(|it| it.1.0 == Making::Cannons);
@@ -138,7 +138,9 @@ mod tests {
         click(&mut app, choice);
         app.update();
         assert_eq!(day(&app).buildings[0].making, Making::Cannons);
-        assert!(words(&mut app)[5].starts_with("Each day, it turns 60 iron into 3 cannons."));
+        assert!(
+            words(&mut app)[7].starts_with("Each day, it turns 60 iron into 3 medium cannons.")
+        );
         let world = app.world_mut();
         let mut lit = world.query_filtered::<&Choice, With<Lit>>();
         assert_eq!(lit.single(world).unwrap().0, Making::Cannons);

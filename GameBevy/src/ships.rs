@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use world_view_bevy::map::WorldMap;
 
 use crate::{
+    arming::Cannons,
     day::{BuildingSize, Place},
     ground::{self, Water},
     ids::{ArmyId, CountryId, ShipId},
@@ -28,6 +29,8 @@ pub struct Ship {
     /// The fleet that it is in, if there is one. Then `place` is where that is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub army: Option<ArmyId>,
+    #[serde(default, skip_serializing_if = "Cannons::is_empty")]
+    pub cannons: Cannons,
 }
 
 /// What it takes for a ship, or for all ships of a fleet, to get somewhere.

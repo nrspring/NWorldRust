@@ -20,8 +20,10 @@ use crate::{
 const WOOD: u64 = 2;
 const GUNPOWDER: u64 = 40;
 
-/// How much iron a cannon takes, and how many bullets or cannon balls a unit of iron gives.
+/// How much iron a cannon of each size takes, and how many bullets or cannon balls a unit of iron gives.
+const LIGHT_CANNON: u64 = 10;
 const CANNON: u64 = 20;
+const HEAVY_CANNON: u64 = 40;
 const BULLETS: u64 = 40;
 const CANNON_BALLS: u64 = 4;
 
@@ -29,26 +31,33 @@ const CANNON_BALLS: u64 = 4;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Making {
-    /// A third of the iron is for each of the others.
+    /// A third of the iron each is for medium cannons, bullets and cannon balls.
     #[default]
     Everything,
+    LightCannons,
+    /// The medium ones.
     Cannons,
+    HeavyCannons,
     Bullets,
     CannonBalls,
 }
 
 impl Making {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Everything,
+        Self::LightCannons,
         Self::Cannons,
+        Self::HeavyCannons,
         Self::Bullets,
         Self::CannonBalls,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Everything => "Everything",
-            Self::Cannons => "Cannons",
+            Self::Everything => "A mix",
+            Self::LightCannons => "Light cannons",
+            Self::Cannons => "Medium cannons",
+            Self::HeavyCannons => "Heavy cannons",
             Self::Bullets => "Bullets",
             Self::CannonBalls => "Cannon balls",
         }
@@ -102,19 +111,25 @@ pub fn batch(kind: BuildingKind, size: BuildingSize, making: Making, stock: &Sto
         BuildingKind::Ironworks => {
             let most = if is_large { 180 } else { 60 };
             let iron = most.min(stock.iron);
-            let (cannons, for_bullets, for_balls) = match making {
-                Making::Everything => (iron / 3 / CANNON, iron / 3, iron / 3),
-                Making::Cannons => (iron / CANNON, 0, 0),
-                Making::Bullets => (0, iron, 0),
-                Making::CannonBalls => (0, 0, iron),
+            let third = iron / 3;
+            let (light, medium, heavy, for_bullets, for_balls) = match making {
+                Making::Everything => (0, third / CANNON, 0, third, third),
+                Making::LightCannons => (iron / LIGHT_CANNON, 0, 0, 0, 0),
+                Making::Cannons => (0, iron / CANNON, 0, 0, 0),
+                Making::HeavyCannons => (0, 0, iron / HEAVY_CANNON, 0, 0),
+                Making::Bullets => (0, 0, 0, iron, 0),
+                Making::CannonBalls => (0, 0, 0, 0, iron),
             };
+            let for_cannons = LIGHT_CANNON * light + CANNON * medium + HEAVY_CANNON * heavy;
             Batch {
                 used: Stock {
-                    iron: CANNON * cannons + for_bullets + for_balls,
+                    iron: for_cannons + for_bullets + for_balls,
                     ..Stock::NOTHING
                 },
                 made: Stock {
-                    cannons,
+                    light_cannons: light,
+                    cannons: medium,
+                    heavy_cannons: heavy,
                     bullets: BULLETS * for_bullets,
                     cannon_balls: CANNON_BALLS * for_balls,
                     ..Stock::NOTHING
@@ -210,13 +225,17 @@ mod tests {
             assert_eq!(batch.used.in_words(), "60 iron");
             batch.made.in_words()
         };
-        assert_eq!(words(Making::Cannons), "3 cannons");
+        assert_eq!(words(Making::Cannons), "3 medium cannons");
+        assert_eq!(words(Making::LightCannons), "6 light cannons");
         assert_eq!(words(Making::Bullets), "2,400 bullets");
         assert_eq!(words(Making::CannonBalls), "240 cannon balls");
         assert_eq!(
             words(Making::Everything),
-            "800 bullets, 80 cannon balls, 1 cannon"
+            "800 bullets, 80 cannon balls, 1 medium cannon"
         );
+        let works = |size| full_batch(BuildingKind::Ironworks, size, Making::HeavyCannons);
+        let made = [BuildingSize::Medium, BuildingSize::Large].map(|it| works(it).made);
+        assert_eq!(made.map(|it| it.heavy_cannons), [1, 4]);
         // Nothing is lost if there isn't enough for a whole cannon.
         let little = Stock {
             iron: 39,
@@ -245,7 +264,7 @@ mod tests {
         assert_eq!(after.sulphur, before.sulphur - 50);
         let news: Vec<_> = next.newsreel.iter().map(|it| it.headline(&next)).collect();
         let expected =
-            "Aldoria turns 100 wood, 60 iron, 50 sulphur into 2,000 gunpowder, 3 cannons";
+            "Aldoria turns 100 wood, 60 iron, 50 sulphur into 2,000 gunpowder, 3 medium cannons";
         assert!(news.contains(&expected.into()), "{news:?}");
         assert_eq!(next.building(works).unwrap().making, Making::Cannons);
 

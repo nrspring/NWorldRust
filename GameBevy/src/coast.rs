@@ -183,6 +183,7 @@ pub mod tests {
             heading: 0.0,
             moves: 10.0,
             army: None,
+            cannons: Default::default(),
         };
         let unit = Unit::Ship(ship.id);
         day.ships.push(ship);

@@ -231,10 +231,11 @@ impl TroopKind {
 
     /// What so many of them cost together, with their cannons.
     pub fn cost_of(self, members: u32) -> Stock {
-        Stock {
-            cannons: self.cannons(members).into(),
-            ..self.cost().times(members)
+        let mut cost = self.cost().times(members);
+        if let Some(gun) = self.gun() {
+            *cost.cannons_mut(gun) = self.cannons(members).into();
         }
+        cost
     }
 
     /// How many of them a building of this size trains in a day. One that is larger than it has to
@@ -334,7 +335,7 @@ mod tests {
             [150.0, 150.0, 225.0, 150.0, 90.0, 300.0, 270.0]
         );
         let cost = TroopKind::Artillery.cost_of(250).in_words();
-        assert_eq!(cost, "7,500 coins, 250 wood, 25 cannons");
+        assert_eq!(cost, "7,500 coins, 250 wood, 25 medium cannons");
     }
 
     #[test]

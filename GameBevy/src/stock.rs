@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::dialogs::grouped;
+use crate::{arming::Gun, dialogs::grouped};
 
 /// An amount of each resource, in whole units.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -21,7 +21,10 @@ pub struct Stock {
     pub gunpowder: u64,
     pub bullets: u64,
     pub cannon_balls: u64,
+    pub light_cannons: u64,
+    /// The medium ones.
     pub cannons: u64,
+    pub heavy_cannons: u64,
 }
 
 impl Stock {
@@ -31,7 +34,9 @@ impl Stock {
     /// made.
     pub const START: Self = Self {
         cannon_balls: 10_000,
+        light_cannons: 200,
         cannons: 200,
+        heavy_cannons: 200,
         ..Self::filled(100_000)
     };
 
@@ -47,12 +52,14 @@ impl Stock {
             gunpowder: amount,
             bullets: amount,
             cannon_balls: amount,
+            light_cannons: amount,
             cannons: amount,
+            heavy_cannons: amount,
         }
     }
 
     /// All of them, with what they are called.
-    pub fn amounts(&self) -> [(&'static str, u64); 10] {
+    pub fn amounts(&self) -> [(&'static str, u64); 12] {
         [
             ("Coin", self.coin),
             ("Wood", self.wood),
@@ -63,8 +70,23 @@ impl Stock {
             ("Gunpowder", self.gunpowder),
             ("Bullets", self.bullets),
             ("Cannon balls", self.cannon_balls),
-            ("Cannons", self.cannons),
+            (Gun::Light.name(), self.light_cannons),
+            (Gun::Medium.name(), self.cannons),
+            (Gun::Heavy.name(), self.heavy_cannons),
         ]
+    }
+
+    /// How many cannons of a size there are.
+    pub fn cannons_of(mut self, gun: Gun) -> u64 {
+        *self.cannons_mut(gun)
+    }
+
+    pub fn cannons_mut(&mut self, gun: Gun) -> &mut u64 {
+        match gun {
+            Gun::Light => &mut self.light_cannons,
+            Gun::Medium => &mut self.cannons,
+            Gun::Heavy => &mut self.heavy_cannons,
+        }
     }
 
     /// What it is for this many of what costs that much.
@@ -96,7 +118,8 @@ impl Stock {
     }
 
     /// Reads what a country has. Files from before there was gunpowder don't say how much of the
-    /// new things there is, so the country has as much of them as a new one.
+    /// new things there is, so the country has as much of them as a new one. The same goes for
+    /// light and heavy cannons, which came later.
     pub fn read<'de, D: Deserializer<'de>>(file: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct Saved {
@@ -122,6 +145,14 @@ impl Stock {
                 bullets: of("bullets"),
                 cannon_balls: of("cannon_balls"),
                 cannons: of("cannons"),
+                light_cannons: rest
+                    .get("light_cannons")
+                    .copied()
+                    .unwrap_or(stock.light_cannons),
+                heavy_cannons: rest
+                    .get("heavy_cannons")
+                    .copied()
+                    .unwrap_or(stock.heavy_cannons),
                 ..stock
             },
         })
@@ -138,7 +169,9 @@ impl Stock {
             gunpowder: mix(self.gunpowder, other.gunpowder),
             bullets: mix(self.bullets, other.bullets),
             cannon_balls: mix(self.cannon_balls, other.cannon_balls),
+            light_cannons: mix(self.light_cannons, other.light_cannons),
             cannons: mix(self.cannons, other.cannons),
+            heavy_cannons: mix(self.heavy_cannons, other.heavy_cannons),
         }
     }
 
@@ -147,7 +180,9 @@ impl Stock {
         let amounts = self.amounts().into_iter().filter(|it| it.1 > 0);
         let words = amounts.map(|(what, amount)| match what {
             "Coin" if amount == 1 => "1 coin".into(),
-            "Cannons" if amount == 1 => "1 cannon".into(),
+            "Light cannons" if amount == 1 => "1 light cannon".into(),
+            "Medium cannons" if amount == 1 => "1 medium cannon".into(),
+            "Heavy cannons" if amount == 1 => "1 heavy cannon".into(),
             "Coin" => format!("{} coins", grouped(amount)),
             _ => format!("{} {}", grouped(amount), what.to_lowercase()),
         });
@@ -182,6 +217,22 @@ mod tests {
         assert_eq!(stock, before);
         stock.pay(&cost.times(1_200), "Aldoria").unwrap();
         assert_eq!((stock.coin, stock.iron, stock.wood), (26_000, 0, 7));
+    }
+
+    #[test]
+    fn older_files_have_as_many_new_cannons_as_a_new_country() {
+        let read = |json: &str| {
+            let mut file = serde_json::Deserializer::from_str(json);
+            Stock::read(&mut file).unwrap()
+        };
+        let stock = read(r#"{"coin": 5, "gunpowder": 7, "cannons": 3}"#);
+        let cannons = Gun::ALL.map(|it| stock.cannons_of(it));
+        assert_eq!((stock.gunpowder, cannons), (7, [200, 3, 200]));
+        let stock = read(r#"{"gunpowder": 7, "light_cannons": 0, "heavy_cannons": 1}"#);
+        assert_eq!(Gun::ALL.map(|it| stock.cannons_of(it)), [0, 0, 1]);
+        assert_eq!(read(r#"{"coin": 5}"#).cannons, 200);
+        let json = serde_json::to_string(&stock).unwrap();
+        assert_eq!(read(&json), stock);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use world_view_bevy::{controls::Clicks, map::WorldMap};
 use crate::{
     aim::{Aim, Aiming, Ring},
     armies::Army,
+    arming::Cannons,
     camps::SHIPS_APART,
     claims::Visited,
     day::{Day, MOVES},
@@ -142,6 +143,7 @@ impl Day {
                 heading: HEADING,
                 moves: MOVES,
                 army: Some(fleet),
+                cannons: Cannons::default(),
             }
         });
         let ships: Vec<_> = ships.collect();

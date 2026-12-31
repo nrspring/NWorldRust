@@ -425,7 +425,11 @@ mod tests {
             "100,000",
             "Cannon balls",
             "10,000",
-            "Cannons",
+            "Light cannons",
+            "200",
+            "Medium cannons",
+            "200",
+            "Heavy cannons",
             "200",
         ];
         assert_eq!(words[3..], expected);

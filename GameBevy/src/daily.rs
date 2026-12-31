@@ -306,6 +306,7 @@ mod tests {
             heading: 0.0,
             moves: 0.0,
             army: None,
+            cannons: Default::default(),
         });
     }
 

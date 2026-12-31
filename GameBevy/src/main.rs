@@ -9,6 +9,8 @@ mod aim;
 mod alert;
 mod ammunition;
 mod armies;
+mod arming;
+mod arming_part;
 mod army_drop;
 mod battle;
 mod battle_clash;

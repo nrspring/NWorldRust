@@ -14,6 +14,7 @@ use std::cmp::Ordering;
 use bevy::math::Vec2;
 
 use crate::{
+    arming::Gun,
     day::Day,
     ids::TroopId,
     news::{Event, News, counted},
@@ -28,10 +29,17 @@ pub const CREW: u32 = 10;
 
 impl TroopKind {
     pub fn is_artillery(self) -> bool {
-        matches!(
-            self,
-            Self::LightArtillery | Self::Artillery | Self::HeavyArtillery
-        )
+        self.gun().is_some()
+    }
+
+    /// The size of their cannons, if they have any.
+    pub fn gun(self) -> Option<Gun> {
+        match self {
+            Self::LightArtillery => Some(Gun::Light),
+            Self::Artillery => Some(Gun::Medium),
+            Self::HeavyArtillery => Some(Gun::Heavy),
+            Self::Militia | Self::Troops | Self::LightCavalry | Self::HeavyCavalry => None,
+        }
     }
 
     /// How many cannons so many of them have.
