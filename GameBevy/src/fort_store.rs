@@ -6,7 +6,10 @@
 //!
 //! The troops inside can always take ammunition from the store, and put theirs into it. That stays
 //! in the fort, so it also works when nothing gets there. What they eat is something else
-//! (`forts.rs`). `store_part.rs` is for how the player does all of this.
+//! (`forts.rs`). Artillery can leave cannons to the fort in the same way, and take others of the
+//! same size, up to one for each crew. `store_part.rs` is for how the player does all of this.
+
+use std::cmp::Ordering;
 
 use crate::{
     arming::{Cannons, Gun},
@@ -77,6 +80,14 @@ pub fn most(size: BuildingSize) -> Stock {
         cannon_balls,
         ..Stock::NOTHING
     }
+}
+
+/// Whether that much ammunition fits into the store of a fort.
+fn has_room(fort: &Building, store: Stock) -> bool {
+    let most = most(fort.size);
+    Good::AMMUNITION
+        .iter()
+        .all(|it| it.of(store) <= it.of(most))
 }
 
 impl Building {
@@ -150,6 +161,60 @@ impl Day {
         }
     }
 
+    /// Changes how many cannons artillery in a fort has. The others are in the store, and what it
+    /// carries for them goes with them. If there aren't enough or there is no room, it is as many
+    /// as possible.
+    pub fn share_cannons(&mut self, id: TroopId, count: u32) -> Result<(), String> {
+        let info = self
+            .unit(Unit::Troop(id))
+            .ok_or("There is no such troop.")?;
+        self.check_leads(&info)?;
+        let troop = self.troop(id).ok_or("There is no such troop.")?;
+        let name = troop.name.clone();
+        let fort = troop.fort.and_then(|it| self.building(it));
+        let fort = *fort.ok_or_else(|| format!("{name} isn't in a fort."))?;
+        let gun = troop.kind.gun();
+        let gun = gun.ok_or_else(|| format!("{name} doesn't use any cannons."))?;
+        let what = gun.name().to_lowercase();
+        let good = Good::Cannon(gun);
+        let (has, full) = (troop.cannons_left(), troop.kind.cannons(troop.members));
+        let there = good.of(fort.store);
+        let room = good.of(most(fort.size)).saturating_sub(there);
+        let now = match count.min(full) {
+            count if count > has => has + u64::from(count - has).min(there) as u32,
+            count => has - u64::from(has - count).min(room) as u32,
+        };
+        if now == has {
+            return match count.min(full).cmp(&has) {
+                Ordering::Equal => Ok(()),
+                Ordering::Greater => Err(format!("This fort has no {what} left.")),
+                Ordering::Less => Err(format!("This fort has no room for more {what}.")),
+            };
+        }
+        // All ammunition goes into the store, and they take as many rounds as before, if they can.
+        let carried = troop.rounds_left();
+        let mut store = fort.store.plus(&troop.round().times(carried));
+        *good.of_mut(&mut store) = there + u64::from(has) - u64::from(now);
+        let round = gun.shot().times(now);
+        let mut rounds = 0;
+        while now > 0 && rounds < carried && store.pay(&round, "The fort").is_ok() {
+            rounds += 1;
+        }
+        if now < has && !has_room(&fort, store) {
+            return Err("There is no room for their ammunition in the store of the fort.".into());
+        }
+        let country = info.country;
+        self.set_store(fort.id, store);
+        for troop in self.troops.iter_mut().filter(|it| it.id == id) {
+            troop.rounds = Some(rounds);
+            troop.cannons = (now < full).then_some(now);
+        }
+        let cannons = Cannons::only(gun, now);
+        let news = News::new(Some(country), Event::CannonsShared { name, cannons });
+        self.replace_news(news.about(id).in_region(Some(fort.region)));
+        Ok(())
+    }
+
     /// Changes how many rounds a troop in a fort carries. What it takes comes from the store, and
     /// what it gives away goes there. If there isn't enough or no room, it is as many as possible.
     pub fn share(&mut self, id: TroopId, rounds: u32) -> Result<(), String> {
@@ -162,11 +227,11 @@ impl Day {
         let fort = troop.fort.and_then(|it| self.building(it));
         let fort = *fort.ok_or_else(|| format!("{name} isn't in a fort."))?;
         let most = troop.kind.most_rounds();
-        if most == 0 {
-            return Err(format!("{name} doesn't need any ammunition."));
+        if !troop.is_armed() {
+            return Err(format!("{name} has nothing to shoot with."));
         }
         let (has, rounds) = (troop.rounds_left(), rounds.min(most));
-        let round = troop.kind.round(troop.members);
+        let round = troop.round();
         let (mut now, mut store) = (has, fort.store);
         while now < rounds {
             match store.pay(&round, "The fort") {
@@ -177,8 +242,7 @@ impl Day {
         }
         while now > rounds {
             let more = store.plus(&round);
-            let fits = |it: &Good| it.of(more) <= it.of(self::most(fort.size));
-            if !Good::AMMUNITION.iter().all(fits) {
+            if !has_room(&fort, more) {
                 if now == has {
                     return Err("There is no room for that in the store of the fort.".into());
                 }
@@ -399,6 +463,75 @@ pub mod tests {
         assert!(others.share(troop, 0).is_err());
         day.troops[0].kind = TroopKind::LightCavalry;
         let error = day.share(troop, 1).unwrap_err();
-        assert!(error.ends_with("doesn't need any ammunition."));
+        assert!(error.ends_with("has nothing to shoot with."));
+    }
+
+    #[test]
+    fn artillery_exchanges_cannons_with_the_fort() {
+        let (mut day, fort, troop) = with_garrison(TroopKind::Artillery);
+        let unit = Unit::Troop(troop);
+        let name = day.troops[0].name.clone();
+        assert_eq!(day.troops[0].cannons_left(), 20);
+        // It has all that it can use already.
+        assert_eq!(day.share_cannons(troop, 30), Ok(()));
+        day.troops[0].rounds = Some(6);
+        let all = |day: &Day| {
+            let mut all =
+                store_of(day).plus(&day.troops[0].round().times(day.troops[0].rounds_left()));
+            all.cannons += u64::from(day.troops[0].cannons_left());
+            (all.cannons, all.gunpowder, all.cannon_balls)
+        };
+        let before = all(&day);
+        day.set_fort_cut_off(fort, true).unwrap();
+
+        // What they have for a cannon goes with it.
+        day.share_cannons(troop, 15).unwrap();
+        assert_eq!(
+            (day.troops[0].cannons, day.troops[0].rounds),
+            (Some(15), Some(6))
+        );
+        let store = store_of(&day);
+        assert_eq!(
+            (store.cannons, store.gunpowder, store.cannon_balls),
+            (5, 300, 30)
+        );
+        let expected = format!("{name} now has 15 medium cannons, after an exchange with the fort");
+        assert_eq!(last(&day), expected);
+        // There is only room for 12 of them.
+        day.share_cannons(troop, 0).unwrap();
+        assert_eq!(day.troops[0].cannons, Some(8));
+        let error = day.share_cannons(troop, 0).unwrap_err();
+        assert_eq!(error, "This fort has no room for more medium cannons.");
+        assert_eq!(all(&day), before);
+
+        // Without ammunition for the cannons that come back, there are fewer rounds.
+        day.buildings[0].store.gunpowder = 0;
+        day.share_cannons(troop, 20).unwrap();
+        assert_eq!(
+            (day.troops[0].cannons, day.troops[0].rounds),
+            (None, Some(2))
+        );
+        let error = day.clone();
+        assert!(
+            !serde_json::to_string(&error.troops)
+                .unwrap()
+                .contains("cannons")
+        );
+
+        // Without any cannons, they have no ammunition either.
+        day.troops[0].members = 50;
+        day.share_cannons(troop, 0).unwrap();
+        assert_eq!(day.troops[0].cannons, Some(0));
+        assert_eq!(day.ammunition_of(unit), None);
+        assert!(day.share(troop, 1).is_err());
+        assert_eq!(
+            last(&day),
+            format!("{name} leaves all of its cannons to the fort")
+        );
+        day.buildings[0].store.cannons = 0;
+        let error = day.share_cannons(troop, 1).unwrap_err();
+        assert_eq!(error, "This fort has no medium cannons left.");
+        day.troops[0].kind = TroopKind::Troops;
+        assert!(day.share_cannons(troop, 1).is_err());
     }
 }

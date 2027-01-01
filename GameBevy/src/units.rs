@@ -117,6 +117,8 @@ pub struct Info<'a> {
     pub all_moves: f32,
     /// How many rounds a troop has left to shoot (`ammunition.rs`). It is 0 for everybody else.
     pub rounds: u32,
+    /// How many cannons artillery has, if it doesn't have as many as it can use.
+    pub cannons: Option<u32>,
     /// Whether they get no supplies, so that some of them are lost whenever a day ends.
     pub is_cut_off: bool,
     pub means: Means,
@@ -172,6 +174,7 @@ impl<'a> From<&'a Person> for Info<'a> {
             moves: person.moves,
             all_moves: MOVES,
             rounds: 0,
+            cannons: None,
             is_cut_off: false,
             means: Means::Land,
             look: Look::PERSON,
@@ -194,6 +197,7 @@ impl Day {
             moves: ship.moves,
             all_moves: MOVES,
             rounds: 0,
+            cannons: None,
             is_cut_off: self.is_ship_cut_off(ship),
             means: Means::Water(ship.kind.into()),
             look: Look::of_ship(ship.kind, ship.heading),
@@ -217,6 +221,7 @@ impl Day {
             moves: troop.moves,
             all_moves: troop.kind.moves(),
             rounds: troop.rounds_left(),
+            cannons: troop.cannons,
             is_cut_off: self.is_cut_off(troop),
             means: troop.kind.means(),
             look: Look::of_troop(troop.kind),

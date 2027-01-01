@@ -66,7 +66,7 @@ impl Day {
                     1
                 };
                 let cannon = it.kind.gun().map_or(0, Gun::space);
-                each * it.members + cannon * it.kind.cannons(it.members)
+                each * it.members + cannon * it.cannons_left()
             }),
             Unit::Army(id) => self.ranks(id).map(|it| self.space_of(it.unit)).sum(),
             Unit::Ship(_) => 0,

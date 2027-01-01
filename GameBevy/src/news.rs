@@ -127,6 +127,11 @@ pub enum Event {
         name: String,
         rounds: u32,
     },
+    /// Artillery has exchanged cannons with the fort that it is in. These are all that it has now.
+    CannonsShared {
+        name: String,
+        cannons: Cannons,
+    },
     /// Nothing is left for those inside.
     FortStarved {
         size: BuildingSize,
@@ -503,6 +508,13 @@ impl News {
             Event::RoundsShared { name, rounds } => {
                 let rounds = counted(*rounds as usize, "round");
                 format!("{name} now has {rounds}, with the store of the fort{place}")
+            }
+            Event::CannonsShared { name, cannons } if cannons.is_empty() => {
+                format!("{name} leaves all of its cannons to the fort{place}")
+            }
+            Event::CannonsShared { name, cannons } => {
+                let cannons = cannons.in_words();
+                format!("{name} now has {cannons}, after an exchange with the fort{place}")
             }
             Event::FortStarved { size } => {
                 let size = small(size);

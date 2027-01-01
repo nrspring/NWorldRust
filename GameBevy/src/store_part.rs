@@ -42,6 +42,8 @@ enum Change {
     Store(BuildingId, Good, Step),
     /// How many rounds a troop inside carries. The rest is in the store.
     Share(TroopId, Step),
+    /// The same for the cannons of artillery.
+    ShareCannons(TroopId, Step),
 }
 
 /// Adds this part to a dialog. It is filled in the next frame, and again whenever something has
@@ -69,6 +71,12 @@ fn stored_after(fort: &Building, good: Good, step: Step) -> u64 {
 fn rounds_after(troop: &Troop, step: Step) -> u32 {
     let (left, most) = (troop.rounds_left(), troop.kind.most_rounds());
     step.after(left.into(), most.into(), 1) as u32
+}
+
+/// The same for the cannons of artillery.
+fn cannons_after(troop: &Troop, step: Step) -> u32 {
+    let most = troop.kind.cannons(troop.members);
+    step.after(troop.cannons_left().into(), most.into(), PAIR.into()) as u32
 }
 
 fn show_part(game: Res<Game>, part: Single<(Entity, Ref<Part>)>, mut commands: Commands) {
@@ -132,7 +140,7 @@ fn spawn_goods(part: &mut ChildSpawnerCommands, day: &Day, fort: &Building, good
     }
 }
 
-/// The rows for those inside who need ammunition.
+/// The rows for those inside who shoot with something.
 fn spawn_garrison(part: &mut ChildSpawnerCommands, day: &Day, fort: &Building) {
     let troops = day.troops.iter().filter(|it| it.fort == Some(fort.id));
     let troops: Vec<_> = troops.filter(|it| it.kind.most_rounds() > 0).collect();
@@ -141,10 +149,26 @@ fn spawn_garrison(part: &mut ChildSpawnerCommands, day: &Day, fort: &Building) {
     }
     spawn_title(part, "Carried by those inside");
     for troop in troops {
-        let now = troop.rounds_left();
-        let amount = format!("{now} of {} rounds", troop.kind.most_rounds());
         let info = day.unit(Unit::Troop(troop.id));
         let is_ours = info.is_some_and(|it| day.check_leads(&it).is_ok());
+        if let Some(gun) = troop.kind.gun() {
+            let (now, full) = (troop.cannons_left(), troop.kind.cannons(troop.members));
+            let amount = format!("{now} of {full} {}", gun.name().to_lowercase());
+            let button_for = |step| {
+                let after = cannons_after(troop, step);
+                let result = day.clone().share_cannons(troop.id, after);
+                let change = Change::ShareCannons(troop.id, step);
+                is_ours.then_some((change, after != now && result.is_ok()))
+            };
+            spawn_row(part, &troop.name, amount, button_for, |button| {
+                button.observe(use_button);
+            });
+        }
+        if !troop.is_armed() {
+            continue;
+        }
+        let now = troop.rounds_left();
+        let amount = format!("{now} of {} rounds", troop.kind.most_rounds());
         let button_for = |step| {
             let after = rounds_after(troop, step);
             let is_possible = after != now && day.clone().share(troop.id, after).is_ok();
@@ -176,6 +200,10 @@ fn use_button(
         Change::Share(id, step) => {
             let troop = day.troop(id).ok_or("There is no such troop.")?;
             day.share(id, rounds_after(troop, step))
+        }
+        Change::ShareCannons(id, step) => {
+            let troop = day.troop(id).ok_or("There is no such troop.")?;
+            day.share_cannons(id, cannons_after(troop, step))
         }
     });
     notice.0 = result.err().unwrap_or_default();
@@ -270,6 +298,17 @@ mod tests {
         assert!(press(&mut app, Change::Share(troop, Step::None)));
         assert_eq!(day(&app).buildings[0].store, store);
         assert_eq!(Game::open(&folder.0).unwrap().day(), day(&app));
+
+        // The fort only has room for 12 medium cannons, and they have 20.
+        assert!(!press(&mut app, Change::ShareCannons(troop, Step::More)));
+        assert!(press(&mut app, Change::ShareCannons(troop, Step::None)));
+        assert!(press(&mut app, Change::ShareCannons(troop, Step::More)));
+        assert_eq!(day(&app).troops[0].cannons, Some(10));
+        let words = words_in(&mut app, part);
+        assert!(
+            words.contains(&"10 of 20 medium cannons".into()),
+            "{words:?}"
+        );
 
         // Others only see what there is.
         change(&mut app, |day| day.set_fort_cut_off(fort, false));

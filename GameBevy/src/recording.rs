@@ -766,6 +766,7 @@ mod tests {
                         is_entrenched: false,
                         members: None,
                         volleys: None,
+                        cannons: None,
                         has_surrendered: false,
                         part_of: None,
                         has_acted: false,

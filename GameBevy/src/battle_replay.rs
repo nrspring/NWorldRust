@@ -346,6 +346,7 @@ impl Stage<'_, '_> {
             if let (Some((number, (_, shoots))), Some(saved)) = (side, saved) {
                 let [before, left] = [warrior.members, saved.members].map(|it| it.unwrap_or(0));
                 let party = Party {
+                    cannons: saved.cannons,
                     figure,
                     name: warrior.name.clone(),
                     color: self.turns.color_of(warrior.country),
@@ -495,6 +496,7 @@ mod tests {
             is_entrenched: false,
             members: Some(it.members),
             volleys: None,
+            cannons: None,
             has_surrendered: false,
             part_of: None,
             has_acted: false,

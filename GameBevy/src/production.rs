@@ -203,6 +203,7 @@ impl Day {
             ship: None,
             // They have muskets, but nothing to shoot with.
             rounds: Some(0),
+            cannons: None,
         });
         let event = Event::MilitiaRaised {
             city: name,

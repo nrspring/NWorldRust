@@ -58,11 +58,16 @@ impl Gun {
     }
 
     /// How much gunpowder and how many balls a shot takes.
-    pub fn charge(self) -> (u64, u64) {
-        match self {
+    pub fn shot(self) -> Stock {
+        let (gunpowder, cannon_balls) = match self {
             Self::Light => (5, 1),
             Self::Medium => (10, 1),
             Self::Heavy => (20, 2),
+        };
+        Stock {
+            gunpowder,
+            cannon_balls,
+            ..Stock::NOTHING
         }
     }
 
@@ -92,6 +97,13 @@ impl Cannons {
             medium,
             heavy,
         }
+    }
+
+    /// So many of a single size.
+    pub fn only(gun: Gun, count: u32) -> Self {
+        let mut all = Self::default();
+        *all.of_mut(gun) = count;
+        all
     }
 
     pub fn is_empty(&self) -> bool {
@@ -128,15 +140,7 @@ impl Cannons {
 
     /// What it takes for each of them to shoot once.
     pub fn round(&self) -> Stock {
-        let each = Gun::ALL.map(|gun| {
-            let (gunpowder, cannon_balls) = gun.charge();
-            let once = Stock {
-                gunpowder,
-                cannon_balls,
-                ..Stock::NOTHING
-            };
-            once.times(self.of(gun))
-        });
+        let each = Gun::ALL.map(|gun| gun.shot().times(self.of(gun)));
         each.iter().fold(Stock::NOTHING, |all, it| all.plus(it))
     }
 

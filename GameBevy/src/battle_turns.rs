@@ -246,6 +246,7 @@ impl Turns {
             is_entrenched: it.is_entrenched,
             members: it.members,
             volleys: it.shot.map(|_| it.volleys),
+            cannons: it.cannons,
             has_surrendered: it.has_surrendered,
             part_of: it.part_of,
             has_acted: it.has_acted,
@@ -399,6 +400,8 @@ pub struct Warrior {
     /// How many times they can still do that, and how many rounds they can carry.
     pub volleys: u32,
     pub most: u32,
+    /// How many cannons they have, if they don't have as many as they can use.
+    pub cannons: Option<u32>,
     has_fought: bool,
     pub is_entrenched: bool,
     /// Whether they have done anything since the battle began.
@@ -438,6 +441,7 @@ impl Warrior {
             shot: kind.and_then(battle_combat::shot),
             volleys: saved.and_then(|it| it.volleys).unwrap_or(info.rounds),
             most: kind.map_or(0, TroopKind::most_rounds),
+            cannons: None,
             has_fought: saved.is_some_and(|it| it.has_fought),
             // In older files, cavalry can be entrenched.
             is_entrenched: can_entrench && saved.is_some_and(|it| it.is_entrenched),
@@ -446,7 +450,16 @@ impl Warrior {
         if let Some(members) = saved.and_then(|it| it.members) {
             warrior.set_members(members);
         }
+        warrior.set_cannons(saved.and_then(|it| it.cannons).or(info.cannons));
         warrior
+    }
+
+    /// Without any cannons, artillery can't shoot.
+    fn set_cannons(&mut self, cannons: Option<u32>) {
+        self.cannons = cannons;
+        if cannons == Some(0) {
+            (self.shot, self.volleys, self.most) = (None, 0, 0);
+        }
     }
 
     fn set_members(&mut self, members: u32) {
@@ -472,6 +485,7 @@ impl Warrior {
             members: self.members?,
             place: self.place,
             volleys: self.volleys,
+            cannons: self.cannons,
             is_entrenched: self.is_entrenched,
             is_in_woods: ground::is_wooded(map, self.place),
         })
@@ -508,7 +522,11 @@ impl Warrior {
         self.is_entrenched = self.can_entrench && saved.is_entrenched;
         self.has_acted = saved.has_acted;
         self.has_surrendered = saved.has_surrendered;
+        // Before they have split up, they may have had some.
+        self.shot = self.kind.and_then(battle_combat::shot);
+        self.most = self.kind.map_or(0, TroopKind::most_rounds);
         self.volleys = saved.volleys.unwrap_or(self.most);
+        self.set_cannons(saved.cannons);
         self.lost = 0;
         if let Some(members) = saved.members {
             // Those who have split off weren't killed.
@@ -747,6 +765,10 @@ fn split(
     };
     part.set_members(all / 2);
     whole.set_members(all - all / 2);
+    if let Some(cannons) = whole.cannons {
+        part.set_cannons(Some(cannons / 2));
+        whole.set_cannons(Some(cannons - cannons / 2));
+    }
     whole.has_acted = true;
     let report = format!("{} have split off.", part.name);
     let look = (model.clone(), *color);
@@ -804,6 +826,7 @@ fn attack(
         killed: killed[number],
         left: warrior.members.unwrap_or(0),
         shoots: shoots[number],
+        cannons: warrior.cannons,
     };
     let parties = [party(0, name, &own), party(1, other_name, &other)];
     Clash::new(parties, 1.0, Some(report)).begin(&mut commands);
@@ -1993,6 +2016,27 @@ pub mod tests {
     }
 
     #[test]
+    fn artillery_without_cannons_cannot_shoot() {
+        let (mut day, _) = met();
+        let id = day.troops[0].id;
+        day.troops[0].kind = TroopKind::Artillery;
+        let warrior = |cannons| {
+            let mut day = day.clone();
+            day.troops[0].cannons = cannons;
+            let info = day.unit(Unit::Troop(id)).unwrap();
+            Warrior::new(&info, Some(TroopKind::Artillery), "", Vec2::ZERO, None)
+        };
+        for cannons in [None, Some(4)] {
+            let warrior = warrior(cannons);
+            assert!(warrior.range() > Some(ARM) && warrior.cannons == cannons);
+        }
+        let empty = warrior(Some(0));
+        assert_eq!((empty.range(), empty.shot, empty.volleys), (None, None, 0));
+        // They can still fight hand-to-hand.
+        assert!(empty.can_fight);
+    }
+
+    #[test]
     fn some_are_faster_and_some_shoot_farther() {
         let (day, _) = met();
         let warrior = |kind| Warrior::new(&day.units().next().unwrap(), kind, "", Vec2::ZERO, None);
@@ -2017,6 +2061,7 @@ pub mod tests {
                 is_entrenched: false,
                 members: None,
                 volleys: None,
+                cannons: None,
                 has_surrendered: false,
                 part_of: None,
                 has_acted,

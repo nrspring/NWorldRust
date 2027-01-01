@@ -87,6 +87,10 @@ pub struct Troop {
     /// How many rounds they have left to shoot. Without that, they have as many as they can carry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rounds: Option<u32>,
+    /// How many cannons artillery has, after an exchange with a fort. Without that, it has as many
+    /// as it can use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cannons: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

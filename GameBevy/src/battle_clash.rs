@@ -128,6 +128,8 @@ pub struct Party {
     pub left: u32,
     /// What it has shot with, if it has.
     pub shoots: Option<Weapon>,
+    /// How many cannons it has, if it doesn't have as many as it can use.
+    pub cannons: Option<u32>,
 }
 
 /// An attack that is shown. The first one attacks the other.
@@ -418,7 +420,11 @@ fn play(
                 let people = party.left + party.killed;
                 let (count, [least, most]) = match weapon {
                     Weapon::Musket => ((people as f32).sqrt(), MUSKETS),
-                    Weapon::Cannon => (people as f32 / CREW as f32, CANNONS),
+                    Weapon::Cannon => {
+                        let most = people as f32 / CREW as f32;
+                        let count = party.cannons.map_or(most, |it| most.min(it as f32));
+                        (count, CANNONS)
+                    }
                 };
                 for _ in 0..count.clamp(least, most) as usize {
                     let size = sizes[number];
@@ -722,6 +728,7 @@ pub mod tests {
     #[test]
     fn it_says_how_many_are_left() {
         let party = |killed, left| Party {
+            cannons: None,
             figure: Entity::PLACEHOLDER,
             name: "500 light artillery".into(),
             color: CountryColor::numbered(0),

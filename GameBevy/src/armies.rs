@@ -143,6 +143,7 @@ impl Day {
             moves: tenths(share * all_moves),
             all_moves,
             rounds: 0,
+            cannons: None,
             is_cut_off: self.is_army_cut_off(army),
             means,
             look: *self.looks_of(army.id).first().unwrap_or(&Look::PERSON),

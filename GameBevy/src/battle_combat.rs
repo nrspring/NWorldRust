@@ -15,7 +15,7 @@
 
 use bevy::math::Vec2;
 
-use crate::{ids, troops::TroopKind, units::Means};
+use crate::{ammunition::CREW, ids, troops::TroopKind, units::Means};
 
 /// How far away an enemy can be who is attacked hand-to-hand, from middle to middle, in map pixels.
 pub const ARM: f32 = 4.0;
@@ -101,6 +101,8 @@ pub struct Fighter {
     pub place: Vec2,
     /// How many rounds they have left.
     pub volleys: u32,
+    /// How many cannons they have, if they don't have as many as they can use.
+    pub cannons: Option<u32>,
     pub is_entrenched: bool,
     pub is_in_woods: bool,
 }
@@ -127,6 +129,12 @@ impl Fighter {
 
     /// How many of them can do something in a fight.
     fn strikers(&self, other: &Self, is_defending: bool) -> u32 {
+        // Each cannon only keeps its crew busy.
+        if let Some(cannons) = self.cannons
+            && self.shoots_at(other) == Some(Weapon::Cannon)
+        {
+            return self.members.min(cannons * CREW);
+        }
         match is_defending && other.charges(self) {
             true => self.members.min(other.members),
             false => self.members,
@@ -229,6 +237,7 @@ mod tests {
             members,
             place: Vec2::new(x, 0.0),
             volleys: 6,
+            cannons: None,
             is_entrenched: false,
             is_in_woods: false,
         }
@@ -353,6 +362,17 @@ mod tests {
             ..cannons
         };
         assert_eq!(forecast([&empty, &troops]), [(0, 0); 2]);
+        // With half of the cannons, they kill half as many, but not hand-to-hand.
+        let half = Fighter {
+            cannons: Some(50),
+            ..cannons
+        };
+        let killed = |own: &Fighter, x: f32| {
+            let others = fighter(TroopKind::Troops, 1_000, x);
+            forecast([own, &others])[1].1
+        };
+        assert!(killed(&cannons, 25.0).abs_diff(2 * killed(&half, 25.0)) <= 1);
+        assert_eq!(killed(&cannons, 2.0), killed(&half, 2.0));
         // Muskets are only good for a short distance, but heavy cannons are worse for the others
         // than all of them.
         let near = |kind| fighter(kind, 100, 32.0);

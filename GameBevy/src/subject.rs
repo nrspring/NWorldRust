@@ -151,8 +151,11 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
             let pay = pay_fact(day, troop.pay());
             let most = troop.kind.most_rounds();
             let rounds = format!("{} of {most} rounds", troop.rounds_left());
-            let rounds = (most > 0).then_some(("Ammunition", rounds));
-            let facts = [members, moves].into_iter().chain(rounds);
+            let rounds = troop.is_armed().then_some(("Ammunition", rounds));
+            let full = troop.kind.cannons(troop.members);
+            let cannons = format!("{} of {full}", troop.cannons_left());
+            let cannons = (full > 0).then_some(("Cannons", cannons));
+            let facts = [members, moves].into_iter().chain(cannons).chain(rounds);
             facts.chain([pay]).chain(city).collect()
         }
         Unit::Army(id) if day.army(id)?.at_sea => {

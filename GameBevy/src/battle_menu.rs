@@ -66,8 +66,13 @@ fn fill_layer(layer: &mut ChildSpawnerCommands, warrior: &Warrior) {
     let rounds = ("Rounds", format!("{} of {}", warrior.volleys, warrior.most));
     let rounds = warrior.shot.map(|_| rounds);
     let movement = ("Movement", format!("{} of {}", warrior.left, warrior.all));
+    let cannons = warrior.cannons.map(|it| ("Cannons", it.to_string()));
     // The wider one is further up, where there is nothing right next to it.
-    let facts: Vec<_> = rounds.into_iter().chain([movement]).collect();
+    let facts: Vec<_> = rounds
+        .into_iter()
+        .chain(cannons)
+        .chain([movement])
+        .collect();
     let fight = warrior.can_fight.then_some((Order::Fight, "Fight"));
     let entrench = warrior
         .can_entrench

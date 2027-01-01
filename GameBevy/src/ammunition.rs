@@ -78,19 +78,36 @@ impl TroopKind {
                 ..Stock::NOTHING
             },
             Self::LightArtillery | Self::Artillery | Self::HeavyArtillery => {
-                let (gunpowder, cannon_balls) = self.gun().map_or((0, 0), Gun::charge);
-                let cannon = Stock {
-                    gunpowder,
-                    cannon_balls,
-                    ..Stock::NOTHING
-                };
-                cannon.times(self.cannons(members))
+                let shot = self.gun().map_or(Stock::NOTHING, Gun::shot);
+                shot.times(self.cannons(members))
             }
         }
     }
 }
 
 impl Troop {
+    /// How many cannons they have. They can't use more than they have people for.
+    pub fn cannons_left(&self) -> u32 {
+        let most = self.kind.cannons(self.members);
+        self.cannons.map_or(most, |it| it.min(most))
+    }
+
+    /// Whether they have anything to shoot with.
+    pub fn is_armed(&self) -> bool {
+        match self.kind.is_artillery() {
+            true => self.cannons_left() > 0,
+            false => self.kind.most_rounds() > 0,
+        }
+    }
+
+    /// What a round takes for all of them.
+    pub fn round(&self) -> Stock {
+        match self.kind.gun() {
+            Some(gun) => gun.shot().times(self.cannons_left()),
+            None => self.kind.round(self.members),
+        }
+    }
+
     /// How many rounds they have left.
     pub fn rounds_left(&self) -> u32 {
         let most = self.kind.most_rounds();
@@ -125,12 +142,13 @@ impl Day {
             Unit::Army(id) => it.army == Some(id),
             Unit::Person(_) | Unit::Ship(_) => false,
         });
+        let troops = troops.filter(|it| it.is_armed());
         let troops = troops.map(|it| Shooter {
             id: it.id.into(),
             weight: it.members,
             left: it.rounds_left(),
             most: it.kind.most_rounds(),
-            round: it.kind.round(it.members),
+            round: it.round(),
         });
         let ships = self.ships.iter().filter(move |it| is_in(it, unit));
         // What transports carry isn't used by them.
@@ -142,7 +160,7 @@ impl Day {
             most: SHIP_ROUNDS,
             round: it.cannons.round(),
         });
-        troops.filter(|it| it.most > 0).chain(ships)
+        troops.chain(ships)
     }
 
     /// How much ammunition a unit has, in percent of what it can carry. There is no answer for

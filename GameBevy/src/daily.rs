@@ -293,6 +293,7 @@ mod tests {
             army: None,
             ship: None,
             rounds: None,
+            cannons: None,
         });
         id
     }

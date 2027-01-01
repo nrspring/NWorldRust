@@ -104,6 +104,7 @@ impl Day {
                 army: Some(id),
                 ship: None,
                 rounds: None,
+                cannons: None,
             });
         }
         let army = Army {

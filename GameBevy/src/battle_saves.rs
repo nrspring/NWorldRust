@@ -70,6 +70,9 @@ pub struct SavedWarrior {
     /// How many times they can still shoot. Older files don't have that either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volleys: Option<u32>,
+    /// How many cannons they have, if they don't have as many as they can use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cannons: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_surrendered: bool,
     /// The unit that they have split off from in this battle.
@@ -215,6 +218,7 @@ impl Day {
                 true => 0,
                 false => saved.members.unwrap_or(troop.members).min(troop.members),
             };
+            troop.cannons = saved.cannons.or(troop.cannons);
             // Without a shot, nothing is different.
             if let Some(left) = saved.volleys.filter(|it| *it != troop.rounds_left()) {
                 troop.rounds = Some(left);
@@ -232,9 +236,13 @@ impl Day {
                     let troop = &self.troops[it];
                     u64::from(troop.members) * u64::from(troop.rounds_left())
                 });
+                let pair = [whole, part].map(|it| &self.troops[it]);
+                let cannons = pair.iter().any(|it| it.cannons.is_some());
+                let cannons = cannons.then(|| pair.iter().map(|it| it.cannons_left()).sum());
                 let members = mem::take(&mut self.troops[part].members);
                 let whole = &mut self.troops[whole];
                 whole.members += members;
+                whole.cannons = cannons;
                 // They share what they have left.
                 if members > 0 {
                     let each = rounds.iter().sum::<u64>() / u64::from(whole.members);
@@ -305,6 +313,7 @@ mod tests {
             is_entrenched: false,
             members: None,
             volleys: None,
+            cannons: None,
             has_surrendered: false,
             part_of: None,
             has_acted: false,
@@ -395,6 +404,29 @@ mod tests {
         };
         assert!(lost(own, before[0] - 700 + before[1], 0));
         assert!(lost(enemy, before[2], 450));
+    }
+
+    #[test]
+    fn they_share_their_cannons_when_they_come_back() {
+        let (mut day, _) = met();
+        day.troops[0].kind = crate::troops::TroopKind::Artillery;
+        day.troops[0].members = 200;
+        day.troops[0].cannons = Some(9);
+        let id = day.troops[0].id;
+        let mut battle = battle(&day);
+        let number = battle.units.iter().position(|it| it.unit == id.into());
+        let whole = &mut battle.units[number.unwrap()];
+        (whole.members, whole.cannons) = (Some(100), Some(5));
+        let mut part = whole.clone();
+        (part.unit, part.part_of) = (TroopId::new().into(), Some(whole.unit));
+        part.cannons = Some(4);
+        battle.units.push(part);
+        // Too few are left for five cannons.
+        battle.units[number.unwrap()].members = Some(30);
+        day.save_battle(battle);
+        day.end_battle(HERE.unwrap());
+        let troop = day.troop(id).unwrap();
+        assert_eq!((troop.members, troop.cannons), (130, Some(7)));
     }
 
     #[test]
