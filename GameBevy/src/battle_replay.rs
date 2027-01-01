@@ -14,17 +14,18 @@ use world_view_bevy::{
     controls::Keys,
     map::WorldMap,
     models::Model,
+    region::RegionId,
     roads::Bridge,
     widgets::{PAPER, pill_button, text},
 };
 
 use crate::{
-    battle_broadside::Vessel,
     battle_clash::{self, Clash, Fighting, Party, Passing},
     battle_report::in_sentence,
     battle_saves::{SavedBattle, SavedWarrior},
     battle_scene::{Combatant, sign_of},
-    battle_turns::{Built, Turns, Warrior},
+    battle_turns::{Built, Turns, Warrior, garrison_of},
+    coast,
     day::Day,
     dialogs::grouped,
     ids::{CountryId, SomeId},
@@ -232,7 +233,11 @@ fn what_happened_to_fort(
         !it.is_inside && before.is_some_and(|it| it.is_inside)
     };
     if fort.has_fought && !old.has_fought {
-        words.push("The fort attacks".into());
+        let is_at_sea = RegionId::from_raw(now.region).is_some_and(coast::is_sea);
+        words.push(format!(
+            "The fort {}",
+            if is_at_sea { "fires" } else { "attacks" }
+        ));
     }
     let lost = old.members.unwrap_or(0);
     let lost = lost.saturating_sub(fort.members.unwrap_or(0));
@@ -271,11 +276,18 @@ fn attacks_in(before: &SavedBattle, now: &SavedBattle, day: &Day) -> Vec<Attack>
     let [own, target] = first;
     let is_ship = now.warrior(own.0).is_some_and(|it| it.heading.is_some());
     let others = now.units.iter().filter(|it| {
-        let old = before.warrior(it.unit).and_then(|it| it.members);
-        is_ship && it.unit != target.0 && it.members < old
+        let harm = before.warrior(it.unit).map_or(0, |before| harm(before, it));
+        is_ship && it.unit != target.0 && !it.is_inside && harm > 0
     });
     let others = others.map(|it| [own, (it.unit, false)]);
     iter::once(first).chain(others).collect()
+}
+
+/// How many of them were killed in the meantime, or how much was damaged.
+fn harm(before: &SavedWarrior, now: &SavedWarrior) -> u32 {
+    let [old, left] = [before, now].map(|it| it.members.unwrap_or(0));
+    let [new, worn] = [before, now].map(|it| it.fort.as_ref().map_or(0, |it| it.worn));
+    old.saturating_sub(left) + worn.saturating_sub(new)
 }
 
 /// The attack in which the most were killed.
@@ -285,6 +297,12 @@ fn attack_in(before: &SavedBattle, now: &SavedBattle, day: &Day) -> Option<Attac
         Some((before, now))
     });
     let country = |id: SomeId| country_in(day, id);
+    // Ships only fight with other ships and with forts.
+    let can_meet =
+        |a: &SavedWarrior, b: &SavedWarrior| match a.heading.is_some() == b.heading.is_some() {
+            true => a.fort.is_none() || b.fort.is_none(),
+            false => a.fort.is_some() || b.fort.is_some(),
+        };
     let (_, own) = pairs
         .clone()
         .find(|it| it.1.has_fought && !it.0.has_fought)?;
@@ -296,14 +314,14 @@ fn attack_in(before: &SavedBattle, now: &SavedBattle, day: &Day) -> Option<Attac
         !before.is_out()
             && !before.is_inside
             && now.members.is_some()
-            && now.heading.is_some() == own.heading.is_some()
+            && can_meet(now, own)
             && country(now.unit) != country(own.unit)
     });
     // If nobody was killed there, and nobody has shot back, it was probably the closest one.
     let (_, other) = enemies.max_by(|a, b| {
         let key = |(before, now): &(&SavedWarrior, &SavedWarrior)| {
             let shots = gone(before.volleys, now.volleys);
-            (gone(before.members, now.members), shots)
+            (harm(before, now), shots)
         };
         let distance = |it: &SavedWarrior| place.distance(it.place.into());
         let closer = distance(b.1).total_cmp(&distance(a.1));
@@ -423,7 +441,7 @@ impl Stage<'_, '_> {
         battle_clash::stop(&mut self.commands, &self.passing);
         let attacks = film.steps[film.now].2.iter().filter(|_| has_happened);
         let attacks: Vec<_> = attacks.copied().collect();
-        let mut parties: Vec<(SomeId, Party, Option<Vessel>)> = Vec::new();
+        let mut parties: Vec<(SomeId, Party, Warrior)> = Vec::new();
         for (figure, warrior, mut model, _, walk) in &mut self.warriors {
             self.commands.entity(figure).remove::<Fighting>();
             if walk.is_none() && model.place != warrior.place {
@@ -442,11 +460,19 @@ impl Stage<'_, '_> {
                     killed: before.saturating_sub(left),
                     left,
                     shoots: warrior.weapon().filter(|_| *shoots),
+                    fires: None,
                     is_ship: warrior.craft.is_some(),
                 };
-                parties.push((warrior.unit, party, warrior.vessel()));
+                parties.push((warrior.unit, party, warrior.clone()));
             }
         }
+        let garrisons: Vec<_> = parties
+            .iter()
+            .map(|(.., it)| {
+                let warriors = self.warriors.iter().map(|it| it.1);
+                garrison_of(it.country, warriors)
+            })
+            .collect();
         let fighting: Vec<_> = parties.iter().map(|it| it.1.figure).collect();
         let there = self.warriors.iter();
         let there = there.filter(|it| *it.3 != Visibility::Hidden);
@@ -506,13 +532,20 @@ impl Stage<'_, '_> {
         }
         self.turns.show(state);
         for (number, pair) in attacks.iter().enumerate() {
-            let pair = pair.map(|(unit, _)| parties.iter().find(|it| it.0 == unit));
-            let [Some((_, own, vessel)), Some((_, other, target))] = pair else {
+            let pair = pair.map(|(unit, _)| {
+                let mut all = parties.iter().zip(&garrisons);
+                all.find(|it| it.0.0 == unit)
+            });
+            let [
+                Some(((_, own, warrior), troops)),
+                Some(((_, other, target), _)),
+            ] = pair
+            else {
                 continue;
             };
             let mut own = own.clone();
-            if let Some((vessel, target)) = vessel.zip(*target) {
-                own.cannons = Some(vessel.guns_for(&target, number > 0).count());
+            if warrior.craft.is_some() || target.craft.is_some() {
+                own.fires = Some(warrior.guns_at(target, troops, number > 0).count());
             }
             let clash = Clash::new([own, other.clone()], SPEEDS[film.speed], None);
             clash.begin(&mut self.commands);

@@ -90,9 +90,9 @@ fn fill_layer(layer: &mut ChildSpawnerCommands, warrior: &Warrior) {
         .chain(cannons)
         .chain(hold.is_none().then_some(movement))
         .collect();
-    let fight = match craft {
-        Some(_) => warrior.shot.map(|_| (Order::Fight, "Fire")),
-        None => warrior.can_fight.then_some((Order::Fight, "Fight")),
+    let fight = match craft.is_some() || warrior.is_on_shore() {
+        true => warrior.shot.map(|_| (Order::Fight, "Fire")),
+        false => warrior.can_fight.then_some((Order::Fight, "Fight")),
     };
     let turns = [
         (Order::TurnLeft, "Turn left"),
@@ -104,7 +104,7 @@ fn fill_layer(layer: &mut ChildSpawnerCommands, warrior: &Warrior) {
         .then_some((Order::Entrench, "Entrench"));
     let can_split = warrior.can_fight && hold.is_none() && craft.is_none();
     let split = can_split.then_some((Order::Split, "Split"));
-    let can_surrender = warrior.can_fight && craft.is_none();
+    let can_surrender = warrior.can_fight && craft.is_none() && !warrior.is_on_shore();
     let surrender = can_surrender.then_some((Order::Surrender, "Surrender"));
     let orders = fight
         .into_iter()

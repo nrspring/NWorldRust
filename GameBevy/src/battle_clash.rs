@@ -138,8 +138,10 @@ pub struct Party {
     pub shoots: Option<Weapon>,
     /// How many cannons it has, if it doesn't have as many as it can use.
     pub cannons: Option<u32>,
-    /// For a ship, `killed` and `left` are about its hull, and only the cannons that it has fired
-    /// count.
+    /// How many cannons it has fired at somebody who doesn't shoot back at once. That is so as soon
+    /// as there is a ship.
+    pub fires: Option<u32>,
+    /// For a ship, `killed` and `left` are about its hull.
     pub is_ship: bool,
 }
 
@@ -444,8 +446,8 @@ fn play(
                 let people = party.left + party.killed;
                 let (count, [least, most]) = match weapon {
                     Weapon::Musket => ((people as f32).sqrt(), MUSKETS),
-                    Weapon::Cannon if party.is_ship => {
-                        (party.cannons.unwrap_or(0) as f32, [1.0, BROADSIDE])
+                    Weapon::Cannon if let Some(fires) = party.fires => {
+                        (fires as f32, [1.0, BROADSIDE])
                     }
                     Weapon::Cannon => {
                         let most = people as f32 / CREW as f32;
@@ -632,13 +634,11 @@ fn spawn_bubble(commands: &mut Commands, clash: &Clash, place: Vec3) {
 
 /// How many a unit has lost, and how many are left, in words.
 fn result_of(party: &Party) -> [String; 2] {
+    if let Some(cannons) = party.fires {
+        let fires = format!("fires {}", counted(cannons as usize, "cannon"));
+        return [String::new(), fires];
+    }
     if party.is_ship {
-        if let Some(cannons) = party.cannons.filter(|_| party.shoots.is_some()) {
-            return [
-                String::new(),
-                format!("fires {}", counted(cannons as usize, "cannon")),
-            ];
-        }
         let damage = match party.killed {
             0 => "no damage".into(),
             damage => format!("\u{2212}{damage}"),
@@ -774,6 +774,7 @@ pub mod tests {
     fn it_says_how_many_are_left() {
         let party = |killed, left| Party {
             cannons: None,
+            fires: None,
             is_ship: false,
             figure: Entity::PLACEHOLDER,
             name: "500 light artillery".into(),

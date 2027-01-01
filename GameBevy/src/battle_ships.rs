@@ -82,7 +82,7 @@ fn sink(
 pub mod tests {
     use std::f32::consts::FRAC_PI_2;
 
-    use world_view_bevy::{map::WorldMap, mark::FiringRange, widgets::Footer};
+    use world_view_bevy::{map::WorldMap, mark::FiringRange, region::RegionId, widgets::Footer};
 
     use super::*;
     use crate::{
@@ -96,13 +96,15 @@ pub mod tests {
         },
         coast::tests::{add_ship, at_sea, map, regions},
         data_folder::tests::Folder,
-        day::Day,
+        day::{BuildingKind, BuildingSize, Day},
         dialogs::{
             Close,
             tests::{find as find_one, is_open, words_in},
         },
+        fort_store::most,
         founding::tests::{app_on, day},
         game::tests::founded_game,
+        meetings::{meetings, tests::countries_in},
         news::Event,
         ships::ShipKind,
         units::Unit,
@@ -133,25 +135,46 @@ pub mod tests {
         day
     }
 
-    /// A battle between them that has just begun.
+    /// The militia of the player is in a fort at the shore, and a warship of the others is in the
+    /// shallow water in front of it.
+    pub fn guarded() -> Day {
+        let mut day = at_sea();
+        let land = regions()[0].raw();
+        let place = Vec2::new(97.0, 70.0);
+        let fort = day.build(BuildingKind::Fort, place, 0.0, land).unwrap();
+        let building = day.buildings.last_mut().unwrap();
+        building.size = BuildingSize::Medium;
+        building.store = most(BuildingSize::Medium);
+        day.troops[0].fort = Some(fort);
+        let ship = &mut day.ships[1];
+        (ship.name, ship.place) = ("Comet".into(), Vec2::new(103.0, 72.0).into());
+        (ship.cannons, ship.rounds) = (ship.kind.most_cannons(), 12);
+        day
+    }
+
+    /// A battle between two fleets that has just begun.
     fn begun(folder: &Folder) -> App {
+        begun_on(folder, fleets(), regions()[2])
+    }
+
+    fn begun_on(folder: &Folder, day: Day, region: RegionId) -> App {
         let mut game = founded_game(folder);
         game.change(|it| {
-            *it = fleets();
+            *it = day;
             Ok(())
         })
         .unwrap();
         drop(game);
         let mut app = app_on(folder, map);
         app.world_mut().spawn((Footer, Node::default()));
-        open(&mut app);
+        open(&mut app, region);
         app.world_mut().trigger(Close);
         app.update();
         app
     }
 
-    fn open(app: &mut App) {
-        app.world_mut().resource_mut::<Next>().0 = Some(Change::Begin(regions()[2]));
+    fn open(app: &mut App, region: RegionId) {
+        app.world_mut().resource_mut::<Next>().0 = Some(Change::Begin(region));
         app.update();
         let size = app.world().resource::<WorldMap>().size();
         app.insert_resource(world_view_bevy::camera::Viewpoint::new(size, size));
@@ -338,6 +361,161 @@ pub mod tests {
     }
 
     #[test]
+    fn forts_guard_the_water_in_front_of_them() {
+        let map = map();
+        let [land, shallow, deep] = regions();
+        let day = guarded();
+        let [own, enemy] = [0, 1].map(|it| day.countries[it].id);
+        let found = meetings(&day, &map);
+        let [meeting] = &found[..] else {
+            panic!("{found:?}");
+        };
+        assert_eq!(meeting.region, shallow);
+        assert_eq!(countries_in(meeting), [own, enemy]);
+        assert_eq!(meeting.sides[0].fort, Some(day.buildings[0].id));
+        let count = |change: &dyn Fn(&mut Day)| {
+            let mut day = guarded();
+            change(&mut day);
+            meetings(&day, &map).len()
+        };
+        // Nobody there has any cannons, or only one of them.
+        let disarm = |day: &mut Day| day.buildings[0].store = Default::default();
+        let unload = |day: &mut Day| day.ships[1].cannons = Cannons::default();
+        assert_eq!((count(&disarm), count(&unload)), (1, 1));
+        let both = |day: &mut Day| {
+            disarm(day);
+            unload(day);
+        };
+        assert_eq!(count(&both), 0);
+        // Nobody is in it, it is their own ship, or it is too far out.
+        assert_eq!(count(&|it| it.troops[0].fort = None), 0);
+        assert_eq!(count(&|it| it.ships[1].country = it.countries[0].id), 0);
+        let sail = |day: &mut Day| {
+            day.ships[1].place = Vec2::new(107.0, 72.0).into();
+            day.ships.remove(0);
+        };
+        assert_eq!(count(&sail), 0);
+        assert!(crate::coast::waterfront(&map, deep, Vec2::new(97.0, 70.0)).is_none());
+        // It is in another battle already.
+        let fight = |day: &mut Day| {
+            let fort = day.buildings[0].id;
+            let warrior = serde_json::json!({
+                "unit": fort, "place": {"x": 97.0, "y": 70.0}, "movement": 0.0,
+            });
+            let country = day.countries[0].id;
+            let battle = serde_json::json!({
+                "region": land.raw(), "round": 1, "countries": [country], "turn": country,
+                "scale": 5.0, "units": [warrior],
+            });
+            day.battles.push(serde_json::from_value(battle).unwrap());
+        };
+        let mut day = guarded();
+        fight(&mut day);
+        let is_there = |day: &Day| meetings(day, &map).iter().any(|it| it.region == shallow);
+        assert!(!is_there(&day));
+        day.battles[0].is_resolved = true;
+        assert!(is_there(&day));
+    }
+
+    /// Puts the ship in front of the fort, with its side to it.
+    fn come_close(app: &mut App) {
+        let place = find(app, "Medium fort").1.place;
+        change(app, "Comet", |it| {
+            it.place = place + 15.0 * Vec2::X;
+            it.craft.as_mut().unwrap().heading = 0.0;
+        });
+    }
+
+    #[test]
+    fn forts_and_ships_shoot_at_each_other() {
+        let folder = Folder::new("sea-fort");
+        let mut day = guarded();
+        // So many that it always hits.
+        day.buildings[0].store.light_cannons = 100;
+        let mut app = begun_on(&folder, day, regions()[1]);
+        let map = app.world().resource::<WorldMap>();
+        let water = |place: Vec2| {
+            crate::coast::closest(map, place, 9.0, |it| !map.is_land(it))
+                .map(|it| it.distance(place))
+        };
+        let place = {
+            let mut all = app.world().try_query::<&Warrior>().unwrap();
+            let fort = all.iter(app.world()).find(|it| it.hold.is_some());
+            fort.unwrap().place
+        };
+        // It stands right at the shore.
+        let distance = water(place).unwrap();
+        assert!((2.0..5.0).contains(&distance), "{distance}");
+        // The ship is too far away at first.
+        change(&mut app, "Comet", |it| it.place = place + 40.0 * Vec2::X);
+        order(&mut app, "Medium fort", Order::Fight);
+        assert_eq!(attacks(&app), 0);
+        come_close(&mut app);
+        let before = find(&mut app, "Medium fort").1.hold.unwrap();
+        // Its muskets don't count, and nobody can surrender to a ship.
+        select(&mut app, "Medium fort");
+        assert_eq!(find(&mut app, "Medium fort").1.shot, Some(30.0));
+        let mut buttons = app.world_mut().query::<&Order>();
+        let mut buttons = buttons.iter(app.world());
+        assert!(!buttons.any(|it| *it == Order::Surrender));
+        order(&mut app, "Medium fort", Order::Fight);
+        let fort = find(&mut app, "Medium fort").1;
+        let hold = fort.hold.unwrap();
+        assert!(hull(&mut app, "Comet") < 90);
+        assert!(hold.state.store.gunpowder < before.state.store.gunpowder);
+        assert_eq!((fort.members, hold.state.worn), (Some(1_000), 0));
+        assert_eq!(find(&mut app, "Comet").1.volleys, 12);
+        assert_eq!(attacks(&app), 1);
+
+        // With some luck, it has sunk. Now it has enough cannons to be sure that somebody is hit.
+        change(&mut app, "Comet", |it| {
+            it.members = Some(90);
+            it.craft.as_mut().unwrap().cannons = Cannons::new(200, 0, 0);
+        });
+        press_button(&mut app, Order::EndTurn);
+        order(&mut app, "Comet", Order::Fight);
+        let fort = find(&mut app, "Medium fort").1;
+        let hold = fort.hold.unwrap();
+        assert!(fort.members < Some(1_000) && hold.state.worn > 0);
+        assert!(hold.state.attacker.is_some());
+        assert_eq!(attacks(&app), 2);
+        let report = app.world().resource::<Turns>();
+        assert!(report.outcome(std::iter::empty()).is_some());
+    }
+
+    #[test]
+    fn a_fort_that_falls_to_ships_stays_empty() {
+        let folder = Folder::new("sea-fort-falls");
+        let mut app = begun_on(&folder, guarded(), regions()[1]);
+        come_close(&mut app);
+        press_button(&mut app, Order::EndTurn);
+        change(&mut app, "Comet", |it| {
+            it.craft.as_mut().unwrap().cannons = Cannons::new(120_000, 0, 0);
+        });
+        order(&mut app, "Comet", Order::Fight);
+        assert_eq!(find(&mut app, "Medium fort").1.members, Some(0));
+        let mut all = app.world_mut().query::<&Warrior>();
+        let turns = app.world().resource::<Turns>();
+        let outcome = turns.outcome(all.iter(app.world()));
+        assert_eq!(outcome.as_deref(), Some("Borduria has won the battle"));
+        app.world_mut().resource_mut::<Turns>().verdict = Some(crate::battle_turns::Verdict {
+            name: "Battle of the Cape".into(),
+            winner: None,
+        });
+        app.world_mut().resource_mut::<Next>().0 = Some(Change::End);
+        app.update();
+        let day = day(&app);
+        let fort = &day.buildings[0];
+        assert!(day.troops.is_empty() && fort.holder.is_none() && fort.worn > 200);
+        assert_eq!(
+            day.owner_of_building(fort).map(|it| it.id),
+            Some(day.countries[0].id)
+        );
+        let fell = |it: &&crate::news::News| matches!(it.event, Event::FortFell { .. });
+        assert_eq!(day.newsreel.iter().filter(fell).count(), 1);
+    }
+
+    #[test]
     fn a_battle_at_sea_goes_on_as_it_was() {
         let folder = Folder::new("sea-again");
         let mut app = begun(&folder);
@@ -348,7 +526,7 @@ pub mod tests {
         app.world_mut().resource_mut::<Next>().0 = Some(Change::Leave);
         app.update();
         app.update();
-        open(&mut app);
+        open(&mut app, regions()[2]);
         for old in before {
             let now = find(&mut app, &old.name).1;
             let [old, now] = [old, now].map(|it| {

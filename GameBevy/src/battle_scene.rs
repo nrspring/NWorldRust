@@ -5,7 +5,8 @@
 //! Those who are in a fort are there too, but nobody can see them. The fort itself is the one that
 //! fights.
 //!
-//! If the battle is at sea, whatever stands on the shores around it is there too.
+//! If the battle is at sea, whatever stands on the shores around it is there too. A fort that
+//! fights against the ships stands right at the water.
 //!
 //! All of that is only a picture of the saved game. Nothing in here changes anything in it.
 
@@ -30,6 +31,7 @@ use world_view_bevy::{
 use crate::{
     alert::{self, Alert},
     battle::ForBattle,
+    battle_forts::GIRTH,
     battle_lines::{Field, Fighter, Formation, ways_out},
     battle_turns::{Warrior, garrison_of},
     buildings, coast,
@@ -85,6 +87,9 @@ const FARTHEST: i32 = 12;
 /// How much further away from where it should be the middle of the battlefield can be than the
 /// closest place for that, if there is a fort, in map pixels.
 const NEAR: f32 = 4.0;
+
+/// How far apart the places are that are tried for a fort on a shore, in map pixels.
+const SHORE_STEP: f32 = 0.5;
 
 /// How many places are tried for a city on a shore.
 const TRIES: u8 = 5;
@@ -351,7 +356,8 @@ impl Scene {
         let in_the_way = obstacles(&there, world);
         let (enlargement, middles) = formation.find_room(world, smallest, &in_the_way);
         let map = enlargement.draw(world);
-        let field_day = day_on(there, world, &map, &enlargement);
+        let forts: Vec<_> = meeting.sides.iter().filter_map(|it| it.fort).collect();
+        let field_day = day_on(there, &forts, world, &map, &enlargement);
         let in_the_way = obstacles(&field_day, &map);
         let fort_of = |side: &meetings::Side| {
             let mut buildings = field_day.buildings.iter();
@@ -425,6 +431,9 @@ impl Scene {
             let saved = saved.and_then(|it| it.warrior(fort.id));
             let (country, place) = (side.country, fort.place());
             let mut stronghold = Warrior::of_fort(fort, country, place, guests, saved);
+            if let Some(hold) = &mut stronghold.hold {
+                hold.is_on_shore = coast::is_sea(region);
+            }
             let troops = inside.iter().filter_map(|it| it.warrior.as_ref());
             stronghold.muster(garrison_of(country, troops));
             let color = day.country_by(country).map(|it| it.color);
@@ -576,8 +585,21 @@ fn only_there(day: &Day, region: RegionId, coast: &Coast) -> Day {
     day
 }
 
-/// The same day with everything where it is on the `map` of the region.
-fn day_on(mut day: Day, world: &WorldMap, map: &WorldMap, enlargement: &Enlargement) -> Day {
+/// The same day with everything where it is on the `map` of the region. These `forts` take part.
+fn day_on(
+    mut day: Day,
+    forts: &[BuildingId],
+    world: &WorldMap,
+    map: &WorldMap,
+    enlargement: &Enlargement,
+) -> Day {
+    // As long as the buildings are where they are in the world.
+    let fronts = day.buildings.iter().filter(|it| forts.contains(&it.id));
+    let fronts = fronts.filter_map(|it| {
+        let water = coast::waterfront(world, enlargement.region, it.place())?;
+        Some((it.id, enlargement.place(water)))
+    });
+    let fronts: Vec<_> = fronts.collect();
     day.buildings.retain_mut(|building| {
         let place = building_place(building, world, map, enlargement);
         if let Some(place) = place {
@@ -585,6 +607,14 @@ fn day_on(mut day: Day, world: &WorldMap, map: &WorldMap, enlargement: &Enlargem
         }
         place.is_some()
     });
+    for (fort, water) in fronts {
+        let others = day.buildings.iter().filter(|it| it.id != fort);
+        let others: Vec<_> = others.map(|it| (it.place(), it.kind)).collect();
+        for building in day.buildings.iter_mut().filter(|it| it.id == fort) {
+            let place = place_at_water(map, building.place(), water, &others);
+            (building.x, building.y) = place.into();
+        }
+    }
     for city in &mut day.cities {
         let is_on_shore = city.region != Some(enlargement.region.raw());
         let place = match is_on_shore {
@@ -603,6 +633,29 @@ fn day_on(mut day: Day, world: &WorldMap, map: &WorldMap, enlargement: &Enlargem
         there.is_some()
     });
     day
+}
+
+/// Where a fort is that fights against ships. While the way to the water gets a lot longer, its
+/// cannons don't shoot any further than before. So it stands right at the shore, unless there is
+/// something else.
+fn place_at_water(
+    map: &WorldMap,
+    place: Vec2,
+    water: Vec2,
+    others: &[(Vec2, BuildingKind)],
+) -> Vec2 {
+    let is_free = |it: &Vec2| {
+        let around = (0..8).map(|turn| *it + GIRTH * Vec2::from_angle(turn as f32 * PI / 4.0));
+        let reach = |kind| CLOSE_UP * buildings::reach(kind);
+        ground::check(map, *it).is_ok()
+            && around.into_iter().all(|it| ground::check(map, it).is_ok())
+            && others
+                .iter()
+                .all(|(other, kind)| other.distance(*it) > reach(BuildingKind::Fort) + reach(*kind))
+    };
+    let steps = (water.distance(place) / SHORE_STEP).ceil() as usize;
+    let mut places = (0..steps).map(|it| water.move_towards(place, it as f32 * SHORE_STEP));
+    places.find(is_free).unwrap_or(place)
 }
 
 /// Where a city is that stands on a shore. While the way to the water gets a lot longer, the city
@@ -840,7 +893,7 @@ mod tests {
         let enlargement = Enlargement::new(&world, RegionId::from_raw(region).unwrap()).unwrap();
         let map = enlargement.draw(&world);
         let there = only_there(&day, enlargement.region, &Coast::default());
-        let there = day_on(there, &world, &map, &enlargement);
+        let there = day_on(there, &[], &world, &map, &enlargement);
         assert_eq!((there.cities.len(), there.buildings.len()), (1, 1));
         let place = enlargement.place(GROUND.place);
         assert!(there.cities[0].place().distance(place) < 0.1);
@@ -929,7 +982,7 @@ mod tests {
         for enlargement in [enlargement.clone(), enlargement.larger(1.15).unwrap()] {
             let map = enlargement.draw(&world);
             let there = only_there(&day, sea, &coast);
-            let there = day_on(there, &world, &map, &enlargement);
+            let there = day_on(there, &[], &world, &map, &enlargement);
             assert_eq!(there.buildings.len(), 2);
             for (building, before) in there.buildings.iter().zip(&day.buildings) {
                 assert!(shores::is_at_sea(&map, building.place()));
@@ -1001,7 +1054,7 @@ mod tests {
         let enlargement = Enlargement::new(&world, regions[0]).unwrap();
         let map = enlargement.draw(&world);
         let there = only_there(&day, regions[0], &Coast::default());
-        let there = day_on(there, &world, &map, &enlargement);
+        let there = day_on(there, &[], &world, &map, &enlargement);
         assert_eq!((there.bridges.len(), there.roads.len()), (1, 1));
         let bridge = &there.bridges[0];
         assert!(bridge.width > 4.0 * crossing.width);

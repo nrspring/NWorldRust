@@ -1,5 +1,6 @@
 //! What there is on the shores around a battle at sea. The cities, the buildings and the units
-//! there don't take part in it, but they are on its map.
+//! there don't take part in it, but they are on its map. Only the forts that stand right at the
+//! water do (`meetings.rs`).
 
 use bevy::prelude::*;
 use world_view_bevy::{
@@ -20,6 +21,10 @@ use crate::{
 /// is a narrow region of its own, and ships that fight behind that are still close to them.
 const INLAND: f32 = 6.0;
 pub const FARTHEST: f32 = 12.0;
+
+/// How much water there can be between the shore of a fort and a region of the sea at most, so that
+/// its cannons reach the ships there, in map pixels.
+const IN_FRONT: f32 = 1.5;
 
 /// How far apart the places are that tell how much of a way leads over land, in map pixels.
 const STEP: f32 = 0.5;
@@ -42,7 +47,7 @@ impl Coast {
     /// There is nothing around a region that is on land.
     pub fn around(region: RegionId, day: &Day, map: &WorldMap) -> Self {
         let mut found = Self::default();
-        if matches!(region.kind(), RegionKind::Land | RegionKind::Mountains) {
+        if !is_sea(region) {
             return found;
         }
         for city in &day.cities {
@@ -75,6 +80,22 @@ impl Coast {
         }
         found
     }
+}
+
+/// Whether only ships can be in a region.
+pub fn is_sea(region: RegionId) -> bool {
+    !matches!(region.kind(), RegionKind::Land | RegionKind::Mountains)
+}
+
+/// Where the water begins in front of a fort at this place, if it is close enough to a region of the
+/// sea to shoot at the ships there: the closest place in that region.
+pub fn waterfront(map: &WorldMap, region: RegionId, fort: Vec2) -> Option<Vec2> {
+    if !is_sea(region) {
+        return None;
+    }
+    let [there, _] = way_to(map, region, fort, 0.0)?;
+    let shore = closest(map, fort, FARTHEST, |it| !map.is_land(it))?;
+    (there.distance(fort) - shore.distance(fort) <= IN_FRONT).then_some(there)
 }
 
 /// How far a city reaches from its middle, unless it is too far away from a region anyway.

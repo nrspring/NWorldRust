@@ -9,15 +9,20 @@
 //! Each cannon hits or misses, and a larger one does more damage. In addition, each volley has some
 //! luck as a whole, as on land (`battle_combat.rs`). A ship with half of its hull or less only has
 //! half of its cannons and half of its movement left. Without any hull, it sinks.
+//!
+//! Forts on the shore fight against ships too. They shoot into all directions and hit more often,
+//! because they stand still. The shots of ships damage their walls as those of artillery do
+//! (`battle_forts.rs`), but not as much.
 
 use std::f32::consts::{FRAC_PI_4, FRAC_PI_6};
 
 use bevy::math::Vec2;
 
 use crate::{
+    ammunition::CREW,
     arming::{Cannons, Gun},
-    battle_combat::{Dice, LUCK, shot},
-    battle_forts::gunners,
+    battle_combat::{Dice, Fighter, LUCK, shot},
+    battle_forts::{Blows, Stronghold, gunners},
     ships::ShipKind,
 };
 
@@ -28,11 +33,15 @@ const RAKE: f32 = FRAC_PI_6;
 
 /// How good the chance of each cannon is to hit, and how much worse such a shot is for the others.
 const HIT: f32 = 0.25;
+
+/// The same for the cannons of a fort.
+const STEADY: f32 = 0.4;
+
 const RAKED: u32 = 2;
 
 impl Gun {
     /// How far it shoots, in map pixels. That is as far as on land.
-    fn range(self) -> f32 {
+    pub fn range(self) -> f32 {
         shot(gunners(self)).unwrap_or(0.0)
     }
 
@@ -110,9 +119,9 @@ impl Vessel {
         ranges.max_by(f32::total_cmp)
     }
 
-    /// The side on which another ship is, if it isn't ahead or behind.
-    pub fn side_of(&self, other: &Self) -> Option<Side> {
-        let offset = other.place - self.place;
+    /// The side on which a place is, if it isn't ahead or behind.
+    pub fn side_to(&self, place: Vec2) -> Option<Side> {
+        let offset = place - self.place;
         let side = match ahead(self.heading).perp_dot(offset) >= 0.0 {
             true => Side::Starboard,
             false => Side::Port,
@@ -120,11 +129,10 @@ impl Vessel {
         is_abeam(self.heading, offset).then_some(side)
     }
 
-    /// The cannons that can hit another ship. If their number is odd, the side that shoots second
-    /// has one less than the other.
-    pub fn guns_for(&self, other: &Self, is_second: bool) -> Cannons {
-        let distance = self.place.distance(other.place);
-        if self.rounds == 0 || self.side_of(other).is_none() {
+    /// The cannons that can hit somebody at a place who is this far away. If their number is odd,
+    /// the side that shoots second has one less than the other.
+    pub fn guns_to(&self, place: Vec2, distance: f32, is_second: bool) -> Cannons {
+        if self.rounds == 0 || self.side_to(place).is_none() {
             return Cannons::default();
         }
         map(self.working(), |gun, count| match distance <= gun.range() {
@@ -133,26 +141,38 @@ impl Vessel {
             false => 0,
         })
     }
+}
 
-    pub fn can_hit(&self, other: &Self) -> bool {
-        !self.guns_for(other, false).is_empty()
+/// Cannons that shoot at a ship.
+#[derive(Clone, Copy, Debug)]
+pub struct Salvo {
+    pub guns: Cannons,
+    /// Where they are.
+    pub from: Vec2,
+    /// Whether they are in a fort, and not on another ship.
+    pub is_on_land: bool,
+}
+
+impl Salvo {
+    fn hit(&self) -> f32 {
+        if self.is_on_land { STEADY } else { HIT }
     }
 
-    /// Whether the shots go through the whole length of another ship.
-    pub fn rakes(&self, other: &Self) -> bool {
-        let way = (self.place - other.place).normalize_or_zero();
+    /// Whether the shots go through the whole length of the ship.
+    pub fn rakes(&self, other: &Vessel) -> bool {
+        let way = (self.from - other.place).normalize_or_zero();
         way.dot(ahead(other.heading)).abs() >= RAKE.cos()
     }
 
-    fn times(&self, other: &Self) -> u32 {
+    fn times(&self, other: &Vessel) -> u32 {
         if self.rakes(other) { RAKED } else { 1 }
     }
 
-    /// How much damage these cannons do to another ship.
-    pub fn shoot(&self, other: &Self, guns: Cannons, dice: &mut Dice) -> u32 {
+    /// How much damage they do to the ship.
+    pub fn shoot(&self, other: &Vessel, dice: &mut Dice) -> u32 {
         let luck = 1.0 + LUCK * (2.0 * dice.roll() - 1.0);
         let damage = Gun::ALL.map(|gun| {
-            let hits = (0..guns.of(gun)).filter(|_| dice.roll() < luck * HIT);
+            let hits = (0..self.guns.of(gun)).filter(|_| dice.roll() < luck * self.hit());
             hits.count() as u32 * gun.damage()
         });
         other
@@ -161,9 +181,9 @@ impl Vessel {
     }
 
     /// How much that is in half of all cases, from the least to the most.
-    pub fn usually(&self, other: &Self, guns: Cannons) -> (u32, u32) {
-        let damage = Gun::ALL.map(|it| guns.of(it) * it.damage());
-        let middle = HIT * (self.times(other) * damage.iter().sum::<u32>()) as f32;
+    pub fn usually(&self, other: &Vessel) -> (u32, u32) {
+        let damage = Gun::ALL.map(|it| self.guns.of(it) * it.damage());
+        let middle = self.hit() * (self.times(other) * damage.iter().sum::<u32>()) as f32;
         let [least, most] = [-0.5, 0.5].map(|it| {
             let damage = middle * (1.0 + it * LUCK);
             other.hull.min(damage.round() as u32)
@@ -172,13 +192,40 @@ impl Vessel {
     }
 }
 
+/// What the cannons of a ship do to a fort: the chances to kill those inside, and how much older
+/// the walls are after that. On the waves, they only do half as much to the walls as on land.
+pub fn bombard(fort: &Stronghold, guns: Cannons) -> (Blows, u32) {
+    let (mut blows, mut damage) = (Blows::new(), 0);
+    for gun in Gun::ALL.into_iter().filter(|it| guns.of(*it) > 0) {
+        let crew = Fighter {
+            kind: gunners(gun),
+            members: guns.of(gun) * CREW,
+            place: Vec2::ZERO,
+            volleys: 1,
+            cannons: Some(guns.of(gun)),
+            is_entrenched: false,
+            is_in_woods: false,
+        };
+        // Only those that reach it are there.
+        let assault = fort.assault(&crew, 0.0);
+        blows.extend(assault.blows);
+        damage += assault.damage;
+    }
+    (blows, damage.div_ceil(2))
+}
+
 #[cfg(test)]
 mod tests {
     use std::f32::consts::PI;
 
     use super::*;
+    use crate::{battle_forts::SavedFort, day::BuildingSize};
 
     const EAST: f32 = PI / 2.0;
+
+    fn guns(own: &Vessel, other: &Vessel, is_second: bool) -> Cannons {
+        own.guns_to(other.place, own.place.distance(other.place), is_second)
+    }
 
     /// A ship with all of its cannons.
     fn ship(kind: ShipKind, place: Vec2, heading: f32) -> Vessel {
@@ -196,12 +243,12 @@ mod tests {
     fn ships_only_shoot_to_their_sides() {
         let own = ship(ShipKind::LargeWarship, Vec2::ZERO, EAST);
         let at = |x: f32, y: f32| ship(ShipKind::Frigate, Vec2::new(x, y), 0.0);
-        assert_eq!(own.side_of(&at(0.0, 10.0)), Some(Side::Starboard));
-        assert_eq!(own.side_of(&at(0.0, -10.0)), Some(Side::Port));
-        assert_eq!(own.side_of(&at(9.0, 10.0)), Some(Side::Starboard));
+        assert_eq!(own.side_to(at(0.0, 10.0).place), Some(Side::Starboard));
+        assert_eq!(own.side_to(at(0.0, -10.0).place), Some(Side::Port));
+        assert_eq!(own.side_to(at(9.0, 10.0).place), Some(Side::Starboard));
         for other in [at(10.0, 0.0), at(-10.0, 0.0), at(11.0, 9.0)] {
-            assert_eq!(own.side_of(&other), None);
-            assert!(!own.can_hit(&other));
+            assert_eq!(own.side_to(other.place), None);
+            assert!(guns(&own, &other, false).is_empty());
         }
     }
 
@@ -209,20 +256,20 @@ mod tests {
     fn half_of_the_cannons_are_on_each_side() {
         let own = ship(ShipKind::LargeWarship, Vec2::ZERO, EAST);
         let at = |y: f32| ship(ShipKind::Frigate, Vec2::new(0.0, y), 0.0);
-        assert_eq!(own.guns_for(&at(20.0), false), Cannons::new(15, 20, 10));
+        assert_eq!(guns(&own, &at(20.0), false), Cannons::new(15, 20, 10));
         // Only medium cannons shoot that far.
-        assert_eq!(own.guns_for(&at(25.0), false), Cannons::new(0, 20, 0));
-        assert!(own.guns_for(&at(31.0), false).is_empty());
+        assert_eq!(guns(&own, &at(25.0), false), Cannons::new(0, 20, 0));
+        assert!(guns(&own, &at(31.0), false).is_empty());
         let odd = Vessel {
             cannons: Cannons::new(3, 0, 0),
             ..own
         };
-        assert_eq!(odd.guns_for(&at(5.0), false).light, 2);
-        assert_eq!(odd.guns_for(&at(-5.0), true).light, 1);
+        assert_eq!(guns(&odd, &at(5.0), false).light, 2);
+        assert_eq!(guns(&odd, &at(-5.0), true).light, 1);
         assert_eq!((own.range(), odd.range()), (Some(30.0), Some(20.0)));
         // Nothing is left for them.
         let empty = Vessel { rounds: 0, ..own };
-        assert!(empty.range().is_none() && !empty.can_hit(&at(5.0)));
+        assert!(empty.range().is_none() && guns(&empty, &at(5.0), false).is_empty());
     }
 
     #[test]
@@ -232,8 +279,8 @@ mod tests {
             hull,
             ..ship(ShipKind::MediumWarship, Vec2::ZERO, EAST)
         };
-        assert_eq!(own(46).guns_for(&other, false), Cannons::new(10, 10, 4));
-        assert_eq!(own(45).guns_for(&other, false), Cannons::new(5, 5, 2));
+        assert_eq!(guns(&own(46), &other, false), Cannons::new(10, 10, 4));
+        assert_eq!(guns(&own(45), &other, false), Cannons::new(5, 5, 2));
     }
 
     #[test]
@@ -241,14 +288,18 @@ mod tests {
         let own = ship(ShipKind::MediumWarship, Vec2::ZERO, EAST);
         let place = Vec2::new(0.0, 15.0);
         let [beside, ahead] = [EAST, 0.0].map(|it| ship(ShipKind::LargeWarship, place, it));
-        assert!(!own.rakes(&beside) && own.rakes(&ahead));
-        let guns = own.guns_for(&beside, false);
+        let salvo = Salvo {
+            guns: guns(&own, &beside, false),
+            from: own.place,
+            is_on_land: false,
+        };
+        assert!(!salvo.rakes(&beside) && salvo.rakes(&ahead));
         // 10 light, 10 medium and 4 heavy cannons, and a quarter of them hits.
-        assert_eq!(own.usually(&beside, guns), (6, 17));
-        assert_eq!(own.usually(&ahead, guns), (13, 33));
+        assert_eq!(salvo.usually(&beside), (6, 17));
+        assert_eq!(salvo.usually(&ahead), (13, 33));
         let mean = |other: &Vessel| {
             let mut dice = Dice::new();
-            let all = (0..4_000).map(|_| own.shoot(other, guns, &mut dice));
+            let all = (0..4_000).map(|_| salvo.shoot(other, &mut dice));
             all.sum::<u32>() as f32 / 4_000.0
         };
         let [side, bow] = [mean(&beside), mean(&ahead)];
@@ -256,7 +307,38 @@ mod tests {
         assert!((21.0..25.0).contains(&bow), "{bow}");
         // Nobody loses more than there is.
         let wreck = Vessel { hull: 1, ..ahead };
-        assert_eq!(own.usually(&wreck, guns), (1, 1));
-        assert!(own.shoot(&wreck, guns, &mut Dice::new()) <= 1);
+        assert_eq!(salvo.usually(&wreck), (1, 1));
+        assert!(salvo.shoot(&wreck, &mut Dice::new()) <= 1);
+    }
+
+    #[test]
+    fn forts_hit_more_often() {
+        let other = ship(ShipKind::LargeWarship, Vec2::new(0.0, 15.0), EAST);
+        let usually = |is_on_land| {
+            let salvo = Salvo {
+                guns: Cannons::new(16, 12, 4),
+                from: Vec2::ZERO,
+                is_on_land,
+            };
+            salvo.usually(&other)
+        };
+        assert_eq!((usually(false), usually(true)), ((8, 20), (12, 32)));
+    }
+
+    #[test]
+    fn ships_damage_walls_half_as_much_as_artillery() {
+        let state = SavedFort::default();
+        let fort = |size| Stronghold {
+            size,
+            state: &state,
+            troops: Vec::new(),
+        };
+        // One side of a large warship.
+        let guns = Cannons::new(15, 20, 10);
+        let (blows, damage) = bombard(&fort(BuildingSize::Medium), guns);
+        assert_eq!((blows.len(), damage), (3, 58));
+        assert_eq!(blows.iter().map(|it| it.0).sum::<u32>(), 450);
+        assert!(bombard(&fort(BuildingSize::Large), guns).1 < 32);
+        assert_eq!(bombard(&fort(BuildingSize::Small), Cannons::default()).1, 0);
     }
 }

@@ -1,13 +1,17 @@
 //! Forts in a battle on land. A fort with a garrison fights like a single large unit that can't
 //! move: in one attack, it uses everything that reaches the target. Those are its own cannons, as
-//! long as there are people to serve them and ammunition in its store, and the muskets and cannons of
-//! everybody inside.
+//! long as there are people to serve them and ammunition in its store, and the muskets of everybody
+//! inside. Artillery can't use the cannons that it has brought along in there. Somebody has to move
+//! them to the fort before the battle (`fort_store.rs`).
 //!
 //! Its walls protect the garrison. Only cannons damage them. That is the same as the wear of the
 //! building (`wear.rs`), so an old fort is weaker, and everything stays as it is until somebody
 //! repairs it. As soon as nothing is left of them, there is a breach: the garrison is as safe as behind
 //! earthworks then, and only half of the fort's cannons can be used. Nobody attacks walls on
 //! horseback.
+//!
+//! A fort on the shore fights against the ships in front of it, with nothing but cannons
+//! (`battle_broadside.rs`). Nobody marches out then.
 //!
 //! The units inside can march out, a few in each turn (`battle_turns.rs`). If nobody inside is left,
 //! or if they surrender, the fort has fallen. What comes of that is in `battle_saves.rs`.
@@ -16,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ammunition::CREW,
-    arming::Gun,
+    arming::{Cannons, Gun},
     battle_combat::{ARM, DEFENSE, Fighter, Weapon, blow, shot},
     day::BuildingSize,
     ids::CountryId,
@@ -99,6 +103,14 @@ pub struct Volley {
     pub store: Stock,
 }
 
+/// The cannons that a fort shoots with at a ship.
+#[derive(Default)]
+pub struct Barrage {
+    pub guns: Cannons,
+    /// What is in the store after that.
+    pub store: Stock,
+}
+
 /// What somebody can do to a fort.
 #[derive(Default)]
 pub struct Assault {
@@ -145,8 +157,30 @@ impl Stronghold<'_> {
             *count > 0 && has_enough
         });
         let cannons = cannons.filter_map(|(gun, _)| shot(gunners(gun)));
-        let troops = self.troops.iter().filter_map(Fighter::range);
+        let troops = self.troops.iter().filter(|it| !it.kind.is_artillery());
+        let troops = troops.filter_map(Fighter::range);
         cannons.chain(troops).reduce(f32::max)
+    }
+
+    /// The same for what it has against ships, where muskets are of no use.
+    pub fn gun_reach(&self) -> Option<f32> {
+        let guns = self.barrage(0.0).guns;
+        let guns = Gun::ALL.into_iter().filter(|it| guns.of(*it) > 0);
+        guns.map(Gun::range).reduce(f32::max)
+    }
+
+    /// All cannons shoot at a ship that is this far from the walls.
+    pub fn barrage(&self, distance: f32) -> Barrage {
+        let mut barrage = Barrage {
+            store: self.state.store,
+            ..Barrage::default()
+        };
+        let guns = self.manned().filter(|it| it.0.range() >= distance);
+        for (gun, count) in guns {
+            let paid = pay(&mut barrage.store, gun, count);
+            barrage.guns = barrage.guns.plus(Cannons::only(gun, paid));
+        }
+        barrage
     }
 
     /// Everything shoots at somebody who is this far from the walls.
@@ -163,16 +197,15 @@ impl Stronghold<'_> {
             if shot(crew.kind).is_none_or(|it| it < distance) {
                 continue;
             }
-            let once = gun.shot();
-            let paid = (0..count).take_while(|_| volley.store.pay(&once, "The fort").is_ok());
-            let paid = paid.count() as u32;
+            let paid = pay(&mut volley.store, gun, count);
             if paid > 0 {
                 volley.cannons += paid;
                 volley.blows.push((paid * CREW, crew.shot_chance(target)));
             }
         }
         for (number, troop) in self.troops.iter().enumerate() {
-            if troop.range().is_some_and(|it| it >= distance) && troop.members > 0 {
+            let has_muskets = !troop.kind.is_artillery() && troop.members > 0;
+            if has_muskets && troop.range().is_some_and(|it| it >= distance) {
                 volley.shooters.push(number);
                 let blow = (troop.shooters(), troop.shot_chance(target));
                 volley.blows.push(blow);
@@ -224,6 +257,14 @@ impl Stronghold<'_> {
             },
         }
     }
+}
+
+/// Takes what so many cannons need for a shot out of the store. The result is for how many of them
+/// there is enough.
+fn pay(store: &mut Stock, gun: Gun, count: u32) -> u32 {
+    let once = gun.shot();
+    let paid = (0..count).take_while(|_| store.pay(&once, "The fort").is_ok());
+    paid.count() as u32
 }
 
 /// Shares so many killed among the units inside, by how many people each of them has.
@@ -305,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn everything_that_reaches_the_target_shoots() {
+    fn everything_but_the_cannons_of_the_artillery_shoots() {
         let state = full(BuildingSize::Medium);
         let fort = Stronghold {
             size: BuildingSize::Medium,
@@ -321,11 +362,24 @@ mod tests {
             let volley = fort.volley(&target, distance);
             (volley.cannons, volley.shooters)
         };
-        assert_eq!(at(3.0), (32, vec![0, 1]));
-        assert_eq!(at(15.0), (32, vec![1]));
-        assert_eq!(at(28.0), (12, vec![1]));
+        assert_eq!(at(3.0), (32, vec![0]));
+        assert_eq!(at(15.0), (32, vec![]));
+        assert_eq!(at(28.0), (12, vec![]));
         assert_eq!(at(31.0), (0, vec![]));
         assert_eq!(fort.reach(), Some(30.0));
+        assert_eq!(fort.barrage(15.0).guns, Cannons::new(16, 12, 4));
+        // The artillery only serves those of the fort.
+        let empty = SavedFort::default();
+        let only = |kind| Stronghold {
+            size: BuildingSize::Medium,
+            state: &empty,
+            troops: vec![fighter(kind, 200)],
+        };
+        let artillery = only(TroopKind::Artillery);
+        assert!(artillery.volley(&target, 3.0).blows.is_empty());
+        assert!(artillery.barrage(3.0).guns.is_empty());
+        assert_eq!((artillery.reach(), artillery.gun_reach()), (None, None));
+        assert_eq!(only(TroopKind::Troops).reach(), Some(8.0));
         // Earthworks help against it.
         let behind = Fighter {
             is_entrenched: true,

@@ -12,6 +12,7 @@ use world_view_bevy::{
 
 use crate::{
     battle::ForBattle,
+    battle_combat::Weapon,
     battle_forts::GATE,
     battle_replay::Film,
     battle_turns::{Turns, Warrior, march_out},
@@ -46,8 +47,8 @@ struct Garrison {
     /// The figures of all troops, with their names and what else there is to know about them.
     troops: Vec<(Entity, String, String)>,
     guests: Vec<String>,
-    /// How many of them can still march out in this turn.
-    gate: u32,
+    /// How many of them can still march out in this turn. Nobody can if the battle is at sea.
+    gate: Option<u32>,
 }
 
 impl Garrison {
@@ -59,7 +60,11 @@ impl Garrison {
         let mut inside: Vec<_> = inside.collect();
         inside.sort_by_key(|it| it.1.number);
         let troops = inside.into_iter().map(|(figure, it)| {
-            let rounds = it.shot.map(|_| counted(it.volleys as usize, "round"));
+            // The artillery can't use its own cannons in there.
+            let rounds = it.shot.map(|_| match it.weapon() {
+                Some(Weapon::Cannon) => "serves the fort's cannons".into(),
+                _ => counted(it.volleys as usize, "round"),
+            });
             let what = [Some(it.name.clone()), rounds].into_iter().flatten();
             let what: Vec<_> = what.collect();
             (figure, it.title.clone(), what.join("  \u{b7}  "))
@@ -68,7 +73,7 @@ impl Garrison {
             fort: fort.name.clone(),
             troops: troops.collect(),
             guests: hold.guests.clone(),
-            gate: GATE.saturating_sub(hold.state.marched),
+            gate: (!hold.is_on_shore).then(|| GATE.saturating_sub(hold.state.marched)),
         })
     }
 }
@@ -116,8 +121,9 @@ fn spawn_list(commands: &mut Commands, garrison: Garrison) {
             let count: usize = said.troops.len() + said.guests.len();
             let gate = match said.gate {
                 _ if said.troops.is_empty() => String::new(),
-                0 => "  \u{b7}  Nobody else can march out in this turn".into(),
-                gate => format!("  \u{b7}  {} can march out", grouped(gate.into())),
+                None => String::new(),
+                Some(0) => "  \u{b7}  Nobody else can march out in this turn".into(),
+                Some(gate) => format!("  \u{b7}  {} can march out", grouped(gate.into())),
             };
             let words = format!("{} inside{gate}", counted(count, "unit"));
             let below = Node {
@@ -128,11 +134,14 @@ fn spawn_list(commands: &mut Commands, garrison: Garrison) {
             panel.spawn((text(words, 13.0, MUTED), below));
             for (figure, title, what) in said.troops {
                 spawn_unit_row(panel, &title, &what, |row| {
+                    if said.gate.is_none() {
+                        return;
+                    }
                     let mut out = row.spawn((MarchOut(figure), button(Look::Quiet)));
                     out.with_child(text("March out", 13.0, PAPER));
                     out.entry::<Node>()
                         .and_modify(|mut node| node.flex_shrink = 0.0);
-                    if said.gate == 0 {
+                    if said.gate == Some(0) {
                         out.insert(InteractionDisabled);
                     }
                     out.observe(press);
@@ -181,7 +190,7 @@ mod tests {
         select(&mut app, "Medium fort");
         app.update();
         let expected = "Medium fort 4 units inside  \u{b7}  2 can march out \
-                        Gunners 500 light artillery  \u{b7}  6 rounds March out \
+                        Gunners 500 light artillery  \u{b7}  serves the fort's cannons March out \
                         Guards 800 troops  \u{b7}  10 rounds March out \
                         Watch 100 militia  \u{b7}  10 rounds March out \
                         Otto Stays inside";

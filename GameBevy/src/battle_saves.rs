@@ -315,12 +315,13 @@ impl Day {
     /// A fort that has fallen goes to the country that has attacked it last, with everything that is
     /// in its store. They need somebody who is still there for that. Individuals who were inside
     /// stand in front of it then. The region goes with it, unless there is a city, which keeps that.
+    /// Ships can't take one: nobody is in it then.
     fn give_forts_away(&mut self, battle: &SavedBattle, fallen: Vec<(BuildingId, CountryId)>) {
-        let region = battle.region;
         for (id, attacker) in fallen {
             let Some(fort) = self.building(id).copied() else {
                 continue;
             };
+            let region = fort.region;
             let from = self.owner_of_building(&fort).map(|it| it.id);
             let is_there = |it: &Troop| {
                 it.country == attacker && battle.warrior(it.id).is_some_and(|it| !it.is_out())

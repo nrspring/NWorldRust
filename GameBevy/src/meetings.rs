@@ -5,6 +5,9 @@
 //! fight for that: a troop, an army with one, or a ship. Everybody else whom they have in the
 //! region comes along. A fort fights too if there is a troop in it (`battle_forts.rs`). Those who
 //! are in training stay there.
+//!
+//! A fort also fights against the ships of others in the water right in front of it, if any of them
+//! has cannons. It can't be in two battles at once, so it only joins another one after the first.
 
 use std::{collections::BTreeMap, iter};
 
@@ -19,7 +22,9 @@ use world_view_bevy::{
 };
 
 use crate::{
+    arming::Gun,
     battle::{Change, Next, PutAway},
+    coast,
     colors::CountryColor,
     day::{Building, Day},
     flag::small_flag,
@@ -133,6 +138,13 @@ pub fn meetings(day: &Day, map: &WorldMap) -> Vec<Meeting> {
     for (region, ..) in &garrisons {
         regions.entry(*region).or_default();
     }
+    let mut garrisons = garrisons;
+    garrisons.extend(on_guard(day, map, &garrisons, &regions));
+    garrisons.retain(|(region, _, fort)| {
+        let battles = day.battles.iter().filter(|it| !it.is_resolved);
+        let mut others = battles.filter(|it| it.region != *region);
+        !others.any(|it| it.warrior(fort.id).is_some())
+    });
     let mut found = Vec::new();
     for (region, there) in &regions {
         let fort_of = |country: CountryId| {
@@ -175,6 +187,62 @@ pub fn meetings(day: &Day, map: &WorldMap) -> Vec<Meeting> {
         }
     }
     found
+}
+
+/// The forts of `garrisons` that fight against ships in the water in front of them, with the region
+/// where those are. A country only has one of them in each battle: the closest one to the others.
+fn on_guard<'a>(
+    day: &Day,
+    map: &WorldMap,
+    garrisons: &[(u16, CountryId, &'a Building)],
+    regions: &BTreeMap<u16, Vec<(Info, Vec2)>>,
+) -> Vec<(u16, CountryId, &'a Building)> {
+    // There can be several troops in each.
+    let mut forts = Vec::new();
+    for garrison in garrisons {
+        if !forts.contains(garrison) {
+            forts.push(*garrison);
+        }
+    }
+    let mut found = Vec::new();
+    for (number, there) in regions {
+        let region = RegionId::from_raw(*number).filter(|it| coast::is_sea(*it));
+        let Some(region) = region else {
+            continue;
+        };
+        let mut close = Vec::new();
+        for (_, country, fort) in &forts {
+            let enemies = there.iter().filter(|it| it.0.country != *country);
+            let enemies: Vec<_> = enemies.filter(|it| it.0.can_fight(day)).collect();
+            let has_cannons = has_cannons(fort)
+                || enemies.iter().any(|it| {
+                    let ships = day.ships.iter().filter(|ship| match it.0.unit {
+                        Unit::Army(id) => ship.army == Some(id),
+                        unit => unit == Unit::Ship(ship.id),
+                    });
+                    let mut ships = ships.filter(|it| it.kind.is_warship());
+                    ships.any(|it| !it.cannons.is_empty())
+                });
+            let distances = enemies.iter().map(|it| it.1.distance(fort.place()));
+            let distance = distances.fold(f32::INFINITY, f32::min);
+            let is_close = || coast::waterfront(map, region, fort.place()).is_some();
+            if !enemies.is_empty() && has_cannons && is_close() {
+                // If the battle has begun, it is still the same one.
+                let battle = day.battle_in(*number);
+                let is_new = battle.is_none_or(|it| it.warrior(fort.id).is_none());
+                close.push((is_new, distance, (*number, *country, *fort)));
+            }
+        }
+        close.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        found.extend(close.into_iter().map(|it| it.2));
+    }
+    found
+}
+
+/// Whether a fort has anything that can hit a ship. Nobody can use the cannons of the artillery
+/// inside.
+fn has_cannons(fort: &Building) -> bool {
+    Gun::ALL.iter().any(|it| fort.store.cannons_of(*it) > 0)
 }
 
 /// All of them that there are at the moment, with the colors of the countries.

@@ -2,9 +2,11 @@
 //! and what the battle could be called.
 
 use bevy::math::Vec2;
+use world_view_bevy::region::RegionId;
 
 use crate::{
     battle_saves::SavedBattle,
+    coast,
     day::Day,
     ids::CountryId,
     news::{closest_city, place_by_city},
@@ -111,7 +113,10 @@ impl Report {
             .map(|it| SideReport::new(day, battle, *it))
             .collect();
         let has_troops = sides.iter().any(|it| it.left() > 0);
+        // Those on land are in forts then, which fight against ships.
+        let is_at_sea = RegionId::from_raw(battle.region).is_some_and(coast::is_sea);
         let mut left = sides.iter().filter(|it| match has_troops {
+            _ if is_at_sea => it.left() > 0 || it.fleet()[1] > 0,
             true => it.left() > 0,
             false => it.fleet()[1] > 0,
         });
