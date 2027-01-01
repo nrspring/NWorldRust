@@ -244,6 +244,30 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// A ship of a country was sunk in a battle.
+    ShipSunk {
+        name: String,
+        kind: ShipKind,
+        /// How many people were on board, if it is a transport.
+        #[serde(default)]
+        people: u32,
+    },
+    /// Somebody was on a ship that was sunk.
+    PersonDrowned {
+        name: String,
+        ship: String,
+    },
+    /// A shipyard begins to repair a ship, and is done with that.
+    MendingBegan {
+        name: String,
+    },
+    ShipMended {
+        name: String,
+    },
+    /// The ship isn't near a shipyard of its country anymore.
+    MendingStopped {
+        name: String,
+    },
     TitleTypeAdded {
         name: String,
     },
@@ -624,6 +648,30 @@ impl News {
                         format!("{country} loses {lost} in {battle}: {surrendered} surrendered")
                     }
                 }
+            }
+            Event::ShipSunk {
+                name,
+                kind,
+                people: 0,
+            } => format!(
+                "{country} loses {name}, a {}, which is sunk{place}",
+                kind.noun()
+            ),
+            Event::ShipSunk {
+                name,
+                kind,
+                people: lost,
+            } => {
+                let (kind, lost) = (kind.noun(), people(*lost));
+                format!(
+                    "{country} loses {name}, a {kind} with {lost} on board, which is sunk{place}"
+                )
+            }
+            Event::PersonDrowned { name, ship } => format!("{name} goes down with {ship}"),
+            Event::MendingBegan { name } => format!("A shipyard begins to repair {name}"),
+            Event::ShipMended { name } => format!("{name} is as good as new again"),
+            Event::MendingStopped { name } => {
+                format!("No shipyard can repair {name} where it is now")
             }
             Event::TitleTypeAdded { name } => format!("{name} is a new type of title"),
             Event::PersonJoined { name, title } => format!("{title} {name} joins {country}"),

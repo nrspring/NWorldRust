@@ -4,7 +4,7 @@
 //! 2. Troops are trained and ships are done (`production.rs`).
 //! 3. The cities pay taxes, and the buildings in the regions deliver what they take from the land,
 //!    as long as there is a way to a city (`supply.rs`). Powder mills and ironworks use that right
-//!    away (`factories.rs`).
+//!    away (`factories.rs`), and shipyards use the wood to repair ships (`mending.rs`).
 //! 4. Cities and troops that can't be resupplied lose some of their people (`shortage.rs`). Those
 //!    in a fort live on its supplies then (`forts.rs`).
 //! 5. Troops and ships are paid. If there aren't enough coins, some of them leave. Armies that
@@ -129,6 +129,7 @@ impl Day {
         next.finish_work();
         next.collect_income();
         next.run_factories();
+        next.mend_ships();
         next.suffer_shortages(self);
         next.use_supplies();
         next.pay_units();
@@ -311,6 +312,8 @@ mod tests {
             cannons: Default::default(),
             rounds: 0,
             cut_off: false,
+            damage: 0,
+            is_mended: false,
         });
     }
 

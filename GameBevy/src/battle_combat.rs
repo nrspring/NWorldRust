@@ -41,7 +41,7 @@ const ON_FOOT: f32 = 0.75;
 
 /// How much better or worse all chances of a side can be, compared to how they usually are. In half
 /// of all attacks, the difference is less than half of that.
-const LUCK: f32 = 0.9;
+pub const LUCK: f32 = 0.9;
 
 /// What somebody shoots with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,7 +265,7 @@ impl Dice {
     }
 
     /// From 0 to 1, but never 1.
-    fn roll(&mut self) -> f32 {
+    pub fn roll(&mut self) -> f32 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut it = self.0;
         it = (it ^ (it >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

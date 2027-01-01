@@ -58,12 +58,22 @@ pub fn spawn(commands: &mut Commands, day: &Day, report: &Report, suggestions: V
         flex_shrink: 0.0,
         ..default()
     };
-    let lost = report.sides.iter().map(|it| it.lost()).sum();
+    let lost: u32 = report.sides.iter().map(|it| it.lost()).sum();
     let mut facts = vec![counted(report.rounds as usize, "round")];
     if report.attacks > 0 {
         facts.push(counted(report.attacks as usize, "attack"));
     }
-    facts.push(format!("{} lost", people(lost)));
+    let sunk = report.sides.iter().map(|it| it.fleet());
+    let sunk: u32 = sunk.map(|[before, left]| before - left).sum();
+    let drowned: u32 = report.sides.iter().map(|it| it.drowned).sum();
+    let has_ships = report.sides.iter().any(|it| !it.ships.is_empty());
+    if has_ships {
+        facts.push(format!("{} lost", counted(sunk as usize, "ship")));
+    }
+    let lost = lost + drowned;
+    if !has_ships || lost > 0 {
+        facts.push(format!("{} lost", people(lost)));
+    }
     let tag = (Name::new("End of the battle"), Form, Dialog, ForBattle);
     let card = spawn_middle_card(commands, tag, size, |card| {
         card.spawn(bold("The battle is over", 23.0, PAPER));
@@ -218,22 +228,37 @@ fn spawn_side(sides: &mut ChildSpawnerCommands, day: &Day, side: &SideReport) {
             });
         }
         let (before, left) = (side.before(), side.left());
-        let left = format!("{} of {} left", grouped(left.into()), people(before));
-        tile.spawn(text(left, 14.0, PAPER));
-        let mut lost = format!("{} killed", grouped(side.killed.into()));
-        if side.surrendered > 0 {
-            let surrendered = grouped(side.surrendered.into());
-            lost += &format!("  \u{b7}  {surrendered} surrendered");
+        if before > 0 || side.ships.is_empty() {
+            let left = format!("{} of {} left", grouped(left.into()), people(before));
+            tile.spawn(text(left, 14.0, PAPER));
+            let mut lost = format!("{} killed", grouped(side.killed.into()));
+            if side.surrendered > 0 {
+                let surrendered = grouped(side.surrendered.into());
+                lost += &format!("  \u{b7}  {surrendered} surrendered");
+            }
+            tile.spawn(text(lost, 13.0, MUTED));
         }
-        tile.spawn(text(lost, 13.0, MUTED));
-        for (kind, before, left) in &side.kinds {
+        if !side.ships.is_empty() {
+            let [before, left] = side.fleet();
+            let words = format!("{left} of {} left", counted(before as usize, "ship"));
+            tile.spawn(text(words, 14.0, PAPER));
+            let mut lost = format!("{} sunk", before - left);
+            if side.drowned > 0 {
+                let drowned = people(side.drowned);
+                lost += &format!("  \u{b7}  {drowned} drowned");
+            }
+            tile.spawn(text(lost, 13.0, MUTED));
+        }
+        let troops = side.kinds.iter().map(|it| (it.0.name(), it.1, it.2));
+        let ships = side.ships.iter().map(|it| (it.0.name(), it.1, it.2));
+        for (kind, before, left) in troops.chain(ships) {
             let line = Node {
                 justify_content: JustifyContent::SpaceBetween,
                 ..row(10.0)
             };
-            let [before, left] = [before, left].map(|it| grouped((*it).into()));
+            let [before, left] = [before, left].map(|it| grouped(it.into()));
             tile.spawn(line).with_children(|line| {
-                line.spawn(text(kind.name(), 13.0, MUTED));
+                line.spawn(text(kind, 13.0, MUTED));
                 line.spawn(text(format!("{before} \u{2192} {left}"), 13.0, PAPER));
             });
         }

@@ -74,23 +74,41 @@ fn fill_layer(layer: &mut ChildSpawnerCommands, warrior: &Warrior) {
         None => warrior.shot.map(|_| rounds),
     };
     let movement = ("Movement", format!("{} of {}", warrior.left, warrior.all));
-    let cannons = warrior.cannons.map(|it| ("Cannons", it.to_string()));
+    let craft = warrior.craft.as_ref();
+    let guns = craft.map(|it| it.cannons.count()).filter(|it| *it > 0);
+    let cannons = warrior.cannons.or(guns);
+    let cannons = cannons.map(|it| ("Cannons", it.to_string()));
+    let hull = craft.map(|it| {
+        let left = warrior.members.unwrap_or(0);
+        ("Hull", format!("{left} of {}", it.kind.hull()))
+    });
     // The wider one is further up, where there is nothing right next to it.
     let facts: Vec<_> = walls
         .into_iter()
+        .chain(hull)
         .chain(rounds)
         .chain(cannons)
         .chain(hold.is_none().then_some(movement))
         .collect();
-    let fight = warrior.can_fight.then_some((Order::Fight, "Fight"));
+    let fight = match craft {
+        Some(_) => warrior.shot.map(|_| (Order::Fight, "Fire")),
+        None => warrior.can_fight.then_some((Order::Fight, "Fight")),
+    };
+    let turns = [
+        (Order::TurnLeft, "Turn left"),
+        (Order::TurnRight, "Turn right"),
+    ];
+    let turns = turns.into_iter().filter(|_| craft.is_some());
     let entrench = warrior
         .can_entrench
         .then_some((Order::Entrench, "Entrench"));
-    let can_split = warrior.can_fight && hold.is_none();
+    let can_split = warrior.can_fight && hold.is_none() && craft.is_none();
     let split = can_split.then_some((Order::Split, "Split"));
-    let surrender = warrior.can_fight.then_some((Order::Surrender, "Surrender"));
+    let can_surrender = warrior.can_fight && craft.is_none();
+    let surrender = can_surrender.then_some((Order::Surrender, "Surrender"));
     let orders = fight
         .into_iter()
+        .chain(turns)
         .chain(entrench)
         .chain(split)
         .chain(surrender);

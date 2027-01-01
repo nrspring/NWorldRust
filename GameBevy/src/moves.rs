@@ -174,6 +174,7 @@ fn reach_of(
         moves: info.moves,
         all_moves: info.all_moves,
         means: info.means,
+        turning: None,
     };
     let reach = Reach::new(map, &built.works(), traveler);
     Some(match reach.is_empty() {

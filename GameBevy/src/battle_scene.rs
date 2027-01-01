@@ -312,7 +312,7 @@ fn obstacles(day: &Day, map: &WorldMap) -> Vec<(Vec2, f32)> {
 }
 
 /// The direction that somebody looks into, as an angle clockwise from north.
-fn heading_to(way: Vec2) -> f32 {
+pub fn heading_to(way: Vec2) -> f32 {
     way.x.atan2(-way.y)
 }
 
@@ -381,7 +381,7 @@ impl Scene {
         let all_places: Vec<Vec2> = all_places.chain(forts.map(Building::place)).collect();
 
         let warrior = |info: &Info, place: Vec2, way: Vec2, number: usize| {
-            let someone = Someone::new(day, info, place, heading_to(-way));
+            let mut someone = Someone::new(day, info, place, heading_to(-way));
             let saved = saved.and_then(|it| it.warrior(info.unit));
             let kind = match info.unit {
                 Unit::Troop(id) => day.troop(id).map(|it| it.kind),
@@ -389,6 +389,11 @@ impl Scene {
             };
             let mut warrior = Warrior::new(info, kind, &someone.sign, place, saved);
             warrior.number = number;
+            let mut ships = day.ships.iter();
+            if let Some(ship) = ships.find(|it| Unit::Ship(it.id) == info.unit) {
+                warrior.launch(ship, someone.look.heading, saved);
+                someone.look.heading = warrior.craft.as_ref().map_or(0.0, |it| it.heading);
+            }
             Someone {
                 warrior: Some(warrior),
                 ..someone

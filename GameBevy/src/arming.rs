@@ -130,7 +130,7 @@ impl Cannons {
         }
     }
 
-    fn plus(self, other: Self) -> Self {
+    pub fn plus(self, other: Self) -> Self {
         Self {
             light: self.light + other.light,
             medium: self.medium + other.medium,
@@ -238,6 +238,16 @@ impl Day {
     ) -> Result<(), String> {
         let info = self.unit(unit).ok_or("There is no such ship.")?;
         self.check_leads(&info)?;
+        self.find_yard(unit, check)
+    }
+
+    /// The same for the ships of any country.
+    pub fn find_yard(
+        &self,
+        unit: Unit,
+        check: impl Fn(&Country, u16) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let info = self.unit(unit).ok_or("There is no such ship.")?;
         let name = info.name;
         let far = || format!("{name} has to be near one of your shipyards for that.");
         let ship = self.ships.iter().find(|it| is_in(it, unit));

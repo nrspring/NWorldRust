@@ -29,6 +29,7 @@ use crate::{
     dialogs::grouped,
     flag::small_flag,
     footer, header, ids,
+    news::counted,
     signs::{self, SPACE},
     walks::{Walk, Walks},
 };
@@ -54,6 +55,9 @@ const WALL: f32 = 1.3;
 const MUSKETS: [f32; 2] = [10.0, 32.0];
 const CANNONS: [f32; 2] = [3.0, 12.0];
 const SPREAD: f32 = 0.55;
+
+/// How many of the cannons of a ship there are to see at most.
+const BROADSIDE: f32 = 24.0;
 
 /// How long a bullet is, in map pixels, and how thick it is compared to that.
 const BULLET: f32 = 0.6;
@@ -134,6 +138,9 @@ pub struct Party {
     pub shoots: Option<Weapon>,
     /// How many cannons it has, if it doesn't have as many as it can use.
     pub cannons: Option<u32>,
+    /// For a ship, `killed` and `left` are about its hull, and only the cannons that it has fired
+    /// count.
+    pub is_ship: bool,
 }
 
 /// An attack that is shown. The first one attacks the other.
@@ -404,7 +411,7 @@ fn play(
         if begins {
             // They look at each other. Those behind earthworks can't turn these around.
             for (it, way) in [(&mut own, ahead), (&mut other, -ahead)] {
-                if !it.0.is_entrenched && it.0.hold.is_none() {
+                if !it.0.is_entrenched && it.0.hold.is_none() && it.0.craft.is_none() {
                     it.1.heading = way.x.atan2(-way.y);
                 }
             }
@@ -437,6 +444,9 @@ fn play(
                 let people = party.left + party.killed;
                 let (count, [least, most]) = match weapon {
                     Weapon::Musket => ((people as f32).sqrt(), MUSKETS),
+                    Weapon::Cannon if party.is_ship => {
+                        (party.cannons.unwrap_or(0) as f32, [1.0, BROADSIDE])
+                    }
                     Weapon::Cannon => {
                         let most = people as f32 / CREW as f32;
                         let count = party.cannons.map_or(most, |it| most.min(it as f32));
@@ -490,7 +500,7 @@ fn play(
                 continue;
             }
             commands.entity(figure).remove::<Fighting>();
-            if it.0.is_out() && it.0.hold.is_none() {
+            if it.0.is_out() && it.0.hold.is_none() && it.0.craft.is_none() {
                 it.3.set_if_neq(Visibility::Hidden);
             }
         }
@@ -622,6 +632,23 @@ fn spawn_bubble(commands: &mut Commands, clash: &Clash, place: Vec3) {
 
 /// How many a unit has lost, and how many are left, in words.
 fn result_of(party: &Party) -> [String; 2] {
+    if party.is_ship {
+        if let Some(cannons) = party.cannons.filter(|_| party.shoots.is_some()) {
+            return [
+                String::new(),
+                format!("fires {}", counted(cannons as usize, "cannon")),
+            ];
+        }
+        let damage = match party.killed {
+            0 => "no damage".into(),
+            damage => format!("\u{2212}{damage}"),
+        };
+        let left = match party.left {
+            0 => "sinks".into(),
+            left => format!("{left} of its hull left"),
+        };
+        return [damage, left];
+    }
     let killed = match party.killed {
         0 => "no losses".into(),
         killed => format!("\u{2212}{}", grouped(killed.into())),
@@ -747,6 +774,7 @@ pub mod tests {
     fn it_says_how_many_are_left() {
         let party = |killed, left| Party {
             cannons: None,
+            is_ship: false,
             figure: Entity::PLACEHOLDER,
             name: "500 light artillery".into(),
             color: CountryColor::numbered(0),

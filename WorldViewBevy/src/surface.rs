@@ -132,12 +132,14 @@ struct Look {
     has_mist: u32,
     shot_center: Vec2,
     shot_reach: f32,
+    /// Where the bow points of a ship that can only shoot to its sides, or nothing.
+    shot_ahead: Vec2,
 }
 
 impl Look {
     fn new(
         viewpoint: &Viewpoint,
-        (mark, FiringRange(shot)): (Mark, FiringRange),
+        (mark, FiringRange(shot, ahead)): (Mark, FiringRange),
         window_scale: f32,
         world: &WorldMap,
         (regions, view): (&RegionMap, &RegionView),
@@ -212,6 +214,7 @@ impl Look {
             has_mist: world.has_mist().into(),
             shot_center: shot.map_or(Vec2::ZERO, |it| it.0),
             shot_reach: shot.map_or(0.0, |it| it.1),
+            shot_ahead: ahead.unwrap_or(Vec2::ZERO),
         }
     }
 }

@@ -1,4 +1,5 @@
-//! What a battle has done to a fort: there is smoke over one whose walls are badly damaged, and one
+//! What a battle has done to a fort or a ship: there is smoke over a ship with half of its hull or
+//! less. The same goes for a fort: there is smoke over one whose walls are badly damaged, and one
 //! with a breach burns and has rubble in front of it. The model of the fort stays the same.
 
 use std::f32::consts::{PI, TAU};
@@ -8,6 +9,7 @@ use world_view_bevy::{Step, camera::to_world, map::WorldMap, models::Model, sigh
 
 use crate::{
     battle::ForBattle,
+    battle_broadside::is_crippled,
     battle_clash::Fighting,
     battle_forts::{BATTERED, GIRTH},
     battle_turns::{Turns, Warrior},
@@ -28,6 +30,9 @@ const STONES: usize = 34;
 
 /// How high above the ground the smoke and the flames begin, in map pixels.
 const ROOF: f32 = 0.9;
+
+/// How far from the middle of a ship it begins, in map pixels.
+const DECK: f32 = 0.6;
 
 pub struct BattleRuinsPlugin;
 
@@ -123,13 +128,18 @@ fn damage(
     mut commands: Commands,
 ) {
     for (fort, warrior, model, before) in &forts {
-        let Some(hold) = &warrior.hold else {
-            continue;
-        };
-        let now = match hold.state.walls() {
-            0 => Some(Ruin::Breached),
-            walls if walls <= BATTERED => Some(Ruin::Battered),
-            _ => None,
+        let now = match (&warrior.hold, &warrior.craft) {
+            (Some(hold), _) => match hold.state.walls() {
+                0 => Some(Ruin::Breached),
+                walls if walls <= BATTERED => Some(Ruin::Battered),
+                _ => None,
+            },
+            (None, Some(craft)) => {
+                let hull = warrior.members.unwrap_or(0);
+                let is_afloat = hull > 0 && is_crippled(craft.kind, hull);
+                is_afloat.then_some(Ruin::Battered)
+            }
+            (None, None) => continue,
         };
         if now == before.copied() {
             continue;
@@ -201,12 +211,12 @@ impl Assets3d<'_, '_> {
 
 fn smoke(
     time: Res<Time<Real>>,
-    forts: Query<(Entity, &Ruin, &Model)>,
+    forts: Query<(Entity, &Ruin, &Model, &Warrior)>,
     map: Res<WorldMap>,
     mut assets: Assets3d,
     mut commands: Commands,
 ) {
-    for (fort, ruin, model) in &forts {
+    for (fort, ruin, model, warrior) in &forts {
         let rate = SMOKE[usize::from(*ruin == Ruin::Breached)];
         if random() > rate * time.delta_secs() {
             continue;
@@ -215,7 +225,12 @@ fn smoke(
             return;
         };
         let way = Vec2::from_angle(TAU * random());
-        let place = model.place + 0.6 * GIRTH * random().sqrt() * way;
+        let reach = if warrior.craft.is_some() {
+            DECK
+        } else {
+            0.6 * GIRTH
+        };
+        let place = model.place + reach * random().sqrt() * way;
         let puff = Puff {
             from: Vec3::new(place.x, height_at(&map, place) + ROOF, place.y),
             size: CLOUD * (0.6 + 0.6 * random()),

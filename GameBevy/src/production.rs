@@ -439,6 +439,8 @@ impl Day {
                         cannons: Cannons::default(),
                         rounds: 0,
                         cut_off: false,
+                        damage: 0,
+                        is_mended: false,
                     });
                     (News::new(Some(country), event), SomeId::from(id))
                 }
@@ -886,6 +888,8 @@ pub mod tests {
             cannons: Cannons::default(),
             rounds: 0,
             cut_off: false,
+            damage: 0,
+            is_mended: false,
         });
         let [troop, ship] = [Unit::Troop(id), Unit::Ship(day.ships[0].id)];
         assert_eq!(day.units().count(), 3);

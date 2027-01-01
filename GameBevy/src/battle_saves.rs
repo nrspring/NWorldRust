@@ -7,7 +7,7 @@
 //! left in it. `battle_turns.rs` has the battle itself.
 //!
 //! After that, the armies are on the map of the world as before, without those who were killed or
-//! have surrendered. Until then, only the battle itself knows about them. Whoever has done something in the
+//! have surrendered. Ships that were sunk are gone with everybody on board. Until then, only the battle itself knows about them. Whoever has done something in the
 //! battle has no moves left on that day, and neither has anybody else in the same army. Nobody can
 //! fight in that region again until the next day.
 
@@ -88,6 +88,10 @@ pub struct SavedWarrior {
     /// Only for a fort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fort: Option<SavedFort>,
+    /// Only for a ship: where its bow points, as an angle clockwise from north. Its `members` are
+    /// how much of its hull is left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<f32>,
 }
 
 impl SavedWarrior {
@@ -198,6 +202,7 @@ impl Day {
         let fallen = self.fallen_forts(&battle);
         self.leave_forts(&battle.units);
         self.count_losses(&battle.units);
+        self.sink_ships(&battle);
         for side in report.sides.iter().filter(|it| it.lost() > 0) {
             let lost = Event::BattleLosses {
                 people: side.lost(),
@@ -219,6 +224,54 @@ impl Day {
         };
         let news = News::new(winner, over);
         self.newsreel.push(news.in_region(Some(region)));
+    }
+
+    /// Ships are as the battle has left them. Those without any hull are gone, with everybody and
+    /// everything on board.
+    fn sink_ships(&mut self, battle: &SavedBattle) {
+        let mut sunk = Vec::new();
+        for ship in &mut self.ships {
+            let Some(saved) = battle.warrior(ship.id) else {
+                continue;
+            };
+            if let Some(hull) = saved.members {
+                ship.damage = ship.kind.hull().saturating_sub(hull);
+            }
+            ship.rounds = saved.volleys.unwrap_or(ship.rounds);
+            if saved.is_out() {
+                sunk.push(ship.clone());
+            }
+        }
+        for ship in sunk {
+            let on_board = self.passengers(Unit::Ship(ship.id));
+            let on_board: Vec<_> = on_board.map(|it| (it.unit, it.people)).collect();
+            let sinking = Event::ShipSunk {
+                name: ship.name.clone(),
+                kind: ship.kind,
+                people: on_board.iter().map(|it| it.1).sum(),
+            };
+            let news = News::new(Some(ship.country), sinking).about(ship.id);
+            self.newsreel.push(news.in_region(Some(battle.region)));
+            let is_lost = |unit: Unit, army: Option<ArmyId>| {
+                let mut lost = on_board.iter().map(|it| it.0);
+                lost.any(|it| it == unit || army.is_some_and(|army| it == Unit::Army(army)))
+            };
+            let drowned = self
+                .people
+                .extract_if(.., |it| is_lost(Unit::Person(it.id), it.army));
+            for person in drowned {
+                let event = Event::PersonDrowned {
+                    name: person.name,
+                    ship: ship.name.clone(),
+                };
+                let news = News::new(Some(person.country), event).about(person.id);
+                self.newsreel.push(news);
+            }
+            self.troops
+                .retain(|it| !is_lost(Unit::Troop(it.id), it.army));
+            self.armies.retain(|it| !is_lost(Unit::Army(it.id), None));
+            self.ships.retain(|it| it.id != ship.id);
+        }
     }
 
     /// Forts are as the battle has left them, and whoever has marched out stands where they were at
@@ -422,6 +475,7 @@ mod tests {
             has_acted: false,
             is_inside: false,
             fort: None,
+            heading: None,
         });
         let countries: Vec<_> = day.countries.iter().map(|it| it.id).collect();
         SavedBattle {

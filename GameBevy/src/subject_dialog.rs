@@ -20,6 +20,7 @@ use crate::{
         spawn_facts, spawn_heading,
     },
     game::Game,
+    mending_part::{self, MendingPartPlugin},
     mustering::{self, MusteringPlugin},
     raising::{self, RaisingPlugin},
     ranks::{self, RanksPlugin},
@@ -44,6 +45,7 @@ impl Plugin for SubjectDialogPlugin {
             RanksPlugin,
             ResupplyingPlugin,
             ArmingPartPlugin,
+            MendingPartPlugin,
             CargoPartPlugin,
         ))
         .add_systems(
@@ -106,6 +108,7 @@ fn spawn_rest(card: &mut ChildSpawnerCommands, day: &Day, subject: Subject) {
     }
     // Each of these is empty for those who don't need it.
     if let Subject::Unit(unit @ (Unit::Ship(_) | Unit::Troop(_) | Unit::Army(_))) = subject {
+        mending_part::spawn_mending(card, unit);
         arming_part::spawn_arming(card, unit);
         resupplying::spawn_resupply(card, unit);
         cargo_part::spawn_cargo(card, unit);

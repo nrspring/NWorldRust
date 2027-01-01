@@ -3,10 +3,10 @@
 //! game waits: the saved game, the map of the world and everything that keeps track of them are put
 //! aside, so nothing can change them. They come back when the player leaves.
 //!
-//! On land, all sides take turns (`battle_turns.rs`). How far they have got is saved after every
+//! All sides take turns (`battle_turns.rs`). How far they have got is saved after every
 //! order, so the player can leave and go on later. The battle is over when the player resolves it,
 //! or leaves after one side has won. If somebody has fought, it gets a name then
-//! (`battle_naming.rs`). At sea, they only look at each other. `battle_replay.rs` plays
+//! (`battle_naming.rs`). `battle_replay.rs` plays
 //! it again.
 
 use std::mem;
@@ -19,7 +19,7 @@ use world_view_bevy::{
     controls::Keys,
     map::{self, WorldMap},
     models::Model,
-    region::{RegionId, RegionKind},
+    region::RegionId,
     region_view::RegionView,
     roads::{Bridge, Road, RoadPlans},
     widgets::{Header, MUTED, PAPER, bold, pill_button, text},
@@ -37,6 +37,7 @@ use crate::{
     battle_ruins::BattleRuinsPlugin,
     battle_saves::SavedBattle,
     battle_scene::{BattleScenePlugin, Scene, garrison, units_of},
+    battle_ships::BattleShipsPlugin,
     battle_turns::{self, BattleTurnsPlugin, Turns, Warrior},
     cards::Notice,
     colors::CountryColor,
@@ -60,6 +61,7 @@ impl Plugin for BattlePlugin {
         app.add_plugins((MeetingsPlugin, BattleScenePlugin, BattleTurnsPlugin))
             .add_plugins((BattleReplayPlugin, BattleMenuPlugin, BattleEarthworksPlugin))
             .add_plugins((BattleClashPlugin, BattleGarrisonPlugin, BattleRuinsPlugin))
+            .add_plugins(BattleShipsPlugin)
             .init_resource::<Next>()
             // Nothing else looks at the map at that time.
             .add_systems(First, change)
@@ -373,9 +375,11 @@ fn show_strengths(warriors: Query<&Warrior>, mut texts: Query<(&StrengthOf, &mut
         // The fort counts everybody inside.
         let own = warriors.iter().filter(|it| it.country == *country);
         let own = own.filter(|it| !it.is_inside);
-        let there = own.filter(|it| !it.is_out());
-        let count = there.map(|it| it.members.unwrap_or(1)).sum();
-        text.set_if_neq(Text(people(count)));
+        let (ships, others): (Vec<_>, Vec<_>) = own
+            .filter(|it| !it.is_out())
+            .partition(|it| it.craft.is_some());
+        let count = others.iter().map(|it| it.members.unwrap_or(1)).sum();
+        text.set_if_neq(Text(strength(count, ships.len())));
     }
 }
 
@@ -383,7 +387,7 @@ fn show_strengths(warriors: Query<&Warrior>, mut texts: Query<(&StrengthOf, &mut
 struct Bar {
     title: String,
     sides: Vec<Side>,
-    /// Whether it can be resolved. At sea, there is nothing to do, and a replay changes nothing.
+    /// Whether it can be resolved. A replay changes nothing.
     has_turns: bool,
 }
 
@@ -421,7 +425,7 @@ impl Bar {
         Self {
             title: place.map_or("Battle".into(), |it| format!("Battle {it}")),
             sides: meeting.sides.iter().map(side).collect(),
-            has_turns: meeting.region.kind() == RegionKind::Land,
+            has_turns: true,
         }
     }
 

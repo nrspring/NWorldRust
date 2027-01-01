@@ -70,7 +70,7 @@ impl SavedFort {
 }
 
 /// The troops that shoot as those with cannons of this size do.
-fn gunners(gun: Gun) -> TroopKind {
+pub fn gunners(gun: Gun) -> TroopKind {
     match gun {
         Gun::Light => TroopKind::LightArtillery,
         Gun::Medium => TroopKind::Artillery,

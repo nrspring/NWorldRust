@@ -9,7 +9,12 @@
 //! Ships only go over water, and that takes them further than a path takes people, but not as far
 //! as a road. They don't fit under bridges.
 
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{
+    cmp::Reverse,
+    collections::BinaryHeap,
+    f32::consts::{PI, TAU},
+    iter,
+};
 
 use bevy::prelude::*;
 use world_view_bevy::{
@@ -93,6 +98,27 @@ pub struct Traveler {
     pub moves: f32,
     pub all_moves: f32,
     pub means: Means,
+    /// For a ship in a battle, how it turns. All others turn around at once.
+    pub turning: Option<Turning>,
+}
+
+/// How a ship turns that only sails straight ahead.
+#[derive(Clone, Copy, Debug)]
+pub struct Turning {
+    /// Where its bow points at first, as an angle clockwise from north.
+    pub heading: f32,
+    /// How many moves it takes to turn around by an angle of 1.
+    pub price: f32,
+}
+
+/// How far it is from one heading to another, as an angle that is never more than half a turn.
+pub fn turn_between(from: f32, to: f32) -> f32 {
+    ((to - from + PI).rem_euclid(TAU) - PI).abs()
+}
+
+/// The heading of each of the `STEPS`.
+fn headings() -> [f32; STEPS.len()] {
+    STEPS.map(|it| (it.x as f32).atan2(-it.y as f32))
 }
 
 /// What is on a cell.
@@ -122,6 +148,17 @@ pub struct Reach {
     before: Vec<usize>,
     /// Whether they get there and could stay. Nobody does that on a bridge.
     on_ground: Vec<bool>,
+    /// The ways of a ship that has to turn.
+    courses: Option<Courses>,
+}
+
+/// How a ship gets to each cell with its bow in each of the directions of `STEPS`. Such a pair has
+/// the number of the cell times the number of directions, plus that of the direction.
+struct Courses {
+    /// The pair that it comes from. The first ones come from themselves.
+    before: Vec<u32>,
+    /// The direction in which it gets to each cell the soonest.
+    best: Vec<u8>,
 }
 
 /// A place that somebody can go to.
@@ -131,6 +168,8 @@ pub struct Goal {
     pub place: Vec2,
     /// How many moves it takes.
     pub cost: f32,
+    /// Where the bow of a ship points then, if it has to turn for that.
+    pub heading: Option<f32>,
     /// The cell that it is on.
     cell: usize,
 }
@@ -158,6 +197,7 @@ impl Reach {
             costs: vec![f32::INFINITY; cells],
             before: vec![0; cells],
             on_ground: vec![false; cells],
+            courses: None,
         };
         let built = reach.lay_out(works);
         let cities: Vec<_> = works.cities.iter().map(|it| (it, it.reach())).collect();
@@ -207,7 +247,10 @@ impl Reach {
             let woods = |cell: usize| is_thicket(reach.middle_of(cell), built[cell]);
             is_inside && !woods(from) && woods(to)
         };
-        reach.search(price_of, is_closed);
+        match traveler.turning {
+            Some(turning) => reach.search_courses(price_of, turning),
+            None => reach.search(price_of, is_closed),
+        }
         let on_ground = built.iter().zip(&reach.costs);
         let on_ground = on_ground.map(|(built, cost)| cost.is_finite() && *built != Built::Bridge);
         reach.on_ground = on_ground.collect();
@@ -306,6 +349,111 @@ impl Reach {
         }
     }
 
+    /// The same for a ship that only sails straight ahead. To go anywhere else, it turns first.
+    fn search_courses(&mut self, price_of: impl Fn(&Self, usize) -> f32, turning: Turning) {
+        const WAYS: usize = STEPS.len();
+        let mut price = |reach: &mut Self, cell: usize| {
+            let known = reach.prices[cell];
+            known.unwrap_or_else(|| {
+                let price = price_of(reach, cell);
+                reach.prices[cell] = Some(price);
+                price
+            })
+        };
+        let headings = headings();
+        // The directions that are next to each of them.
+        let beside: [[usize; 2]; WAYS] = std::array::from_fn(|way| {
+            let mut others: Vec<usize> = (0..WAYS).filter(|it| *it != way).collect();
+            others.sort_by(|a, b| {
+                let [a, b] = [a, b].map(|it| turn_between(headings[way], headings[*it]));
+                a.total_cmp(&b)
+            });
+            [others[0], others[1]]
+        });
+        let pairs = self.costs.len() * WAYS;
+        let mut costs = vec![f32::INFINITY; pairs];
+        let mut before: Vec<u32> = (0..pairs as u32).collect();
+        let mut best = vec![0; self.costs.len()];
+        let mut queue = BinaryHeap::new();
+        let first = self.start(&mut price);
+        if let Some((cell, cost)) = first {
+            for (way, heading) in headings.iter().enumerate() {
+                let cost = cost + turning.price * turn_between(turning.heading, *heading);
+                if cost <= self.traveler.moves {
+                    costs[cell * WAYS + way] = cost;
+                    queue.push(Reverse((cost.to_bits(), cell * WAYS + way)));
+                }
+            }
+        }
+        while let Some(Reverse((cost, pair))) = queue.pop() {
+            let cost = f32::from_bits(cost);
+            if cost > costs[pair] {
+                continue;
+            }
+            let (index, way) = (pair / WAYS, pair % WAYS);
+            if cost < self.costs[index] {
+                (self.costs[index], best[index]) = (cost, way as u8);
+            }
+            let turns = beside[way].map(|other| {
+                let turn = turn_between(headings[way], headings[other]);
+                (index * WAYS + other, cost + turning.price * turn)
+            });
+            let (cell, step) = (self.cell(index), STEPS[way]);
+            let ahead = self.has(cell + step).then(|| {
+                let next = self.index(cell + step);
+                let [one, other] = between(step).map(|it| self.index(cell + it));
+                let prices = [index, one, other, next].map(|cell| price(self, cell));
+                let length = CELL * step.as_vec2().length();
+                let cost = cost + prices.iter().sum::<f32>() / 4.0 * length;
+                (next * WAYS + way, cost)
+            });
+            for (next, cost) in turns.into_iter().chain(ahead) {
+                if cost <= self.traveler.moves && cost < costs[next] {
+                    costs[next] = cost;
+                    before[next] = pair as u32;
+                    queue.push(Reverse((cost.to_bits(), next)));
+                }
+            }
+        }
+        // Whoever stays there doesn't turn either.
+        if let Some((cell, cost)) = first {
+            self.costs[cell] = cost;
+        }
+        self.courses = Some(Courses { before, best });
+    }
+
+    /// Where the bow of a ship points when it gets to a cell.
+    fn heading_at(&self, cell: usize) -> Option<f32> {
+        let (courses, turning) = (self.courses.as_ref()?, self.traveler.turning?);
+        Some(match self.costs[cell] > 0.0 {
+            true => headings()[usize::from(courses.best[cell])],
+            false => turning.heading,
+        })
+    }
+
+    /// The corners of the course to a cell, as cells. The cell itself is the last one.
+    fn course(&self, courses: &Courses, goal: usize) -> Vec<usize> {
+        let ways = STEPS.len();
+        let mut corners = vec![goal];
+        let mut last = goal * ways + usize::from(courses.best[goal]);
+        loop {
+            let before = courses.before[last] as usize;
+            if before == last {
+                break;
+            }
+            // It has turned there.
+            if before / ways == last / ways && corners.last() != Some(&(last / ways)) {
+                corners.push(last / ways);
+            }
+            last = before;
+        }
+        if corners.last() != Some(&(last / ways)) {
+            corners.push(last / ways);
+        }
+        corners.reverse();
+        corners
+    }
+
     /// The cell that they begin with, and what it takes to get there. That is where they are,
     /// unless nobody can walk there.
     fn start(&mut self, price: &mut impl FnMut(&mut Self, usize) -> f32) -> Option<(usize, f32)> {
@@ -357,6 +505,7 @@ impl Reach {
             is_fine.then(|| Goal {
                 place,
                 cost: self.costs[cell],
+                heading: self.heading_at(cell),
                 cell,
             })
         };
@@ -375,6 +524,15 @@ impl Reach {
 
     /// The way to a goal, as places that are close to each other.
     pub fn route(&self, goal: &Goal) -> Vec<Vec2> {
+        if let Some(courses) = &self.courses {
+            let cells = self.course(courses, goal.cell);
+            let corners = cells.into_iter().map(|it| self.middle_of(it));
+            let mut corners: Vec<_> = iter::once(self.traveler.from).chain(corners).collect();
+            if let Some(last) = corners.last_mut() {
+                *last = goal.place;
+            }
+            return rounded(&corners);
+        }
         let mut cells = vec![goal.cell];
         let mut last = goal.cell;
         while self.before[last] != last {
@@ -468,8 +626,6 @@ fn rounded(corners: &[Vec2]) -> Vec<Vec2> {
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::TAU;
-
     use world_view_bevy::map::{Cover, Depth, FRESH_PER_PIXEL, Landform, Paint, Relief, SHORE};
 
     use super::*;
@@ -487,6 +643,7 @@ mod tests {
             moves,
             all_moves: MOVES,
             means: Means::Land,
+            turning: None,
         };
         Reach::new(map, works, traveler)
     }
@@ -542,6 +699,7 @@ mod tests {
             moves: MANY,
             all_moves: MOVES,
             means: Means::Horse,
+            turning: None,
         };
         Reach::new(map, works, traveler)
     }
@@ -787,6 +945,7 @@ mod tests {
                 moves: MANY,
                 all_moves: MOVES,
                 means: Means::Water(ship.into()),
+                turning: None,
             };
             Reach::new(&map, works, traveler)
         };
@@ -820,5 +979,45 @@ mod tests {
         };
         assert!((goal(&small) - 60.0).abs() < 3.0);
         assert!((goal(&large) - 48.0).abs() < 3.0);
+    }
+
+    #[test]
+    fn ships_in_a_battle_have_to_turn() {
+        let map = coast();
+        let from = Vec2::new(30.0, 53.0);
+        let traveler = |turning| Traveler {
+            from,
+            moves: 60.0,
+            all_moves: 60.0,
+            means: Means::Water(ShipKind::Frigate.into()),
+            turning,
+        };
+        let east = Turning {
+            heading: PI / 2.0,
+            price: 10.0,
+        };
+        let reach = Reach::new(&map, &Works::default(), traveler(Some(east)));
+        let free = Reach::new(&map, &Works::default(), traveler(None));
+        let goal = |reach: &Reach, x: f32| reach.goal_near(&map, from + x * Vec2::X, 0.3);
+        // Nothing is different ahead, but it takes half a turn to go back.
+        let ahead = goal(&reach, 3.0).unwrap();
+        let there = goal(&free, 3.0).unwrap();
+        assert!((ahead.cost - there.cost).abs() < 0.1);
+        assert!((ahead.heading.unwrap() - PI / 2.0).abs() < 0.01);
+        assert_eq!(there.heading, None);
+        let back = goal(&reach, -2.0).unwrap();
+        let there = goal(&free, -2.0).unwrap();
+        assert!((back.cost - there.cost - 10.0 * PI).abs() < 0.5);
+        assert!(turn_between(back.heading.unwrap(), -PI / 2.0) < 0.01);
+        assert!(goal(&reach, -4.0).is_none() && goal(&free, -4.0).is_some());
+        // It gets there, and with a goal on its side, its way bends.
+        let goal = reach
+            .goal_near(&map, from + Vec2::new(3.0, 1.5), 0.3)
+            .unwrap();
+        let route = reach.route(&goal);
+        assert!(route[0].distance(from) < 0.01);
+        assert_eq!(route.last(), Some(&goal.place));
+        let steps = route.windows(2);
+        assert!(steps.into_iter().all(|it| it[0].distance(it[1]) < 0.2));
     }
 }

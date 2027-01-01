@@ -37,10 +37,23 @@ pub struct Ship {
     /// Whether it can't be resupplied (`shortage.rs`). In a fleet, it is about the whole fleet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut_off: bool,
+    /// How much of its hull is gone (`battle_broadside.rs`), and whether a shipyard works on that
+    /// (`mending.rs`).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub damage: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_mended: bool,
 }
 
-fn is_none(rounds: &u32) -> bool {
-    *rounds == 0
+impl Ship {
+    /// How much of its hull is left.
+    pub fn hull(&self) -> u32 {
+        self.kind.hull().saturating_sub(self.damage)
+    }
+}
+
+fn is_none(count: &u32) -> bool {
+    *count == 0
 }
 
 /// What it takes for a ship, or for all ships of a fleet, to get somewhere.
@@ -158,8 +171,19 @@ impl ShipKind {
         }
     }
 
+    /// How much damage it takes to sink it.
+    pub fn hull(self) -> u32 {
+        match self {
+            Self::Frigate | Self::SmallTransport => 30,
+            Self::MediumTransport => 60,
+            Self::MediumWarship => 90,
+            Self::LargeTransport => 100,
+            Self::LargeWarship => 160,
+        }
+    }
+
     /// Whether it is small enough for rivers. It is too small for the open sea then.
-    fn is_small(self) -> bool {
+    pub fn is_small(self) -> bool {
         matches!(self, Self::Frigate | Self::SmallTransport)
     }
 

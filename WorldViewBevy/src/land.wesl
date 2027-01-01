@@ -67,6 +67,7 @@ struct Look {
     /// From where somebody can shoot, and how far. That is 0 while there is nobody.
     shot_center: vec2<f32>,
     shot_reach: f32,
+    shot_ahead: vec2<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> look: Look;

@@ -1,4 +1,4 @@
-//! The turns of a battle on land. Time in a battle has nothing to do with the days of the game:
+//! The turns of a battle. Time in a battle has nothing to do with the days of the game:
 //! all sides take turns, and when everybody has had one, the next round begins. The country that
 //! owns the region defends it and goes first.
 //!
@@ -14,10 +14,19 @@
 //! A fort with a garrison takes part as well (`battle_forts.rs`). It is a single unit that can't move,
 //! and everybody inside is hidden until they march out.
 //!
+//! Ships sail straight ahead and have to turn for anything else, which takes some of their movement.
+//! They can shoot after that, but only at other ships, and only to their sides
+//! (`battle_broadside.rs`). They neither entrench nor surrender.
+//!
 //! The player always sees the battlefield from behind the side whose turn it is.
 //!
 //! `battle_combat.rs` has what comes of an attack. `battle.rs` saves all of this after every order, and
 //! `battle_saves.rs` has what is in the saved game.
+
+use std::{
+    f32::consts::{PI, TAU},
+    iter,
+};
 
 use bevy::{
     ecs::system::SystemParam, input_focus::InputFocus, prelude::*, text::LineBreak,
@@ -42,7 +51,10 @@ use world_view_bevy::{
 
 use crate::{
     aim::GOOD,
+    ammunition::SHIP_ROUNDS,
+    arming::Cannons,
     battle::ForBattle,
+    battle_broadside::{Vessel, ahead, is_abeam, is_crippled},
     battle_clash::{Clash, Fighting, Party},
     battle_combat::{self, ARM, Dice, Fighter, Weapon, fight, forecast, roll, usually},
     battle_forts::{Assault, Blows, GATE, GIRTH, SavedFort, Stronghold, Volley, share_losses},
@@ -50,7 +62,7 @@ use crate::{
     battle_menu,
     battle_replay::{self, Film},
     battle_saves::{SavedBattle, SavedWarrior, rounded},
-    battle_scene::{Combatant, NameOf, Names, add_part, look_ahead},
+    battle_scene::{Combatant, NameOf, Names, add_part, heading_to, look_ahead},
     camps,
     colors::CountryColor,
     day::{Building, BuildingSize, Day, MOVES},
@@ -61,7 +73,8 @@ use crate::{
     ids::{CountryId, SomeId, TroopId},
     meetings::{Meeting, spawn_swords},
     people, placing, radial,
-    reach::{Goal, Reach, Traveler, Works},
+    reach::{Goal, Reach, Traveler, Turning, Works},
+    ships::{Ship, ShipKind},
     signs::{Plate, Words},
     troops::TroopKind,
     units::{Info, Means, Unit, tenths},
@@ -81,6 +94,12 @@ fn pace(kind: Option<TroopKind>) -> f32 {
         _ => 1.0,
     }
 }
+
+/// The same for all ships.
+const SHIP_PACE: f32 = 0.7;
+
+/// How far a ship turns with one order, as a share of a full turn.
+const TURN: f32 = 0.125;
 
 /// How many moves of the rules for travelling that is for each of them.
 const MOVES_EACH: f32 = 20.0;
@@ -135,7 +154,7 @@ impl Plugin for BattleTurnsPlugin {
     }
 }
 
-/// Whose turn it is. It exists during a battle on land.
+/// Whose turn it is. It exists during a battle.
 #[derive(Resource)]
 pub struct Turns {
     region: RegionId,
@@ -188,12 +207,9 @@ struct Plan {
 }
 
 impl Turns {
-    /// Goes on with a battle, or begins it. There are no turns at sea.
+    /// Goes on with a battle, or begins it.
     pub fn new(day: &Day, meeting: &Meeting, enlargement: Enlargement) -> Option<Self> {
         let region = meeting.region;
-        if region.kind() != RegionKind::Land {
-            return None;
-        }
         let owner = day.owner_of(region.raw()).map(|it| it.id);
         let saved = day.battle_in(region.raw());
         let mut sides: Vec<_> = meeting.sides.iter().map(|it| it.country).collect();
@@ -262,6 +278,7 @@ impl Turns {
             has_acted: it.has_acted,
             is_inside: it.is_inside,
             fort: it.hold.as_ref().map(|it| it.state.clone()),
+            heading: it.craft.as_ref().map(|it| it.heading),
         });
         SavedBattle {
             region: self.region.raw(),
@@ -314,6 +331,10 @@ impl Turns {
             moves: MOVES_EACH * warrior.left,
             all_moves: MOVES_EACH * warrior.all,
             means: warrior.means,
+            turning: warrior.craft.as_ref().map(|it| Turning {
+                heading: it.heading,
+                price: MOVES_EACH * it.kind.half_turn() / PI,
+            }),
         };
         Reach::new(map, &works, traveler)
     }
@@ -367,16 +388,28 @@ impl Turns {
     }
 
     /// Who has won, as soon as at most one country has somebody left who can fight. Maybe nobody
-    /// has.
+    /// has. Ships and those on land can't fight each other, so the ones on land decide that if both
+    /// are there.
     pub fn outcome<'a>(&self, warriors: impl Iterator<Item = &'a Warrior>) -> Option<String> {
         let left = warriors.filter(|it| it.can_fight && !it.is_out());
-        let left: Vec<_> = left.map(|it| it.country).collect();
-        let mut sides = self.sides.iter().filter(|it| left.contains(&it.country));
-        match (sides.next(), sides.next()) {
-            (Some(_), Some(_)) => None,
-            (Some(side), None) => Some(format!("{} has won the battle", side.name)),
-            _ => Some("Nobody has won the battle".into()),
+        let left: Vec<_> = left.map(|it| (it.country, it.craft.is_some())).collect();
+        let sides = [false, true].map(|at_sea| {
+            let sides = self.sides.iter();
+            let sides = sides.filter(|it| left.contains(&(it.country, at_sea)));
+            sides.collect::<Vec<_>>()
+        });
+        if sides.iter().any(|it| it.len() > 1) {
+            return None;
         }
+        Some(match sides.iter().flatten().next() {
+            Some(side) => format!("{} has won the battle", side.name),
+            None => "Nobody has won the battle".into(),
+        })
+    }
+
+    /// Whether only ships can be there.
+    fn is_at_sea(&self) -> bool {
+        self.region.kind() != RegionKind::Land
     }
 }
 
@@ -395,6 +428,7 @@ pub struct Warrior {
     pub means: Means,
     /// Only for troops.
     kind: Option<TroopKind>,
+    /// For a ship, that is how much of its hull is left.
     pub members: Option<u32>,
     pub has_surrendered: bool,
     /// Whom they have split off from in this battle, and how many times others have from them.
@@ -425,6 +459,25 @@ pub struct Warrior {
     pub is_inside: bool,
     /// Only for the fort itself. Its members are everybody inside.
     pub hold: Option<Hold>,
+    /// Only for ships.
+    pub craft: Option<Craft>,
+}
+
+/// What there is to know about a ship.
+#[derive(Clone, Debug)]
+pub struct Craft {
+    pub kind: ShipKind,
+    /// Where its bow points, as an angle clockwise from north.
+    pub heading: f32,
+    /// What it can shoot with. Nobody uses those that a transport carries.
+    pub cannons: Cannons,
+    /// How much movement it gets as long as its hull is good enough.
+    speed: f32,
+}
+
+/// The same angle with a few digits, between 0 and a full turn.
+fn heading_of(angle: f32) -> f32 {
+    (angle.rem_euclid(TAU) * 1_000.0).round() / 1_000.0
 }
 
 /// What there is to know about a fort.
@@ -481,6 +534,7 @@ impl Warrior {
             has_acted: saved.is_some_and(|it| it.has_acted),
             is_inside: false,
             hold: None,
+            craft: None,
         };
         if let Some(members) = saved.and_then(|it| it.members) {
             warrior.set_members(members);
@@ -537,7 +591,62 @@ impl Warrior {
                 rounds: None,
                 guests,
             }),
+            craft: None,
         }
+    }
+
+    /// Makes this the warrior of a ship that looks in this direction at first.
+    pub fn launch(&mut self, ship: &Ship, heading: f32, saved: Option<&SavedWarrior>) {
+        let cannons = match ship.kind.is_warship() {
+            true => ship.cannons,
+            false => Cannons::default(),
+        };
+        let heading = saved.and_then(|it| it.heading).unwrap_or(heading);
+        self.craft = Some(Craft {
+            kind: ship.kind,
+            heading: heading_of(heading),
+            cannons,
+            speed: tenths(SHIP_PACE * self.all),
+        });
+        self.can_fight = true;
+        self.volleys = saved.and_then(|it| it.volleys).unwrap_or(ship.rounds);
+        self.set_members(saved.and_then(|it| it.members).unwrap_or(ship.hull()));
+        if !saved.is_some_and(|it| it.has_acted) {
+            self.left = self.all;
+        }
+        self.load();
+    }
+
+    /// Finds out how far a ship can shoot, and how many rounds it has room for.
+    fn load(&mut self) {
+        let Some(vessel) = self.vessel() else {
+            return;
+        };
+        self.shot = Vessel {
+            rounds: 1,
+            ..vessel
+        }
+        .range();
+        self.most = self.shot.map_or(0, |_| SHIP_ROUNDS);
+    }
+
+    /// The same for the rules about ships that shoot at each other.
+    pub fn vessel(&self) -> Option<Vessel> {
+        let craft = self.craft.as_ref()?;
+        Some(Vessel {
+            kind: craft.kind,
+            place: self.place,
+            heading: craft.heading,
+            hull: self.members.unwrap_or(0),
+            cannons: craft.cannons,
+            rounds: self.volleys,
+        })
+    }
+
+    /// How much movement a ship needs for an order to turn.
+    fn turn_cost(&self) -> f32 {
+        let craft = self.craft.as_ref();
+        craft.map_or(0.0, |it| tenths(2.0 * TURN * it.kind.half_turn()))
     }
 
     pub fn go_inside(&mut self, is_inside: bool) {
@@ -592,9 +701,17 @@ impl Warrior {
             self.members = Some(members);
             self.name = kind.count(members);
         }
+        if let Some(craft) = &self.craft {
+            self.members = Some(members);
+            self.all = match is_crippled(craft.kind, members) {
+                true => tenths(craft.speed / 2.0),
+                false => craft.speed,
+            };
+            self.left = self.left.min(self.all);
+        }
     }
 
-    fn lose(&mut self, killed: u32) {
+    pub fn lose(&mut self, killed: u32) {
         self.lost = killed;
         self.set_members(self.members.unwrap_or(0).saturating_sub(killed));
     }
@@ -634,6 +751,9 @@ impl Warrior {
         if let Some(hold) = &self.hold {
             return hold.weapon;
         }
+        if self.craft.is_some() {
+            return self.shot.map(|_| Weapon::Cannon);
+        }
         self.kind.and_then(Weapon::of)
     }
 
@@ -644,6 +764,11 @@ impl Warrior {
 
     /// Whether an enemy is close enough for an attack.
     fn reaches(&self, other: &Self) -> bool {
+        if self.craft.is_some() || other.craft.is_some() {
+            let is_enemy = other.country != self.country && !other.is_out();
+            let pair = self.vessel().zip(other.vessel());
+            return is_enemy && pair.is_some_and(|(own, other)| own.can_hit(&other));
+        }
         let reach = match self.hold {
             // Nobody gets to the others over the walls.
             Some(_) => self.range(),
@@ -677,6 +802,10 @@ impl Warrior {
         }
         self.shot = self.kind.and_then(battle_combat::shot);
         self.most = self.kind.map_or(0, TroopKind::most_rounds);
+        if let (Some(craft), Some(heading)) = (&mut self.craft, saved.heading) {
+            craft.heading = heading;
+        }
+        self.load();
         self.volleys = saved.volleys.unwrap_or(self.most);
         self.set_cannons(saved.cannons);
         self.lost = 0;
@@ -696,8 +825,28 @@ impl Warrior {
         match order {
             _ if self.is_out() => Err(format!("{name} can't do anything anymore.")),
             Order::Fight if !self.can_fight => Err(format!("{name} can't fight.")),
-            Order::Surrender if !self.can_fight => Err(format!("{name} can't surrender.")),
-            Order::Split if !self.can_fight || self.hold.is_some() => {
+            Order::Surrender if !self.can_fight || self.craft.is_some() => {
+                Err(format!("{name} can't surrender."))
+            }
+            Order::TurnLeft | Order::TurnRight => match self.craft.is_some() {
+                true if self.left >= self.turn_cost() => Ok(()),
+                true => Err(format!(
+                    "{name}: there isn't enough movement left for that."
+                )),
+                false => Err(format!("{name} can turn without an order.")),
+            },
+            Order::Fight if self.craft.is_some() && self.shot.is_none() => {
+                Err(format!("{name} has no cannons."))
+            }
+            Order::Fight if self.craft.is_some() && self.has_fought => {
+                Err(format!("{name} has fired already."))
+            }
+            Order::Fight if self.craft.is_some() && self.volleys == 0 => {
+                Err(format!("{name} has no ammunition left."))
+            }
+            // Ships can do that after they have moved.
+            Order::Fight if self.craft.is_some() => Ok(()),
+            Order::Split if !self.can_fight || self.kind.is_none() => {
                 Err(format!("{name} can't split up."))
             }
             Order::Split if self.has_fought || self.left <= 0.0 => {
@@ -726,6 +875,19 @@ impl Warrior {
             Order::Fight => self.has_fought = true,
             Order::Entrench => self.is_entrenched = true,
             Order::Surrender => (self.has_surrendered, self.is_entrenched) = (true, false),
+            Order::TurnLeft | Order::TurnRight => {
+                let way = if order == Order::TurnLeft {
+                    -TURN
+                } else {
+                    TURN
+                };
+                self.left = tenths((self.left - self.turn_cost()).max(0.0));
+                if let Some(craft) = &mut self.craft {
+                    craft.heading = heading_of(craft.heading + way * TAU);
+                }
+                self.has_acted = true;
+                return Ok(());
+            }
             Order::Split | Order::EndTurn => return Ok(()),
         }
         self.left = 0.0;
@@ -738,6 +900,9 @@ impl Warrior {
         self.left = tenths((self.left - goal.cost / MOVES_EACH).max(0.0));
         self.is_entrenched = false;
         self.has_acted = true;
+        if let (Some(craft), Some(heading)) = (&mut self.craft, goal.heading) {
+            craft.heading = heading_of(heading);
+        }
     }
 
     /// The next turn of their country begins.
@@ -760,7 +925,10 @@ impl Warrior {
             sign += "  \u{b7}  Entrenched";
         }
         if self.has_fought {
-            sign += "  \u{b7}  Has attacked";
+            sign += match self.craft {
+                Some(_) => "  \u{b7}  Has fired",
+                None => "  \u{b7}  Has attacked",
+            };
         }
         sign
     }
@@ -775,6 +943,9 @@ pub enum Order {
     /// Half of them become a unit of their own until the battle is over.
     Split,
     Surrender,
+    /// Only for ships. Everybody else turns without that.
+    TurnLeft,
+    TurnRight,
     EndTurn,
 }
 
@@ -840,7 +1011,10 @@ fn give(
         let targets: Vec<_> = figures.iter().filter(is_target).collect();
         match targets[..] {
             [] => {
-                turns.trouble = Some(format!("{}: no enemy is close enough.", warrior.name));
+                turns.trouble = Some(match warrior.craft {
+                    Some(_) => format!("{}: no enemy is close enough on its sides.", warrior.name),
+                    None => format!("{}: no enemy is close enough.", warrior.name),
+                });
             }
             [target] => commands.run_system_cached_with(attack, [figure, target]),
             _ => turns.trouble = Some("Click on the enemy to attack.".into()),
@@ -950,7 +1124,7 @@ fn split(
 }
 
 /// The first unit attacks the other. Whether it can is known already.
-fn attack(
+pub fn attack(
     In(figures): In<[Entity; 2]>,
     mut turns: ResMut<Turns>,
     mut warriors: Query<&mut Warrior>,
@@ -961,6 +1135,10 @@ fn attack(
         if warrior.lost > 0 {
             warrior.lost = 0;
         }
+    }
+    if warriors.get(figures[0]).is_ok_and(|it| it.craft.is_some()) {
+        commands.run_system_cached_with(broadside, figures);
+        return;
     }
     let has_fort = figures
         .iter()
@@ -1003,9 +1181,83 @@ fn attack(
         left: warrior.members.unwrap_or(0),
         shoots: shoots[number],
         cannons: warrior.cannons,
+        is_ship: false,
     };
     let parties = [party(0, name, &own), party(1, other_name, &other)];
     Clash::new(parties, 1.0, Some(report)).begin(&mut commands);
+}
+
+/// The first ship shoots at the other one. If there is also an enemy on its other side, it shoots at
+/// the closest one there too.
+fn broadside(
+    In([figure, target]): In<[Entity; 2]>,
+    mut turns: ResMut<Turns>,
+    mut warriors: Query<(Entity, &mut Warrior)>,
+    mut commands: Commands,
+) {
+    let Ok((_, mut warrior)) = warriors.get_mut(figure) else {
+        return;
+    };
+    let before = warrior.clone();
+    let Some(own) = before.vessel() else {
+        return;
+    };
+    if let Err(why) = warrior.follow(Order::Fight) {
+        turns.trouble = Some(why);
+        return;
+    }
+    warrior.volleys = warrior.volleys.saturating_sub(1);
+    turns.attacks += 1;
+    let side = warriors.get(target).ok();
+    let side = side.and_then(|it| own.side_of(&it.1.vessel()?));
+    let others = warriors.iter().filter_map(|(entity, it)| {
+        let other = it.vessel()?;
+        let is_there = before.reaches(it) && own.side_of(&other) != side;
+        is_there.then(|| (entity, own.place.distance(other.place)))
+    });
+    let second = others.min_by(|a, b| a.1.total_cmp(&b.1)).map(|it| it.0);
+    // They are done for this turn, and their buttons would be in front of what happens.
+    turns.select(None);
+    let mut dice = Dice::new();
+    let (mut hits, mut sunk, mut clashes) = (Vec::new(), Vec::new(), Vec::new());
+    for (number, entity) in iter::once(target).chain(second).enumerate() {
+        let Ok((_, mut other)) = warriors.get_mut(entity) else {
+            continue;
+        };
+        let Some(vessel) = other.vessel() else {
+            continue;
+        };
+        let guns = own.guns_for(&vessel, number > 0);
+        let damage = own.shoot(&vessel, guns, &mut dice);
+        other.lose(damage);
+        hits.push(match damage {
+            0 => format!("{} misses {}", before.name, other.name),
+            _ => format!("{} does {damage} damage to {}", before.name, other.name),
+        });
+        if other.is_out() {
+            sunk.push(format!(" {} sinks!", other.name));
+        }
+        let party = |figure: Entity, warrior: &Warrior, killed: u32, fired: Option<u32>| Party {
+            figure,
+            name: warrior.name.clone(),
+            color: turns.color_of(warrior.country),
+            killed,
+            left: warrior.members.unwrap_or(0),
+            shoots: fired.map(|_| Weapon::Cannon),
+            cannons: fired,
+            is_ship: true,
+        };
+        clashes.push([
+            party(figure, &before, 0, Some(guns.count())),
+            party(entity, &other, damage, None),
+        ]);
+    }
+    let report = format!("{}.{}", hits.join(", and "), sunk.concat());
+    let last = clashes.len().saturating_sub(1);
+    for (number, parties) in clashes.into_iter().enumerate() {
+        let report = (number == last).then(|| report.clone());
+        Clash::new(parties, 1.0, report).begin(&mut commands);
+    }
 }
 
 /// What could happen when one of two attacks the other, and one of them is a fort.
@@ -1154,6 +1406,7 @@ fn attack_with_fort(
                 true => volley.map(|it| it.cannons.max(3)),
                 false => pair[number].cannons,
             },
+            is_ship: false,
         }
     };
     let parties = [party(0), party(1)];
@@ -1254,10 +1507,11 @@ fn muster_forts(mut warriors: Query<&mut Warrior>) {
 }
 
 /// Those who were killed or have surrendered aren't on the battlefield anymore, as soon as nothing
-/// is shown about that.
+/// is shown about that. `battle_ships.rs` lets ships sink.
 fn take_away(mut warriors: Query<(&Warrior, &mut Visibility), Without<Fighting>>) {
     for (warrior, mut visibility) in &mut warriors {
-        if warrior.is_out() && warrior.hold.is_none() || warrior.is_inside {
+        let is_gone = warrior.is_out() && warrior.hold.is_none() && warrior.craft.is_none();
+        if is_gone || warrior.is_inside {
             visibility.set_if_neq(Visibility::Hidden);
         }
     }
@@ -1349,7 +1603,13 @@ fn use_click(
         let target = warriors.get(unit).ok();
         let result = match (selected, target) {
             (Some((own, _)), Some((target, _))) => own.check(Order::Fight).and_then(|()| {
-                let far = || format!("{}: {} are too far away.", own.name, target.name);
+                let far = || match own.craft {
+                    Some(_) => {
+                        let (own, target) = (&own.name, &target.name);
+                        format!("{own}: {target} isn't on one of its sides, or is too far away.")
+                    }
+                    None => format!("{}: {} are too far away.", own.name, target.name),
+                };
                 own.reaches(target).ok_or_else(far)
             }),
             _ => Err(format!("It is the turn of {}.", turns.side().name)),
@@ -1457,21 +1717,37 @@ fn show_goal(
     mut firing: ResMut<FiringRange>,
 ) {
     let selected = turns.selected.and_then(|it| warriors.get(it).ok());
-    let center = selected.map(|warrior| {
+    let goal = selected.and_then(|_| {
         let cursor = pointer.position().filter(|_| pointer.is_on_map());
         let cursor = cursor.filter(|it| field.unit_at(*it).is_none());
-        let reach = turns.plan.reach.as_ref();
-        let goal = reach.and_then(|it| field.goal_at(cursor?, it));
-        goal.map_or(warrior.place, |it| it.place)
+        field.goal_at(cursor?, turns.plan.reach.as_ref()?)
     });
+    let center = selected.map(|it| goal.map_or(it.place, |it| it.place));
     let shot = selected.and_then(|it| Some(it.range()? + it.girth()));
-    firing.set_if_neq(FiringRange(center.zip(shot)));
+    // A ship looks where it was going when it gets there.
+    let heading = selected.and_then(|it| it.craft.as_ref()).map(|it| {
+        let heading = goal.and_then(|it| it.heading);
+        ahead(heading.unwrap_or(it.heading))
+    });
+    firing.set_if_neq(FiringRange(center.zip(shot), heading));
     let forecast = selected.and_then(|own| {
         let cursor = pointer.position().filter(|_| pointer.is_on_map())?;
         let other = warriors.get(field.unit_at(cursor)?).ok()?;
         let can_attack = own.check(Order::Fight).is_ok() && own.reaches(other);
         if !can_attack {
             return None;
+        }
+        if let Some((own, vessel)) = own.vessel().zip(other.vessel()) {
+            let (least, most) = own.usually(&vessel, own.guns_for(&vessel, false));
+            let along = match own.rakes(&vessel) {
+                true => " That is twice as much as from its side.",
+                false => "",
+            };
+            return Some(format!(
+                "Fire at {}: it usually loses {least} to {most} of the {} that are left of its \
+                 hull.{along}",
+                other.name, vessel.hull
+            ));
         }
         let fort = [own, other].into_iter().find(|it| it.hold.is_some());
         let [lost, killed] = match fort {
@@ -1567,11 +1843,15 @@ pub fn spawn_bar(world: &mut World, turns: &Turns, is_film: bool) {
                 battle_replay::spawn_controls(row);
                 return;
             }
-            for (order, words) in [
-                (Order::Fight, "Fight"),
-                (Order::Entrench, "Entrench"),
-                (Order::EndTurn, "End turn"),
-            ] {
+            let orders: &[_] = match turns.is_at_sea() {
+                true => &[(Order::Fight, "Fire"), (Order::EndTurn, "End turn")],
+                false => &[
+                    (Order::Fight, "Fight"),
+                    (Order::Entrench, "Entrench"),
+                    (Order::EndTurn, "End turn"),
+                ],
+            };
+            for &(order, words) in orders {
                 let mut pill = row.spawn((order, pill_button()));
                 pill.entry::<Node>()
                     .and_modify(|mut node| node.flex_shrink = 0.0);
@@ -1615,7 +1895,10 @@ fn show_bar(
             }
             (Label::Unit, None, None) if let Some(film) = &film => (film.caption().into(), PAPER),
             (Label::Unit, None, None) => {
-                let what_to_do = "Click on a unit, and then where it should go.";
+                let what_to_do = match turns.is_at_sea() {
+                    true => "Click on a ship, and then where it should go.",
+                    false => "Click on a unit, and then where it should go.",
+                };
                 (what_to_do.into(), MUTED)
             }
         };
@@ -1713,7 +1996,9 @@ fn show_powers(
             let is_shown = match power {
                 Power::Move => has_turn && warrior.left > 0.0,
                 Power::Fight => has_turn && warrior.has_target(warriors.iter()),
-                Power::Rounds => warrior.shot.is_some() || warrior.hold.is_some(),
+                Power::Rounds => {
+                    warrior.shot.is_some() || warrior.hold.is_some() || warrior.craft.is_some()
+                }
                 Power::Breach => {
                     let hold = warrior.hold.as_ref();
                     hold.is_some_and(|it| it.state.is_breached())
@@ -1737,6 +2022,16 @@ fn show_powers(
                         let cannons = cannons.map(|it| format!("Cannons {it}"));
                         let rounds = hold.rounds.map(|it| format!("Rounds {it}"));
                         let facts = [walls, cannons, rounds].into_iter().flatten();
+                        facts.collect::<Vec<_>>().join("  \u{b7}  ")
+                    }
+                    Power::Rounds if let Some(craft) = &warrior.craft => {
+                        let hull = warrior.members.unwrap_or(0);
+                        let hull = format!("Hull {hull} of {}", craft.kind.hull());
+                        let rounds = warrior.shot.map(|_| match warrior.volleys {
+                            0 => "No ammunition".into(),
+                            left => format!("Rounds {left}"),
+                        });
+                        let facts = [Some(hull), rounds].into_iter().flatten();
                         facts.collect::<Vec<_>>().join("  \u{b7}  ")
                     }
                     Power::Rounds if warrior.volleys == 0 => "No ammunition".into(),
@@ -1774,8 +2069,13 @@ fn show_stances(
             selected.is_some_and(|it| it.check(Order::Fight).is_ok() && it.reaches(warrior));
         let is_shot_at = warrior.country != turns.side().country
             && warrior.can_fight
+            && selected.is_some_and(|it| it.craft.is_some() == warrior.craft.is_some())
             && firing.0.is_some_and(|(from, reach)| {
-                from.distance(warrior.place) - warrior.girth() <= reach
+                let offset = warrior.place - from;
+                offset.length() - warrior.girth() <= reach
+                    && firing
+                        .1
+                        .is_none_or(|ahead| is_abeam(heading_to(ahead), offset))
             });
         let (sign, wanted) = match (is_close || is_shot_at, can_act) {
             (true, _) => (warrior.sign() + "  \u{b7}  In range", WARNING),
@@ -2719,6 +3019,7 @@ pub mod tests {
             let saved = SavedWarrior {
                 is_inside: false,
                 fort: None,
+                heading: None,
                 unit: info.unit.into(),
                 place: Vec2::ZERO.into(),
                 movement: 10.0,

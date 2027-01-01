@@ -772,6 +772,7 @@ mod tests {
                         has_acted: false,
                         is_inside: false,
                         fort: None,
+                        heading: None,
                     })
                     .to_vec(),
             };

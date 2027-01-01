@@ -4,6 +4,8 @@
 //! It is on the same map as the battle was, and shows one order after the other. Units go the way
 //! that they went then. Nothing can change, and nothing is saved.
 
+use std::iter;
+
 use bevy::{
     ecs::system::SystemParam, input_focus::InputFocus, prelude::*, time::Real, ui_widgets::Activate,
 };
@@ -17,6 +19,7 @@ use world_view_bevy::{
 };
 
 use crate::{
+    battle_broadside::Vessel,
     battle_clash::{self, Clash, Fighting, Party, Passing},
     battle_report::in_sentence,
     battle_saves::{SavedBattle, SavedWarrior},
@@ -52,7 +55,8 @@ impl Plugin for BattleReplayPlugin {
     }
 }
 
-/// Two units, with whether they have shot. The first one attacks the other.
+/// Two units, with whether they have shot. The first one attacks the other. A ship can attack two at
+/// once.
 type Attack = [(SomeId, bool); 2];
 
 /// The battle that is played again. It exists for as long as that is on the screen.
@@ -60,7 +64,7 @@ type Attack = [(SomeId, bool); 2];
 pub struct Film {
     /// How the battle was at first and after each order, with what has just happened then, and who
     /// has attacked whom.
-    steps: Vec<(SavedBattle, String, Option<Attack>)>,
+    steps: Vec<(SavedBattle, String, Vec<Attack>)>,
     now: usize,
     is_playing: bool,
     speed: usize,
@@ -71,17 +75,17 @@ pub struct Film {
 impl Film {
     /// The `day` has everybody who was in the battle. There is no film without one.
     pub fn new(states: Vec<SavedBattle>, day: &Day) -> Option<Self> {
-        let mut steps: Vec<(SavedBattle, String, Option<Attack>)> = Vec::new();
+        let mut steps: Vec<(SavedBattle, String, Vec<Attack>)> = Vec::new();
         for state in states {
             let words = match steps.last() {
                 None => "The battle begins".into(),
                 Some((before, ..)) => what_happened(before, &state, day),
             };
-            let attack = steps.last().and_then(|it| attack_in(&it.0, &state, day));
+            let attacks = steps.last().map(|it| attacks_in(&it.0, &state, day));
             match steps.last_mut() {
                 // Nobody would see a difference.
                 Some(last) if words.is_empty() => last.0 = state,
-                _ => steps.push((state, words, attack)),
+                _ => steps.push((state, words, attacks.unwrap_or_default())),
             }
         }
         (!steps.is_empty()).then_some(Self {
@@ -165,11 +169,14 @@ fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
             say("marches out of the fort", "march out of the fort");
             continue;
         }
+        let is_ship = warrior.heading.is_some();
         if Vec2::from(old.place).distance(warrior.place.into()) > MOVED {
-            say("moves", "move");
+            say(if is_ship { "sails" } else { "moves" }, "move");
+        } else if warrior.heading != old.heading {
+            say("turns", "turn");
         }
         if warrior.has_fought && !old.has_fought {
-            say("attacks", "attack");
+            say(if is_ship { "fires" } else { "attacks" }, "attack");
         }
         if warrior.is_entrenched && !old.is_entrenched {
             say("entrenches", "entrench");
@@ -179,6 +186,16 @@ fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
             && !is_splitting(info.unit)
         {
             let lost = grouped((old - now).into());
+            if is_ship {
+                say(
+                    &match now {
+                        0 => "sinks".into(),
+                        _ => format!("loses {lost} of its hull"),
+                    },
+                    "",
+                );
+                continue;
+            }
             say(&format!("loses {lost}"), &format!("lose {lost}"));
         }
         if warrior.has_surrendered && !old.has_surrendered {
@@ -247,6 +264,21 @@ fn country_in(day: &Day, id: SomeId) -> Option<CountryId> {
 
 /// Who has attacked whom when a battle went from one state to the next, and which of them have
 /// shot.
+fn attacks_in(before: &SavedBattle, now: &SavedBattle, day: &Day) -> Vec<Attack> {
+    let Some(first) = attack_in(before, now, day) else {
+        return Vec::new();
+    };
+    let [own, target] = first;
+    let is_ship = now.warrior(own.0).is_some_and(|it| it.heading.is_some());
+    let others = now.units.iter().filter(|it| {
+        let old = before.warrior(it.unit).and_then(|it| it.members);
+        is_ship && it.unit != target.0 && it.members < old
+    });
+    let others = others.map(|it| [own, (it.unit, false)]);
+    iter::once(first).chain(others).collect()
+}
+
+/// The attack in which the most were killed.
 fn attack_in(before: &SavedBattle, now: &SavedBattle, day: &Day) -> Option<Attack> {
     let pairs = now.units.iter().filter_map(|now| {
         let before = before.units.iter().find(|it| it.unit == now.unit)?;
@@ -264,6 +296,7 @@ fn attack_in(before: &SavedBattle, now: &SavedBattle, day: &Day) -> Option<Attac
         !before.is_out()
             && !before.is_inside
             && now.members.is_some()
+            && now.heading.is_some() == own.heading.is_some()
             && country(now.unit) != country(own.unit)
     });
     // If nobody was killed there, and nobody has shot back, it was probably the closest one.
@@ -388,17 +421,18 @@ impl Stage<'_, '_> {
     fn show(&mut self, film: &Film, has_happened: bool) {
         let state = film.state();
         battle_clash::stop(&mut self.commands, &self.passing);
-        let attack = film.steps[film.now].2.filter(|_| has_happened);
-        let mut parties = Vec::new();
+        let attacks = film.steps[film.now].2.iter().filter(|_| has_happened);
+        let attacks: Vec<_> = attacks.copied().collect();
+        let mut parties: Vec<(SomeId, Party, Option<Vessel>)> = Vec::new();
         for (figure, warrior, mut model, _, walk) in &mut self.warriors {
             self.commands.entity(figure).remove::<Fighting>();
             if walk.is_none() && model.place != warrior.place {
                 model.place = warrior.place;
             }
-            let mut sides = attack.iter().flatten().enumerate();
-            let side = sides.find(|it| it.1.0 == warrior.unit);
+            let mut sides = attacks.iter().flatten();
+            let side = sides.find(|it| it.0 == warrior.unit);
             let saved = state.warrior(warrior.unit);
-            if let (Some((number, (_, shoots))), Some(saved)) = (side, saved) {
+            if let (Some((_, shoots)), Some(saved)) = (side, saved) {
                 let [before, left] = [warrior.members, saved.members].map(|it| it.unwrap_or(0));
                 let party = Party {
                     cannons: saved.cannons,
@@ -408,11 +442,11 @@ impl Stage<'_, '_> {
                     killed: before.saturating_sub(left),
                     left,
                     shoots: warrior.weapon().filter(|_| *shoots),
+                    is_ship: warrior.craft.is_some(),
                 };
-                parties.push((number, party));
+                parties.push((warrior.unit, party, warrior.vessel()));
             }
         }
-        parties.sort_by_key(|it| it.0);
         let fighting: Vec<_> = parties.iter().map(|it| it.1.figure).collect();
         let there = self.warriors.iter();
         let there = there.filter(|it| *it.3 != Visibility::Hidden);
@@ -471,9 +505,17 @@ impl Stage<'_, '_> {
             warrior.become_like(saved, goal, parts);
         }
         self.turns.show(state);
-        let parties: Vec<_> = parties.into_iter().map(|it| it.1).collect();
-        if let Ok(parties) = <[Party; 2]>::try_from(parties) {
-            Clash::new(parties, SPEEDS[film.speed], None).begin(&mut self.commands);
+        for (number, pair) in attacks.iter().enumerate() {
+            let pair = pair.map(|(unit, _)| parties.iter().find(|it| it.0 == unit));
+            let [Some((_, own, vessel)), Some((_, other, target))] = pair else {
+                continue;
+            };
+            let mut own = own.clone();
+            if let Some((vessel, target)) = vessel.zip(*target) {
+                own.cannons = Some(vessel.guns_for(&target, number > 0).count());
+            }
+            let clash = Clash::new([own, other.clone()], SPEEDS[film.speed], None);
+            clash.begin(&mut self.commands);
         }
     }
 }
@@ -573,6 +615,7 @@ mod tests {
             has_acted: false,
             is_inside: false,
             fort: None,
+            heading: None,
         };
         let units = day.troops.iter().map(|it| SavedWarrior {
             is_inside: it.fort.is_some(),
@@ -617,7 +660,7 @@ mod tests {
             "Everybody in the fort surrenders",
         ];
         assert_eq!(captions, expected);
-        let pair = film.steps[1].2.unwrap().map(|it| it.0);
+        let pair = film.steps[1].2[0].map(|it| it.0);
         assert_eq!(pair, [day.troops[0].id.into(), day.buildings[0].id.into()]);
     }
 
@@ -638,6 +681,7 @@ mod tests {
             has_acted: false,
             is_inside: false,
             fort: None,
+            heading: None,
         });
         let countries: Vec<_> = day.countries.iter().map(|it| it.id).collect();
         let first = SavedBattle {
@@ -670,8 +714,8 @@ mod tests {
         let film = Film::new(vec![first, second, third, fourth], &day).unwrap();
         // Nobody has shot anything, so they were close to each other.
         let [own, other] = [0, 2].map(|it| SomeId::from(day.troops[it].id));
-        assert_eq!(film.steps[1].2, Some([(own, false), (other, false)]));
-        assert!(film.steps[2].2.is_none() && film.steps[3].2.is_none());
+        assert_eq!(film.steps[1].2, [[(own, false), (other, false)]]);
+        assert!(film.steps[2].2.is_empty() && film.steps[3].2.is_empty());
         let captions: Vec<_> = film.steps.iter().map(|it| it.1.as_str()).collect();
         let expected = [
             "The battle begins",

@@ -8,7 +8,9 @@ use crate::{
     day::Day,
     ids::CountryId,
     news::{closest_city, place_by_city},
+    ships::ShipKind,
     troops::TroopKind,
+    units::Unit,
 };
 
 /// How a battle went.
@@ -17,7 +19,8 @@ pub struct Report {
     pub rounds: u32,
     /// How many attacks there were.
     pub attacks: u32,
-    /// The only country that has somebody left who can fight, if there is one.
+    /// The only country that has somebody left who can fight, if there is one. If nobody is left on
+    /// land, it is about the ships.
     pub winner: Option<CountryId>,
     /// In the order of their turns.
     pub sides: Vec<SideReport>,
@@ -30,6 +33,9 @@ pub struct SideReport {
     pub surrendered: u32,
     /// How many of each kind there were at first, and how many are left.
     pub kinds: Vec<(TroopKind, u32, u32)>,
+    /// The same for its ships, and how many people were on board of those that were sunk.
+    pub ships: Vec<(ShipKind, u32, u32)>,
+    pub drowned: u32,
 }
 
 impl SideReport {
@@ -39,7 +45,24 @@ impl SideReport {
             killed: 0,
             surrendered: 0,
             kinds: Vec::new(),
+            ships: Vec::new(),
+            drowned: 0,
         };
+        let mut ships = ShipKind::ALL.map(|it| (it, 0, 0));
+        for ship in day.ships.iter().filter(|it| it.country == country) {
+            let Some(saved) = battle.warrior(ship.id) else {
+                continue;
+            };
+            if saved.is_out() {
+                let on_board = day.passengers(Unit::Ship(ship.id));
+                side.drowned += on_board.map(|it| it.people).sum::<u32>();
+            }
+            if let Some(count) = ships.iter_mut().find(|it| it.0 == ship.kind) {
+                count.1 += 1;
+                count.2 += u32::from(!saved.is_out());
+            }
+        }
+        side.ships = ships.into_iter().filter(|it| it.1 > 0).collect();
         let mut counts = TroopKind::ALL.map(|it| (it, 0, 0));
         for troop in day.troops.iter().filter(|it| it.country == country) {
             let mut units = battle.units.iter();
@@ -67,6 +90,13 @@ impl SideReport {
         self.kinds.iter().map(|it| it.2).sum()
     }
 
+    /// How many ships there were, and how many are left.
+    pub fn fleet(&self) -> [u32; 2] {
+        let ships = self.ships.iter();
+        ships.fold([0, 0], |all, it| [all[0] + it.1, all[1] + it.2])
+    }
+
+    /// How many people it has lost in the fight itself.
     pub fn lost(&self) -> u32 {
         self.killed + self.surrendered
     }
@@ -80,7 +110,11 @@ impl Report {
         let sides: Vec<_> = countries
             .map(|it| SideReport::new(day, battle, *it))
             .collect();
-        let mut left = sides.iter().filter(|it| it.left() > 0);
+        let has_troops = sides.iter().any(|it| it.left() > 0);
+        let mut left = sides.iter().filter(|it| match has_troops {
+            true => it.left() > 0,
+            false => it.fleet()[1] > 0,
+        });
         let winner = match (left.next(), left.next()) {
             (Some(side), None) => Some(side.country),
             _ => None,

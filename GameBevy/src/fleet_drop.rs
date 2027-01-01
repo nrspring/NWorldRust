@@ -146,6 +146,8 @@ impl Day {
                 cannons: Cannons::default(),
                 rounds: 0,
                 cut_off: false,
+                damage: 0,
+                is_mended: false,
             }
         });
         let ships: Vec<_> = ships.collect();
