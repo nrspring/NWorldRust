@@ -1,7 +1,7 @@
 //! What there is to know about the countries. A click on the country in the header opens this. All
 //! countries are in a list on the left. The one that the player chooses there becomes the one that
 //! they lead, and what it is like is on the right. They can give it another color there, and
-//! ammunition to all of its units. This is also where they found others.
+//! ammunition to all of its units, or trade with the others. This is also where they found more.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -26,6 +26,7 @@ use crate::{
     game::Game,
     palette::{Palette, spawn_palette},
     resupplying,
+    trade_dialog::spawn_trade_button,
 };
 
 /// How large the dialog is, and how wide the list in it, in window pixels.
@@ -135,6 +136,7 @@ fn spawn_country_dialog(commands: &mut Commands, day: &Day) {
             }
             spawn_end(right, |row| {
                 if day.country().is_some() {
+                    spawn_trade_button(row, day);
                     resupplying::spawn_button_for_everybody(row);
                 }
                 spawn_close_button(row);

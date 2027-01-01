@@ -116,6 +116,8 @@ mod supply;
 mod supply_switch;
 mod tiles;
 mod towns;
+mod trade;
+mod trade_dialog;
 mod troops;
 mod units;
 mod walks;

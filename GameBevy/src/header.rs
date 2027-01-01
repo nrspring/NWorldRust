@@ -15,6 +15,7 @@ use crate::{
     game::Game,
     newsreel::{NewsreelPlugin, spawn_newsreel},
     towns::Homeless,
+    trade_dialog::TradeDialogPlugin,
 };
 
 /// How high it is, in window pixels. That is the same as for the footer.
@@ -24,7 +25,8 @@ pub struct HeaderPlugin;
 
 impl Plugin for HeaderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((CountryDialogPlugin, DayMenuPlugin, NewsreelPlugin))
+        app.add_plugins((CountryDialogPlugin, TradeDialogPlugin))
+            .add_plugins((DayMenuPlugin, NewsreelPlugin))
             .add_systems(Startup, spawn_header)
             .add_systems(
                 Update,

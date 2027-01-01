@@ -23,6 +23,7 @@ use crate::{
     ids::{CountryId, SomeId},
     ships::ShipKind,
     stock::Stock,
+    trade,
     troops::TroopKind,
     wear::Worn,
 };
@@ -213,6 +214,12 @@ pub enum Event {
     CountryRecolored {
         from: CountryColor,
         to: CountryColor,
+    },
+    /// Two countries have given each other something. One of the two can be nothing.
+    Traded {
+        with: CountryId,
+        gives: Stock,
+        gets: Stock,
     },
     /// The player leads the country now.
     PlayerChanged {
@@ -592,6 +599,9 @@ impl News {
             Event::ArmyEnded { name } => format!("{name} breaks up"),
             Event::CountryFounded => format!("The nation of {country} is founded"),
             Event::CountryRecolored { .. } => format!("{country} changes its color"),
+            Event::Traded { with, gives, gets } => {
+                trade::in_words(country, name_of(Some(*with)), gives, gets)
+            }
             Event::PlayerChanged { from } => {
                 let from = name_of(Some(*from));
                 format!("The player switches from {from} to {country}")

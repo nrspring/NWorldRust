@@ -80,6 +80,24 @@ impl Stock {
         ]
     }
 
+    /// The same amounts in the same order, to change them.
+    pub fn amounts_mut(&mut self) -> [&mut u64; 12] {
+        [
+            &mut self.coin,
+            &mut self.wood,
+            &mut self.stone,
+            &mut self.iron,
+            &mut self.oil,
+            &mut self.sulphur,
+            &mut self.gunpowder,
+            &mut self.bullets,
+            &mut self.cannon_balls,
+            &mut self.light_cannons,
+            &mut self.cannons,
+            &mut self.heavy_cannons,
+        ]
+    }
+
     /// How many cannons of a size there are.
     pub fn cannons_of(mut self, gun: Gun) -> u64 {
         *self.cannons_mut(gun)
@@ -237,6 +255,15 @@ mod tests {
         assert_eq!(read(r#"{"coin": 5}"#).cannons, 200);
         let json = serde_json::to_string(&stock).unwrap();
         assert_eq!(read(&json), stock);
+    }
+
+    #[test]
+    fn the_amounts_to_change_are_in_the_same_order() {
+        let mut stock = Stock::NOTHING;
+        for (index, amount) in stock.amounts_mut().into_iter().enumerate() {
+            *amount = index as u64;
+        }
+        assert!((0..12).eq(stock.amounts().map(|it| it.1)));
     }
 
     #[test]
