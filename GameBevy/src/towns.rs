@@ -20,7 +20,7 @@ use crate::{
     ids::CityId,
     people::{self, PeopleSigns},
     radial::Selected,
-    signs::{self, Gap, Plate, STEM, SiegeIcon, Stem, Words, free_bottom, show_siege},
+    signs::{self, CutOffIcon, Gap, Plate, STEM, Stem, Words, free_bottom, show_cut_off},
     subject::Subject,
 };
 
@@ -73,7 +73,7 @@ pub struct NameSign {
     pub name: String,
     /// The color of its country.
     pub color: CountryColor,
-    pub is_besieged: bool,
+    pub is_cut_off: bool,
 }
 
 fn spawn_towns(
@@ -95,7 +95,7 @@ fn spawn_towns(
         let sign = NameSign {
             name: city.name.clone(),
             color: owner.map_or(CountryColor::numbered(9), |it| it.color),
-            is_besieged: city.under_siege,
+            is_cut_off: city.cut_off,
         };
         if let Some((_, _, mut on_map, mut before)) = towns.iter_mut().find(|it| it.1.0 == city.id)
         {
@@ -233,7 +233,7 @@ fn show_names(
     children: Query<&Children>,
     mut words: Query<&mut Text, With<Words>>,
     mut cloths: Query<&mut Cloth>,
-    mut icons: Query<&mut Node, With<SiegeIcon>>,
+    mut icons: Query<&mut Node, With<CutOffIcon>>,
     mut commands: Commands,
 ) {
     let eye = viewpoint.eye();
@@ -251,7 +251,7 @@ fn show_names(
                     cloth.set_if_neq(Cloth(sign.color));
                 }
                 if let Ok(mut icon) = icons.get_mut(part) {
-                    show_siege(&mut icon, sign.is_besieged);
+                    show_cut_off(&mut icon, sign.is_cut_off);
                 }
             }
         }
@@ -276,10 +276,10 @@ fn show_names(
                 let NameSign {
                     name,
                     color,
-                    is_besieged,
+                    is_cut_off,
                 } = sign;
                 let anchor = Anchor(city);
-                signs::spawn_sign(layer, anchor, name, *color, *is_besieged, alert.clone());
+                signs::spawn_sign(layer, anchor, name, *color, *is_cut_off, alert.clone());
             });
         }
     }

@@ -197,7 +197,7 @@ fn use_click(
     let sign = NameSign {
         name: String::new(),
         color: country.color,
-        is_besieged: false,
+        is_cut_off: false,
     };
     commands.spawn((city, draft, sign));
     founding.step = Some(Step::CityName);

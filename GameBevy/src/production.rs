@@ -197,7 +197,7 @@ impl Day {
             raised: self.date,
             place: place.into(),
             moves: kind.moves(),
-            under_siege: false,
+            cut_off: false,
             fort: None,
             army: None,
             ship: None,
@@ -435,6 +435,8 @@ impl Day {
                         moves: MOVES,
                         army: None,
                         cannons: Cannons::default(),
+                        rounds: 0,
+                        cut_off: false,
                     });
                     (News::new(Some(country), event), SomeId::from(id))
                 }
@@ -880,6 +882,8 @@ pub mod tests {
             moves: 20.0,
             army: None,
             cannons: Cannons::default(),
+            rounds: 0,
+            cut_off: false,
         });
         let [troop, ship] = [Unit::Troop(id), Unit::Ship(day.ships[0].id)];
         assert_eq!(day.units().count(), 3);

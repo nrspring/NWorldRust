@@ -28,10 +28,9 @@ use crate::{
     ids::BuildingId,
     news::counted,
     orders::{self, OrdersPlugin},
-    siege_switch,
     stock::Stock,
     subject::Subject,
-    supply, tiles,
+    supply, supply_switch, tiles,
 };
 
 /// How wide a tile in the dialog is, how wide at least if there isn't enough room, what is between
@@ -190,7 +189,7 @@ pub fn open(
             .with_children(|list| {
                 if building.kind == BuildingKind::Fort {
                     garrison::spawn_garrison(list, id);
-                    siege_switch::spawn_siege(list, Subject::Building(id));
+                    supply_switch::spawn_supply_switch(list, day, Subject::Building(id));
                 } else if building.kind.is_military() {
                     orders::spawn_orders(list, id);
                 } else if building.kind.is_factory() {

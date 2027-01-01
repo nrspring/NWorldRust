@@ -124,9 +124,6 @@ impl Day {
                 _ => format!("{ship_name} is no transport."),
             });
         }
-        if info.is_besieged {
-            return Err(format!("{name} is under siege, and can't get away."));
-        }
         let is_near = |it: &Ship| Vec2::from(it.place).distance(place) <= REACH;
         if !ships().any(is_near) {
             return Err(format!("{name} has to be closer to {ship_name}."));
@@ -202,13 +199,15 @@ impl Day {
             Unit::Troop(id) => {
                 for troop in self.troops.iter_mut().filter(|it| it.id == id) {
                     (troop.ship, troop.moves) = (ship, 0.0);
+                    // Whoever gets away by sea isn't cut off anymore.
+                    troop.cut_off = false;
                     troop.place = place.map_or(troop.place, Into::into);
                 }
             }
             Unit::Army(id) => {
                 let mut now = None;
                 for army in self.armies.iter_mut().filter(|it| it.id == id) {
-                    army.ship = ship;
+                    (army.ship, army.cut_off) = (ship, false);
                     now = Some(place.unwrap_or(army.place.into()));
                 }
                 if let Some(now) = now {
@@ -340,7 +339,7 @@ pub mod tests {
         let error = day.leave_army(gunners, None).unwrap_err();
         assert_eq!(error, "1st Army is on a ship, and has to land first.");
         assert!(day.break_up(army, |_, _| None).is_err());
-        assert!(day.set_army_siege(army, true).is_err());
+        assert!(day.set_army_cut_off(army, true).is_err());
         let mut day = day.next();
         sail(&mut day, ship, FAR);
         let place = FAR - 4.0 * Vec2::X;
@@ -367,9 +366,29 @@ pub mod tests {
         );
         let warship = why(|day| day.ships.last_mut().unwrap().kind = ShipKind::Frigate);
         assert_eq!(warship, "Aurora is no transport.");
-        let besieged = why(|day| day.troops.last_mut().unwrap().under_siege = true);
-        assert!(besieged.contains("under siege"));
         assert!(day.check_boarding(ship, ship).is_err());
+        // A ship is a way out for those who can't be resupplied.
+        let mut saved = day.clone();
+        saved.troops.last_mut().unwrap().cut_off = true;
+        assert!(saved.unit(gunners).unwrap().is_cut_off);
+        saved.board(gunners, ship).unwrap();
+        assert!(!saved.unit(gunners).unwrap().is_cut_off);
+        // That is no use if the ship can't be resupplied itself. It isn't damaged by that.
+        saved.set_ship_cut_off(ship, true).unwrap();
+        assert!(saved.unit(gunners).unwrap().is_cut_off);
+        let next = saved.next();
+        assert!(next.troops.last().unwrap().members < 200);
+        assert_eq!(next.ships.len(), saved.ships.len());
+        let gunner = saved.troops.last().unwrap().id;
+        assert!(saved.set_troop_cut_off(gunner, false).is_err());
+        saved.set_ship_cut_off(ship, false).unwrap();
+        assert_eq!(saved.next().troops.last().unwrap().members, 200);
+        // In a fleet, it is about all ships.
+        let fleet = saved.form_army(ship, "1st Fleet", None).unwrap();
+        assert!(saved.set_ship_cut_off(ship, true).is_err());
+        saved.set_army_cut_off(fleet, true).unwrap();
+        assert!(saved.unit(ship).unwrap().is_cut_off);
+        assert!(saved.next().troops.last().unwrap().members < 200);
         // Horses need room too.
         let mut day = day.clone();
         day.troops.last_mut().unwrap().kind = TroopKind::LightCavalry;

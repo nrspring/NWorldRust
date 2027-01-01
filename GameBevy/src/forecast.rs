@@ -317,10 +317,10 @@ mod tests {
     }
 
     #[test]
-    fn warns_of_sieges() {
+    fn warns_of_shortages() {
         let (mut day, militia) = with_militia(100);
-        day.set_city_siege(day.cities[0].id, true).unwrap();
-        day.set_troop_siege(militia, true).unwrap();
+        day.set_city_cut_off(day.cities[0].id, true).unwrap();
+        day.set_troop_cut_off(militia, true).unwrap();
         let next = day.next();
         let left = [next.cities[0].population, next.troops[0].members];
         let [people, members] = left.map(|it| grouped(it.into()));
@@ -333,7 +333,7 @@ mod tests {
             let Line::Warning(words) = line else {
                 panic!("{line:?}");
             };
-            assert!(words.contains("under siege, loses"), "{words}");
+            assert!(words.contains("without supplies, loses"), "{words}");
             assert!(words.ends_with(&format!("falls to {end}")), "{words}");
         }
     }

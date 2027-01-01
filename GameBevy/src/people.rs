@@ -29,7 +29,7 @@ use crate::{
     formations::{Companion, FormationsPlugin},
     game::Game,
     radial::{Selected, Taken},
-    signs::{self, Plate, STEM, SiegeIcon, Stem, Words, free_bottom, show_siege},
+    signs::{self, CutOffIcon, Plate, STEM, Stem, Words, free_bottom, show_cut_off},
     subject::Subject,
     troops,
     units::{Info, Look, Unit},
@@ -70,7 +70,7 @@ impl Plugin for PeoplePlugin {
                         // Whoever was placed just now has a figure already.
                         .after(Aiming::Show)
                         .before(Step::Draw),
-                    (show_label, show_label_siege, show_signs.in_set(Signs))
+                    (show_label, show_label_cut_off, show_signs.in_set(Signs))
                         .chain()
                         .run_if(resource_exists::<Game>)
                         .run_if(resource_exists::<Viewpoint>)
@@ -213,9 +213,9 @@ struct LabelFlag;
 #[derive(Component)]
 struct LabelTitle;
 
-/// Says that they are under siege. Otherwise, it isn't there.
+/// Says that they can't be resupplied. Otherwise, it isn't there.
 #[derive(Component)]
-struct LabelSiege;
+struct LabelCutOff;
 
 fn spawn_label(mut commands: Commands) {
     let anchor = Node {
@@ -271,8 +271,8 @@ fn spawn_label(mut commands: Commands) {
                         row.spawn((LabelFlag, flag, Pickable::IGNORE));
                         row.spawn((LabelTitle, text("", 12.0, MUTED), line, Pickable::IGNORE));
                     });
-                    let siege = bold("Under siege", 12.0, WARNING);
-                    plate.spawn((LabelSiege, siege, line, Pickable::IGNORE));
+                    let words = bold("Can't be resupplied", 12.0, WARNING);
+                    plate.spawn((LabelCutOff, words, line, Pickable::IGNORE));
                 });
         });
 }
@@ -366,13 +366,13 @@ fn show_label(
     visibility.set_if_neq(Visibility::Inherited);
 }
 
-fn show_label_siege(
+fn show_label_cut_off(
     game: Res<Game>,
     pointed: Res<Pointed>,
-    mut siege: Single<&mut Node, With<LabelSiege>>,
+    mut label: Single<&mut Node, With<LabelCutOff>>,
 ) {
     let unit = pointed.0.and_then(|it| game.day().unit(it));
-    show_siege(&mut siege, unit.is_some_and(|it| it.is_besieged));
+    show_cut_off(&mut label, unit.is_some_and(|it| it.is_cut_off));
 }
 
 fn spawn_layer(alerts: Option<ResMut<Assets<Alert>>>, mut commands: Commands) {
@@ -419,7 +419,7 @@ fn show_signs(
     children: Query<&Children>,
     plates: Query<&ComputedNode, With<Plate>>,
     mut stems: Query<&mut Node, With<Stem>>,
-    mut icons: Query<&mut Node, (With<SiegeIcon>, Without<Stem>)>,
+    mut icons: Query<&mut Node, (With<CutOffIcon>, Without<Stem>)>,
     mut words: Query<&mut Text, With<Words>>,
     mut cloths: Query<&mut Cloth>,
     (mut taken, mut crowds): (ResMut<PeopleSigns>, ResMut<Crowds>),
@@ -486,9 +486,9 @@ fn show_signs(
             Some(crowd) => crowds::words(day, crowd),
             None => unit.sign().into_owned(),
         };
-        let is_besieged = crowd.map_or(unit.is_besieged, |crowd| {
+        let is_cut_off = crowd.map_or(unit.is_cut_off, |crowd| {
             let mut units = crowd.units.iter().filter_map(|it| day.unit(*it));
-            units.any(|it| it.is_besieged)
+            units.any(|it| it.is_cut_off)
         });
         for part in children.iter_descendants(anchor) {
             if let Ok(mut words) = words.get_mut(part)
@@ -500,7 +500,7 @@ fn show_signs(
                 cloth.set_if_neq(Cloth(color));
             }
             if let Ok(mut icon) = icons.get_mut(part) {
-                show_siege(&mut icon, is_besieged);
+                show_cut_off(&mut icon, is_cut_off);
             }
         }
         // Those without a crowd of their own are in another one, or have no name from there.
@@ -571,7 +571,7 @@ fn show_signs(
                 anchor,
                 &unit.sign(),
                 color,
-                unit.is_besieged,
+                unit.is_cut_off,
                 alert.clone(),
             );
         });

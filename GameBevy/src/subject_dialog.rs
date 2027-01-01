@@ -1,5 +1,5 @@
 //! What there is to know about a city or a unit. This is where the player gives them to another
-//! country, puts them under siege, lets a city raise a militia, gives units ammunition, puts cannons
+//! country, says whether they can be resupplied, lets a city raise a militia, gives units ammunition, puts cannons
 //! on ships, and puts units into armies and fleets.
 //! `building_dialog.rs` is for buildings such as mines.
 
@@ -24,8 +24,8 @@ use crate::{
     raising::{self, RaisingPlugin},
     ranks::{self, RanksPlugin},
     resupplying::{self, ResupplyingPlugin},
-    siege_switch::{self, SiegeSwitchPlugin},
     subject::Subject,
+    supply_switch::{self, SupplySwitchPlugin},
     units::Unit,
 };
 
@@ -39,7 +39,7 @@ impl Plugin for SubjectDialogPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             RaisingPlugin,
-            SiegeSwitchPlugin,
+            SupplySwitchPlugin,
             MusteringPlugin,
             RanksPlugin,
             ResupplyingPlugin,
@@ -104,20 +104,19 @@ fn spawn_rest(card: &mut ChildSpawnerCommands, day: &Day, subject: Subject) {
     if let (Subject::Unit(Unit::Army(army)), Some(at_sea)) = (subject, at_sea) {
         ranks::spawn_ranks(card, army, at_sea);
     }
-    if let Subject::Unit(unit @ (Unit::Troop(_) | Unit::Army(_))) = subject {
-        resupplying::spawn_resupply(card, unit);
-    }
-    if let Subject::Unit(unit @ (Unit::Ship(_) | Unit::Army(_))) = subject {
+    // Each of these is empty for those who don't need it.
+    if let Subject::Unit(unit @ (Unit::Ship(_) | Unit::Troop(_) | Unit::Army(_))) = subject {
         arming_part::spawn_arming(card, unit);
+        resupplying::spawn_resupply(card, unit);
         cargo_part::spawn_cargo(card, unit);
     }
-    if subject.can_be_besieged(day) {
+    if subject.can_be_cut_off(day) {
         let around = Node {
             flex_direction: FlexDirection::Column,
             ..below(18.0)
         };
         card.spawn(around)
-            .with_children(|part| siege_switch::spawn_siege(part, subject));
+            .with_children(|part| supply_switch::spawn_supply_switch(part, day, subject));
     }
     if let Subject::City(city) = subject {
         raising::spawn_raising(card, city);
@@ -213,8 +212,8 @@ mod tests {
         founding::tests::{app, day, press_on_map},
         game::tests::founded_game,
         people::{Somebody, tests::load_figures},
-        siege_switch::SiegeSwitch,
-        signs::SiegeIcon,
+        signs::CutOffIcon,
+        supply_switch::SupplySwitch,
         towns::NameSign,
     };
 
@@ -259,10 +258,10 @@ mod tests {
         assert!(!is_open(&mut app));
     }
 
-    /// Uses the switch for a siege. Returns whether it is on after that, and how many of the signs
-    /// on the map show one.
-    fn besiege(app: &mut App, value: bool) -> (bool, usize) {
-        let source = find::<SiegeSwitch>(app);
+    /// Uses the switch for supplies. Returns whether it is on after that, and how many of the signs
+    /// on the map show that something is wrong.
+    fn supply(app: &mut App, value: bool) -> (bool, usize) {
+        let source = find::<SupplySwitch>(app);
         app.world_mut().trigger(ValueChange {
             source,
             value,
@@ -272,21 +271,21 @@ mod tests {
             app.update();
         }
         let world = app.world_mut();
-        let mut icons = world.query_filtered::<&Node, With<SiegeIcon>>();
+        let mut icons = world.query_filtered::<&Node, With<CutOffIcon>>();
         let shown = icons.iter(world).filter(|it| it.display != Display::None);
         let shown = shown.count();
         (world.get::<Checked>(source).is_some(), shown)
     }
 
     #[test]
-    fn a_city_and_a_troop_can_be_under_siege() {
-        let folder = Folder::new("siege-dialog");
+    fn a_city_and_a_troop_can_be_cut_off() {
+        let folder = Folder::new("supply-dialog");
         let mut app = dialog_app(&folder, |day| Subject::City(day.cities[0].id));
-        assert_eq!(besiege(&mut app, true), (true, 1));
-        assert!(day(&app).cities[0].under_siege);
+        assert_eq!(supply(&mut app, false), (false, 1));
+        assert!(day(&app).cities[0].cut_off);
         assert_eq!(Game::open(&folder.0).unwrap().day(), day(&app));
-        assert_eq!(besiege(&mut app, false), (false, 0));
-        assert!(!day(&app).cities[0].under_siege);
+        assert_eq!(supply(&mut app, true), (true, 0));
+        assert!(!day(&app).cities[0].cut_off);
         press_on_map(&mut app, KeyCode::Escape);
 
         let mut militia = None;
@@ -304,9 +303,9 @@ mod tests {
         open(&mut app.world_mut().commands(), &now, subject);
         app.update();
         app.update();
-        assert_eq!(besiege(&mut app, true), (true, 1));
-        assert!(day(&app).troops[0].under_siege);
-        assert!(subject.about(day(&app)).unwrap().is_besieged);
+        assert_eq!(supply(&mut app, false), (false, 1));
+        assert!(day(&app).troops[0].cut_off);
+        assert!(subject.about(day(&app)).unwrap().is_cut_off);
         press_on_map(&mut app, KeyCode::Escape);
 
         // Nobody else can.
@@ -314,9 +313,9 @@ mod tests {
         open(&mut app.world_mut().commands(), &now, person);
         app.update();
         let world = app.world_mut();
-        assert_eq!(world.query::<&SiegeSwitch>().iter(world).count(), 0);
+        assert_eq!(world.query::<&SupplySwitch>().iter(world).count(), 0);
         let mut game = world.resource_mut::<Game>();
-        assert!(game.change(|day| person.set_siege(day, true)).is_err());
+        assert!(game.change(|day| person.set_cut_off(day, true)).is_err());
     }
 
     #[test]

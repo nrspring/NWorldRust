@@ -72,7 +72,7 @@ fn show_garrison(
         ];
         spawn_tiles(part, 150.0, facts);
         if fort.is_starved() {
-            let words = "The siege has used up everything that there was for those inside.";
+            let words = "Those inside have used up everything that there was for them.";
             part.spawn(text(words, 13.0, WARNING));
         }
         let above = Node {
@@ -134,7 +134,7 @@ mod tests {
         day::{BuildingKind, Day},
         dialogs::tests::{click, find, is_open, words_in},
         founding::tests::day,
-        siege_switch::SiegeSwitch,
+        supply_switch::SupplySwitch,
     };
 
     const FORT: Vec2 = Vec2::new(30.0, 100.0);
@@ -213,32 +213,32 @@ mod tests {
     }
 
     #[test]
-    fn a_fort_can_be_under_siege() {
-        let folder = Folder::new("fort-siege");
+    fn a_fort_can_be_cut_off() {
+        let folder = Folder::new("fort-cut-off");
         let mut app = fort_app(&folder);
-        let switch = find::<SiegeSwitch>(&mut app);
+        let switch = find::<SupplySwitch>(&mut app);
         for value in [true, false, true] {
             app.world_mut().trigger(ValueChange {
                 source: switch,
-                value,
+                value: !value,
                 is_final: true,
             });
             app.update();
             app.update();
-            assert_eq!(app.world().get::<Checked>(switch).is_some(), value);
-            assert_eq!(day(&app).buildings[0].siege.is_some(), value);
+            assert_eq!(app.world().get::<Checked>(switch).is_some(), !value);
+            assert_eq!(day(&app).buildings[0].shortage.is_some(), value);
         }
         change(&mut app, |day| {
-            day.buildings[0].siege.as_mut().unwrap().eaten = 7_498;
+            day.buildings[0].shortage.as_mut().unwrap().eaten = 7_498;
             Ok(())
         });
         assert_eq!(words(&mut app)[3], "7%, 2 days");
         change(&mut app, |day| {
-            day.buildings[0].siege.as_mut().unwrap().eaten = 8_000;
+            day.buildings[0].shortage.as_mut().unwrap().eaten = 8_000;
             Ok(())
         });
         assert_eq!(words(&mut app)[3], "None left");
-        assert!(words(&mut app)[4].starts_with("The siege has used up"));
+        assert!(words(&mut app)[4].starts_with("Those inside have used up"));
     }
 
     #[test]

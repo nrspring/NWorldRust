@@ -71,9 +71,10 @@ pub struct Troop {
     pub place: Place,
     /// How many moves they have left today.
     pub moves: f32,
-    /// `siege.rs` says what that means. Files from before there were sieges don't have this.
-    #[serde(default)]
-    pub under_siege: bool,
+    /// Whether it can't be resupplied (`shortage.rs`). Older files don't have this, and others call it
+    /// a siege.
+    #[serde(default, rename = "under_siege")]
+    pub cut_off: bool,
     /// The fort that they are in, if there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fort: Option<BuildingId>,

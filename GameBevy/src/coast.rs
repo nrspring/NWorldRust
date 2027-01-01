@@ -184,6 +184,8 @@ pub mod tests {
             moves: 10.0,
             army: None,
             cannons: Default::default(),
+            rounds: 0,
+            cut_off: false,
         };
         let unit = Unit::Ship(ship.id);
         day.ships.push(ship);

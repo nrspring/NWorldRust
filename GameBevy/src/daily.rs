@@ -5,8 +5,8 @@
 //! 3. The cities pay taxes, and the buildings in the regions deliver what they take from the land,
 //!    as long as there is a way to a city (`supply.rs`). Powder mills and ironworks use that right
 //!    away (`factories.rs`).
-//! 4. Cities and troops under siege lose some of their people (`siege.rs`). Those in a fort under
-//!    siege live on its supplies (`forts.rs`).
+//! 4. Cities and troops that can't be resupplied lose some of their people (`shortage.rs`). Those
+//!    in a fort live on its supplies then (`forts.rs`).
 //! 5. Troops and ships are paid. If there aren't enough coins, some of them leave. Armies that
 //!    have nobody left are over (`armies.rs`).
 //! 6. The other cities grow.
@@ -129,7 +129,7 @@ impl Day {
         next.finish_work();
         next.collect_income();
         next.run_factories();
-        next.suffer_sieges(self);
+        next.suffer_shortages(self);
         next.use_supplies();
         next.pay_units();
         next.end_armies();
@@ -226,7 +226,7 @@ impl Day {
     fn grow_cities(&mut self) {
         for country in &self.countries {
             let mut people = 0;
-            let cities = self.cities.iter_mut().filter(|it| !it.under_siege);
+            let cities = self.cities.iter_mut().filter(|it| !it.cut_off);
             for city in cities.filter(|it| it.country == country.id) {
                 let before = city.population;
                 city.population = grown(before);
@@ -288,7 +288,7 @@ mod tests {
             raised: day.date,
             place: SPOT.into(),
             moves: 0.0,
-            under_siege: false,
+            cut_off: false,
             fort: None,
             army: None,
             ship: None,
@@ -308,6 +308,8 @@ mod tests {
             moves: 0.0,
             army: None,
             cannons: Default::default(),
+            rounds: 0,
+            cut_off: false,
         });
     }
 

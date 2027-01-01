@@ -1,7 +1,7 @@
 //! The signs over buildings. All of them have a pin that says what kind of building that is
 //! (`pins.rs`). Above that, there can be something else, as long as it isn't too far away: What is
 //! offline has a spinning red triangle, and what is busy says what it is making and how long that
-//! still takes. A fort says how many are inside, and also has a triangle while it is under siege.
+//! still takes. A fort says how many are inside, and also has a triangle while it can't be resupplied.
 
 use bevy::{ecs::system::SystemParam, prelude::*, text::LineBreak};
 use world_view_bevy::{
@@ -119,12 +119,12 @@ fn find_signs(game: Res<Game>, mut signs: ResMut<Signs>) {
     signs.0 = day.buildings.iter().map(sign).collect();
 }
 
-/// The forts that somebody is in, or that are under siege.
+/// The forts that somebody is in, or that can't be resupplied.
 fn garrisons(day: &Day) -> impl Iterator<Item = (BuildingId, Message)> {
     let buildings = day.buildings.iter();
     let forts = buildings.filter(|it| it.kind == BuildingKind::Fort);
     forts.filter_map(|fort| {
-        let is_alert = fort.siege.is_some() || fort.wear().is_out();
+        let is_alert = fort.shortage.is_some() || fort.wear().is_out();
         let message = match day.count_garrison(fort.id) {
             0 => is_alert.then_some(Message::Alert)?,
             inside => Message::Garrison {
@@ -594,7 +594,7 @@ mod tests {
         // An empty one is just there, like other buildings.
         assert!(signs(&mut app).is_empty());
         let before = alerts(&mut app);
-        change(&mut app, &|day| day.set_fort_siege(id, true));
+        change(&mut app, &|day| day.set_fort_cut_off(id, true));
         assert_eq!(signs(&mut app), [(id, vec![])]);
         assert_eq!(alerts(&mut app), before + 1);
         let militia = Unit::Troop(day(&app).troops[0].id);
@@ -603,7 +603,7 @@ mod tests {
         });
         let words = vec![(id, vec!["Garrison".to_owned(), "1,000".into()])];
         assert_eq!(signs(&mut app), words);
-        change(&mut app, &|day| day.set_fort_siege(id, false));
+        change(&mut app, &|day| day.set_fort_cut_off(id, false));
         assert_eq!(signs(&mut app), words);
         assert!(alerts(&mut app) <= before);
     }

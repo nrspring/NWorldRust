@@ -99,7 +99,7 @@ impl Day {
                 raised: self.date,
                 place: place.into(),
                 moves: kind.moves(),
-                under_siege: false,
+                cut_off: false,
                 fort: None,
                 army: Some(id),
                 ship: None,
@@ -111,7 +111,7 @@ impl Day {
             name: self.next_army_name(),
             country,
             place: place.into(),
-            under_siege: false,
+            cut_off: false,
             at_sea: false,
             ship: None,
         };

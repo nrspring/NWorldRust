@@ -2,9 +2,10 @@
 //! in its region, as long as there is room. They aren't on the map then, and stay inside until the
 //! player lets them come out again. For the rest of that day, they can't go anywhere.
 //!
-//! Nobody gets to those who are inside. Only the fort itself can be under siege, and then they live
+//! Nobody gets to those who are inside. The player can only say of the fort itself that it can't
+//! be resupplied, and then they live
 //! on its supplies: each of them needs one a day. When nothing is left, the troops inside lose
-//! members like any others under siege, beginning on the next day. As soon as the siege is over,
+//! members like any others without supplies, beginning on the next day. As soon as it can be resupplied,
 //! the fort has all of its supplies again.
 
 use bevy::math::Vec2;
@@ -18,9 +19,9 @@ use crate::{
     units::{Info, Unit},
 };
 
-/// A siege of a fort.
+/// A fort that can't be resupplied.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Siege {
+pub struct Shortage {
     /// How much those inside have needed since it began.
     pub eaten: u32,
 }
@@ -34,7 +35,7 @@ pub fn room(size: BuildingSize) -> u32 {
     }
 }
 
-/// How much there is in it for a siege. If there is no room left, a medium fort lasts for 8 days,
+/// How much there is in it for such a time. If there is no room left, a medium fort lasts for 8 days,
 /// and a large one for 10.
 fn supplies(size: BuildingSize) -> u32 {
     match size {
@@ -47,13 +48,13 @@ fn supplies(size: BuildingSize) -> u32 {
 impl Building {
     /// How much is left in a fort for those inside.
     fn supplies_left(&self) -> u32 {
-        let eaten = self.siege.map_or(0, |it| it.eaten);
+        let eaten = self.shortage.map_or(0, |it| it.eaten);
         supplies(self.size).saturating_sub(eaten)
     }
 
-    /// Whether those inside get nothing anymore because of a siege.
+    /// Whether those inside get nothing anymore.
     pub fn is_starved(&self) -> bool {
-        self.siege.is_some() && self.supplies_left() == 0
+        self.shortage.is_some() && self.supplies_left() == 0
     }
 }
 
@@ -195,23 +196,23 @@ impl Day {
         fort.ok_or_else(|| "There is no such fort.".into())
     }
 
-    /// Puts a fort under siege, or lifts the siege.
-    pub fn set_fort_siege(&mut self, id: BuildingId, under_siege: bool) -> Result<(), String> {
+    /// Says whether a fort is cut off from new supplies.
+    pub fn set_fort_cut_off(&mut self, id: BuildingId, cut_off: bool) -> Result<(), String> {
         let Building {
             size,
             region,
-            siege,
+            shortage,
             ..
         } = *self.fort(id)?;
-        if siege.is_some() == under_siege {
+        if shortage.is_some() == cut_off {
             return Ok(());
         }
         for fort in self.buildings.iter_mut().filter(|it| it.id == id) {
-            fort.siege = under_siege.then(Siege::default);
+            fort.shortage = cut_off.then(Shortage::default);
         }
-        let event = match under_siege {
-            true => Event::FortBesieged { size },
-            false => Event::FortRelieved { size },
+        let event = match cut_off {
+            true => Event::FortCutOff { size },
+            false => Event::FortResupplied { size },
         };
         let owner = self.owner_of(region).map(|it| it.id);
         let news = News::new(owner, event).about(id);
@@ -219,17 +220,17 @@ impl Day {
         Ok(())
     }
 
-    /// Everybody in a fort under siege needs something from its supplies. This comes after what the
-    /// siege takes from the troops, so they still get through the day when it runs out.
+    /// Everybody in a fort that is cut off needs something from its supplies. This comes after what
+    /// a shortage takes from the troops, so they still get through the day when it runs out.
     pub fn use_supplies(&mut self) {
         for index in 0..self.buildings.len() {
             let fort = self.buildings[index];
-            let Some(Siege { eaten }) = fort.siege else {
+            let Some(Shortage { eaten }) = fort.shortage else {
                 continue;
             };
             let (left, inside) = (fort.supplies_left(), self.count_garrison(fort.id));
             let eaten = eaten + inside.min(left);
-            self.buildings[index].siege = Some(Siege { eaten });
+            self.buildings[index].shortage = Some(Shortage { eaten });
             if left > 0 && inside >= left {
                 let owner = self.owner_of(fort.region).map(|it| it.id);
                 let event = Event::FortStarved { size: fort.size };
@@ -387,57 +388,60 @@ pub mod tests {
         let (mut day, fort, militia) = with_fort(900);
         let unit = Unit::Troop(militia);
         day.enter_fort(unit, fort, GROUND.region).unwrap();
-        // Only the fort can be under siege then.
-        let error = day.set_troop_siege(militia, true).unwrap_err();
-        assert!(error.ends_with("is in a fort, and can't be besieged there."));
-        for under_siege in [false, true, true] {
-            day.set_fort_siege(fort, under_siege).unwrap();
+        // It is only about the fort then.
+        let error = day.set_troop_cut_off(militia, true).unwrap_err();
+        assert!(error.ends_with("is in a fort, so this depends on that."));
+        for cut_off in [false, true, true] {
+            day.set_fort_cut_off(fort, cut_off).unwrap();
         }
-        assert_eq!(last(&day, 1), ["The medium fort is put under siege"]);
+        assert_eq!(
+            last(&day, 1),
+            ["The medium fort can't be resupplied anymore"]
+        );
         let error = day.upgrade(fort).unwrap_err();
-        assert_eq!(error, "It can't be upgraded while it is under siege.");
+        assert_eq!(error, "It can't be upgraded while it can't be resupplied.");
 
         let words = |day: &Day| day.supplies_in_words(day.building(fort).unwrap());
         assert_eq!(words(&day), "100%, 9 days");
-        let mut besieged = day.next();
-        assert_eq!(words(&besieged), "89%, 8 days");
+        let mut alone = day.next();
+        assert_eq!(words(&alone), "89%, 8 days");
         for _ in 0..7 {
-            besieged = besieged.next();
-            assert_eq!(besieged.troops[0].members, 900);
+            alone = alone.next();
+            assert_eq!(alone.troops[0].members, 900);
         }
-        assert_eq!(words(&besieged), "10%, 1 day");
+        assert_eq!(words(&alone), "10%, 1 day");
         // Now there isn't enough for all of them anymore, but they still get through the day.
-        let starved = besieged.next();
+        let starved = alone.next();
         assert_eq!(starved.troops[0].members, 900);
         assert_eq!(words(&starved), "None left");
-        assert!(starved.unit(unit).unwrap().is_besieged);
-        let out = "The medium fort, under siege, is out of supplies";
+        assert!(starved.unit(unit).unwrap().is_cut_off);
+        let out = "The medium fort has no supplies left";
         assert_eq!(last(&starved, 1), [out]);
         // From then on, it is as if they were on the map.
         let mut next = starved.next();
         let left = next.troops[0].members;
         assert!((810..=855).contains(&left), "{left}");
         let gone = 900 - left;
-        let expected = format!("under siege, loses {gone} members and falls to {left}");
+        let expected = format!("without supplies, loses {gone} members and falls to {left}");
         assert!(last(&next, 1)[0].ends_with(&expected));
 
         // Somebody else can go in for them.
         let leader = Unit::Person(next.people[0].id);
         next.enter_fort(leader, fort, GROUND.region).unwrap();
         next.leave_fort(unit, None).unwrap();
-        assert!(!next.unit(unit).unwrap().is_besieged);
+        assert!(!next.unit(unit).unwrap().is_cut_off);
         assert_eq!(next.next().troops[0].members, left);
-        next.set_fort_siege(fort, false).unwrap();
-        assert_eq!(last(&next, 1), ["The siege of the medium fort is lifted"]);
+        next.set_fort_cut_off(fort, false).unwrap();
+        assert_eq!(last(&next, 1), ["The medium fort can be resupplied again"]);
         next.leave_fort(leader, None).unwrap();
         assert_eq!(words(&next), "100%");
         next.upgrade(fort).unwrap();
 
-        // Without anybody inside, nothing is used up. There are no sieges of other buildings.
+        // Without anybody inside, nothing is used up. It is never about other buildings.
         day.leave_fort(unit, None).unwrap();
         assert_eq!(words(&day.next()), "100%");
         let barracks = day.build(BuildingKind::Barracks, SPOT, 0.0, GROUND.region.unwrap());
-        assert!(day.set_fort_siege(barracks.unwrap(), true).is_err());
+        assert!(day.set_fort_cut_off(barracks.unwrap(), true).is_err());
     }
 
     #[test]

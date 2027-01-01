@@ -1,5 +1,5 @@
 //! The signs that stand over places on the map: a flag and a name on a short line. Cities have
-//! them, and so do people. A spinning red triangle is above the name of whoever is under siege.
+//! them, and so do people. A spinning red triangle is above the name of whoever can't be resupplied.
 
 use bevy::{ecs::system::SystemParam, math::Rot2, prelude::*, text::LineBreak};
 use world_view_bevy::widgets::{BRASS, INK, PAPER, bold};
@@ -26,13 +26,13 @@ pub const ABOVE: f32 = 4.0;
 #[derive(Component)]
 pub struct Plate;
 
-/// The triangle above a name. It is only shown during a siege.
+/// The triangle above a name. It is only shown while they can't be resupplied.
 #[derive(Component)]
-pub struct SiegeIcon;
+pub struct CutOffIcon;
 
 /// Shows that triangle, or hides it.
-pub fn show_siege(icon: &mut Mut<Node>, is_besieged: bool) {
-    let display = display_of(is_besieged);
+pub fn show_cut_off(icon: &mut Mut<Node>, is_cut_off: bool) {
+    let display = display_of(is_cut_off);
     if icon.display != display {
         icon.display = display;
     }
@@ -101,7 +101,7 @@ pub fn spawn_sign(
     marker: impl Bundle,
     name: &str,
     color: CountryColor,
-    is_besieged: bool,
+    is_cut_off: bool,
     alert: Handle<Alert>,
 ) {
     let whole = Node {
@@ -133,11 +133,11 @@ pub fn spawn_sign(
     layer.spawn((marker, anchor())).with_children(|anchor| {
         let whole = (Plate, whole, Pickable::IGNORE);
         anchor.spawn(whole).with_children(|whole| {
-            let mut icon = whole.spawn((SiegeIcon, alert::icon(alert)));
+            let mut icon = whole.spawn((CutOffIcon, alert::icon(alert)));
             icon.entry::<Node>().and_modify(move |mut node| {
                 // There is some space around the triangle in it.
                 node.margin.bottom = px(ABOVE - alert::BELOW);
-                node.display = display_of(is_besieged);
+                node.display = display_of(is_cut_off);
             });
             whole
                 .spawn((

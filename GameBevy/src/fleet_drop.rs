@@ -144,6 +144,8 @@ impl Day {
                 moves: MOVES,
                 army: Some(fleet),
                 cannons: Cannons::default(),
+                rounds: 0,
+                cut_off: false,
             }
         });
         let ships: Vec<_> = ships.collect();
@@ -153,7 +155,7 @@ impl Day {
             name: self.next_fleet_name(),
             country,
             place: place.into(),
-            under_siege: false,
+            cut_off: false,
             at_sea: true,
             ship: None,
         });

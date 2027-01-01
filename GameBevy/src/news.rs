@@ -83,17 +83,20 @@ pub enum Event {
     PopulationGrew {
         people: u32,
     },
-    /// A city or a troop is under siege from now on, or it isn't anymore.
-    SiegeBegan {
+    /// A city or a troop can't be resupplied from now on, or it can be again. Files still call that
+    /// a siege.
+    #[serde(rename = "siege_began")]
+    SuppliesStopped {
         name: String,
         /// For example "with 500 light artillery" or "a city of 10,000 people".
         what: String,
     },
-    SiegeLifted {
+    #[serde(rename = "siege_lifted")]
+    SuppliesResumed {
         name: String,
         what: String,
     },
-    /// What a day of a siege has taken from a city, and how many people there still are.
+    /// What a day without supplies has taken from a city, and how many people there still are.
     CityShrank {
         name: String,
         gone: u32,
@@ -105,10 +108,12 @@ pub enum Event {
         gone: u32,
         members: u32,
     },
-    FortBesieged {
+    #[serde(rename = "fort_besieged")]
+    FortCutOff {
         size: BuildingSize,
     },
-    FortRelieved {
+    #[serde(rename = "fort_relieved")]
+    FortResupplied {
         size: BuildingSize,
     },
     /// Nothing is left for those inside.
@@ -436,11 +441,11 @@ impl News {
                 let people = grouped((*people).into());
                 format!("The population of {country} grows by {people}")
             }
-            Event::SiegeBegan { name, what } => {
-                format!("{name}, {what}, is put under siege")
+            Event::SuppliesStopped { name, what } => {
+                format!("{name}, {what}, can't be resupplied anymore")
             }
-            Event::SiegeLifted { name, what } => {
-                format!("The siege of {name}, {what}, is lifted")
+            Event::SuppliesResumed { name, what } => {
+                format!("{name}, {what}, can be resupplied again")
             }
             Event::CityShrank {
                 name,
@@ -448,7 +453,7 @@ impl News {
                 population,
             } => {
                 let (gone, left) = (people(*gone), grouped((*population).into()));
-                format!("{name}, under siege, loses {gone} and falls to {left}")
+                format!("{name}, without supplies, loses {gone} and falls to {left}")
             }
             Event::TroopShrank {
                 name,
@@ -460,17 +465,20 @@ impl News {
                     _ => format!("{} members", grouped((*gone).into())),
                 };
                 let left = grouped((*members).into());
-                format!("{name}, under siege, loses {gone} and falls to {left}")
+                format!("{name}, without supplies, loses {gone} and falls to {left}")
             }
-            Event::FortBesieged { size } => {
-                format!("The {} fort{place} is put under siege", small(size))
+            Event::FortCutOff { size } => {
+                format!(
+                    "The {} fort{place} can't be resupplied anymore",
+                    small(size)
+                )
             }
-            Event::FortRelieved { size } => {
-                format!("The siege of the {} fort{place} is lifted", small(size))
+            Event::FortResupplied { size } => {
+                format!("The {} fort{place} can be resupplied again", small(size))
             }
             Event::FortStarved { size } => {
                 let size = small(size);
-                format!("The {size} fort{place}, under siege, is out of supplies")
+                format!("The {size} fort{place} has no supplies left")
             }
             Event::FortEntered { name, what } => {
                 format!("{name}, {what}, goes into the fort{place}")

@@ -11,9 +11,9 @@
 //!
 //! A fleet is as fast as its ships are on average, and it goes wherever all of them could go: with
 //! a small ship in it not to the open sea, and with a large one not into rivers. Ships are never
-//! under siege.
+//! without supplies.
 //!
-//! Each unit still has its own members and gets its own pay. Under siege, though, is always the
+//! Each unit still has its own members and gets its own pay. Without supplies, though, is always the
 //! whole army.
 
 use std::{cmp::Reverse, mem};
@@ -42,9 +42,10 @@ pub struct Army {
     pub country: CountryId,
     /// Where all of its units are. That is also in the file for each of them.
     pub place: Place,
-    /// `siege.rs` says what that means. What it says about the units in it doesn't count.
-    #[serde(default)]
-    pub under_siege: bool,
+    /// Whether it can't be resupplied (`shortage.rs`). What the units in it say about that doesn't
+    /// count. Files call it a siege.
+    #[serde(default, rename = "under_siege")]
+    pub cut_off: bool,
     /// Whether it is a fleet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub at_sea: bool,
@@ -98,7 +99,7 @@ impl Day {
         let troops = troops.map(|it| self.info_of(it));
         let ships = self.ships.iter().filter(move |it| it.army == Some(army));
         let people = people.map(Info::from).chain(troops);
-        people.chain(ships.map(Info::from))
+        people.chain(ships.map(|it| self.info_of_ship(it)))
     }
 
     /// The ships of a fleet.
@@ -142,7 +143,7 @@ impl Day {
             moves: tenths(share * all_moves),
             all_moves,
             rounds: 0,
-            is_besieged: army.under_siege,
+            is_cut_off: self.is_army_cut_off(army),
             means,
             look: *self.looks_of(army.id).first().unwrap_or(&Look::PERSON),
         }
@@ -277,7 +278,7 @@ impl Day {
             name: name.clone(),
             country: info.country,
             place: place.into(),
-            under_siege: info.is_besieged,
+            cut_off: info.is_cut_off,
             at_sea,
             ship: None,
         };
@@ -439,11 +440,11 @@ impl Day {
     }
 
     /// Puts a unit into an army, or takes it out of the one that it is in, and leaves it at a
-    /// `place`. Then it is still under siege if the army was.
+    /// `place`. Then it still can't be resupplied if the army couldn't be.
     fn set_army(&mut self, unit: Unit, army: Option<ArmyId>, place: Option<Vec2>) {
         let now = self.unit(unit).and_then(|it| it.army);
-        let is_besieged = now.and_then(|it| self.army(it)).map(|it| it.under_siege);
-        let under_siege = army.is_none() && is_besieged == Some(true);
+        let is_cut_off = now.and_then(|it| self.army(it)).map(|it| it.cut_off);
+        let cut_off = army.is_none() && is_cut_off == Some(true);
         let army_place = army.and_then(|it| self.army(it)).map(|it| it.place);
         let place = army_place.or(place.map(Place::from));
         for person in &mut self.people {
@@ -454,13 +455,13 @@ impl Day {
         }
         for troop in &mut self.troops {
             if Unit::Troop(troop.id) == unit {
-                (troop.army, troop.under_siege) = (army, under_siege);
+                (troop.army, troop.cut_off) = (army, cut_off);
                 troop.place = place.unwrap_or(troop.place);
             }
         }
         for ship in &mut self.ships {
             if Unit::Ship(ship.id) == unit {
-                ship.army = army;
+                (ship.army, ship.cut_off) = (army, cut_off);
                 ship.place = place.unwrap_or(ship.place);
             }
         }
@@ -736,34 +737,34 @@ pub mod tests {
     }
 
     #[test]
-    fn a_siege_is_about_the_whole_army() {
+    fn a_shortage_is_about_the_whole_army() {
         let (mut day, militia) = with_militia(1_000);
         let first = Unit::Troop(militia);
         let second = add_troop(&mut day, "Second", TroopKind::LightArtillery, 200);
-        day.set_troop_siege(militia, true).unwrap();
+        day.set_troop_cut_off(militia, true).unwrap();
         let id = day.form_army(first, "Guard", GROUND.region).unwrap();
         day.join_army(second, id, HERE).unwrap();
         // The first one has brought it along.
-        assert!(info(&day, id).is_besieged);
-        assert!(day.set_troop_siege(militia, false).is_err());
+        assert!(info(&day, id).is_cut_off);
+        assert!(day.set_troop_cut_off(militia, false).is_err());
         let next = day.next();
         assert!(next.troops[0].members < 1_000 && next.troops[1].members < 200);
         // Whoever leaves doesn't get out of it.
         let mut out = day.clone();
         out.leave_army(second, None).unwrap();
-        assert!(out.unit(second).unwrap().is_besieged);
+        assert!(out.unit(second).unwrap().is_cut_off);
 
-        day.set_army_siege(id, false).unwrap();
-        let lifted = "The siege of Guard, with 1,200 people in 2 units, is lifted";
-        assert_eq!(last(&day, 1), [lifted]);
+        day.set_army_cut_off(id, false).unwrap();
+        let again = "Guard, with 1,200 people in 2 units, can be resupplied again";
+        assert_eq!(last(&day, 1), [again]);
         let next = day.next();
         assert_eq!([0, 1].map(|it| next.troops[it].members), [1_000, 200]);
         day.leave_army(first, None).unwrap();
-        assert!(!day.unit(first).unwrap().is_besieged);
-        // It is the same for somebody under siege who comes later.
-        day.set_troop_siege(militia, true).unwrap();
+        assert!(!day.unit(first).unwrap().is_cut_off);
+        // It is the same for somebody without supplies who comes later.
+        day.set_troop_cut_off(militia, true).unwrap();
         day.join_army(first, id, HERE).unwrap();
-        assert!(!info(&day, id).is_besieged && !day.unit(first).unwrap().is_besieged);
+        assert!(!info(&day, id).is_cut_off && !day.unit(first).unwrap().is_cut_off);
     }
 
     #[test]
@@ -868,7 +869,6 @@ pub mod tests {
         assert!(!both.can_float(&coast_map(), place));
         // The most expensive one is in front.
         assert_eq!(info(&day, id).look.model, "medium_warship");
-        assert!(day.set_army_siege(id, true).is_err());
         day.leave_army(first, None).unwrap();
         assert_eq!(sailing(&day), large);
     }

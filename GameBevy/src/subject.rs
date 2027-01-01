@@ -28,9 +28,9 @@ pub struct About<'a> {
     pub trouble: Option<&'static str>,
     /// How much ammunition it has, in percent, if the player could give it more.
     pub short_of: Option<u32>,
-    /// Whether it is under siege. Individuals never are, and neither are ships. Of the buildings,
+    /// Whether it can't be resupplied. That is never said of individuals. Of the buildings,
     /// only forts can be.
-    pub is_besieged: bool,
+    pub is_cut_off: bool,
 }
 
 impl Subject {
@@ -45,7 +45,7 @@ impl Subject {
                     facts: vec![("Population", grouped(city.population.into()))],
                     trouble: None,
                     short_of: None,
-                    is_besieged: city.under_siege,
+                    is_cut_off: city.cut_off,
                 }
             }
             Self::Unit(unit) => {
@@ -57,8 +57,10 @@ impl Subject {
                     country: day.country_by(info.country),
                     facts: facts_about(day, unit, moves)?,
                     trouble: None,
-                    short_of: day.ammunition_of(unit).filter(|it| *it < 100 && is_ours),
-                    is_besieged: info.is_besieged,
+                    short_of: day
+                        .ammunition_of(unit)
+                        .filter(|it| *it < 100 && is_ours && !info.is_cut_off),
+                    is_cut_off: info.is_cut_off,
                 }
             }
             Self::Building(id) => {
@@ -79,7 +81,7 @@ impl Subject {
                     facts: first.into_iter().chain([size]).collect(),
                     trouble,
                     short_of: None,
-                    is_besieged: building.siege.is_some(),
+                    is_cut_off: building.shortage.is_some(),
                 }
             }
         })
@@ -103,27 +105,27 @@ impl Subject {
         }
     }
 
-    /// Whether the player can put it under siege.
-    pub fn can_be_besieged(self, day: &Day) -> bool {
+    /// Whether the player can say that it can't be resupplied.
+    pub fn can_be_cut_off(self, day: &Day) -> bool {
         match self {
-            Self::City(_) | Self::Unit(Unit::Troop(_)) => true,
-            Self::Unit(Unit::Army(id)) => day.army(id).is_some_and(|it| !it.at_sea),
-            Self::Unit(Unit::Person(_) | Unit::Ship(_)) => false,
+            Self::City(_) | Self::Unit(Unit::Troop(_) | Unit::Army(_) | Unit::Ship(_)) => true,
+            Self::Unit(Unit::Person(_)) => false,
             Self::Building(id) => day
                 .building(id)
                 .is_some_and(|it| it.kind == BuildingKind::Fort),
         }
     }
 
-    /// Puts it under siege, or lifts the siege.
-    pub fn set_siege(self, day: &mut Day, is_besieged: bool) -> Result<(), String> {
+    /// Says whether it is cut off from supplies.
+    pub fn set_cut_off(self, day: &mut Day, is_cut_off: bool) -> Result<(), String> {
         match self {
-            Self::City(id) => day.set_city_siege(id, is_besieged),
-            Self::Unit(Unit::Troop(id)) => day.set_troop_siege(id, is_besieged),
-            Self::Unit(Unit::Army(id)) => day.set_army_siege(id, is_besieged),
-            Self::Building(id) => day.set_fort_siege(id, is_besieged),
-            Self::Unit(Unit::Person(_) | Unit::Ship(_)) => {
-                Err("Only cities, forts, troops and armies can be under siege.".into())
+            Self::City(id) => day.set_city_cut_off(id, is_cut_off),
+            Self::Unit(Unit::Troop(id)) => day.set_troop_cut_off(id, is_cut_off),
+            Self::Unit(Unit::Army(id)) => day.set_army_cut_off(id, is_cut_off),
+            Self::Building(id) => day.set_fort_cut_off(id, is_cut_off),
+            Self::Unit(unit @ Unit::Ship(_)) => day.set_ship_cut_off(unit, is_cut_off),
+            Self::Unit(Unit::Person(_)) => {
+                Err("This is only for cities, forts, troops, armies and ships.".into())
             }
         }
     }
@@ -169,6 +171,7 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
             .into_iter()
             .chain(hold_fact(day, unit))
             .chain(cannons_fact(day, unit))
+            .chain(rounds_fact(day, unit))
             .collect()
         }
         Unit::Army(id) => {
@@ -196,6 +199,7 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
                 .into_iter()
                 .chain(hold_fact(day, unit))
                 .chain(cannons_fact(day, unit))
+                .chain(rounds_fact(day, unit))
                 .collect()
         }
     })
@@ -204,6 +208,11 @@ fn facts_about(day: &Day, unit: Unit, moves: Fact) -> Option<Vec<Fact>> {
 /// How much of a transport is taken.
 fn hold_fact(day: &Day, unit: Unit) -> Option<Fact> {
     Some(("Places taken", day.hold_in_words(unit)?))
+}
+
+/// How much ammunition a ship or a fleet has for its cannons.
+fn rounds_fact(day: &Day, unit: Unit) -> Option<Fact> {
+    Some(("Ammunition", format!("{}%", day.ammunition_of(unit)?)))
 }
 
 /// How many cannons a ship or a fleet has, if there is room for any.

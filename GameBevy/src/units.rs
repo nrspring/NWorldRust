@@ -117,8 +117,8 @@ pub struct Info<'a> {
     pub all_moves: f32,
     /// How many rounds a troop has left to shoot (`ammunition.rs`). It is 0 for everybody else.
     pub rounds: u32,
-    /// Whether a siege takes some of them whenever a day ends.
-    pub is_besieged: bool,
+    /// Whether they get no supplies, so that some of them are lost whenever a day ends.
+    pub is_cut_off: bool,
     pub means: Means,
     pub look: Look,
 }
@@ -172,16 +172,16 @@ impl<'a> From<&'a Person> for Info<'a> {
             moves: person.moves,
             all_moves: MOVES,
             rounds: 0,
-            is_besieged: false,
+            is_cut_off: false,
             means: Means::Land,
             look: Look::PERSON,
         }
     }
 }
 
-impl<'a> From<&'a Ship> for Info<'a> {
-    fn from(ship: &'a Ship) -> Self {
-        Self {
+impl Day {
+    pub fn info_of_ship<'a>(&self, ship: &'a Ship) -> Info<'a> {
+        Info {
             unit: Unit::Ship(ship.id),
             name: &ship.name,
             what: ship.kind.name().into(),
@@ -194,14 +194,11 @@ impl<'a> From<&'a Ship> for Info<'a> {
             moves: ship.moves,
             all_moves: MOVES,
             rounds: 0,
-            is_besieged: false,
+            is_cut_off: self.is_ship_cut_off(ship),
             means: Means::Water(ship.kind.into()),
             look: Look::of_ship(ship.kind, ship.heading),
         }
     }
-}
-
-impl Day {
     pub fn info_of<'a>(&self, troop: &'a Troop) -> Info<'a> {
         let is_inside = troop.fort.is_some()
             || troop.army.is_some()
@@ -220,7 +217,7 @@ impl Day {
             moves: troop.moves,
             all_moves: troop.kind.moves(),
             rounds: troop.rounds_left(),
-            is_besieged: self.is_besieged(troop),
+            is_cut_off: self.is_cut_off(troop),
             means: troop.kind.means(),
             look: Look::of_troop(troop.kind),
         }
@@ -231,7 +228,7 @@ impl Day {
         let people = self.people.iter().map(Info::from);
         let troops = self.troops.iter().map(|it| self.info_of(it));
         let armies = self.armies.iter().map(|it| self.info_of_army(it));
-        let ships = self.ships.iter().map(Info::from);
+        let ships = self.ships.iter().map(|it| self.info_of_ship(it));
         people.chain(troops).chain(armies).chain(ships)
     }
 
@@ -240,7 +237,10 @@ impl Day {
             Unit::Person(id) => self.person(id).map(Info::from),
             Unit::Troop(id) => self.troop(id).map(|it| self.info_of(it)),
             Unit::Army(id) => self.army(id).map(|it| self.info_of_army(it)),
-            Unit::Ship(id) => self.ships.iter().find(|it| it.id == id).map(Info::from),
+            Unit::Ship(id) => {
+                let ship = self.ships.iter().find(|it| it.id == id);
+                ship.map(|it| self.info_of_ship(it))
+            }
         }
     }
 

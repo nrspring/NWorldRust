@@ -246,7 +246,7 @@ mod tests {
         assert!(fleet.at_sea);
         let words = words(&mut app);
         assert!(words.contains(&"In this fleet".into()), "{words:?}");
-        assert!(!words.contains(&"Under siege".into()));
+        assert!(!words.contains(&"Can't be resupplied".into()));
     }
 
     #[test]

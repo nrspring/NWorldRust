@@ -4,7 +4,12 @@
 //!
 //! What they get comes from the stock of their country. It is there at once and takes none of their
 //! moves, but only if there is a way from a city of the country to the region where they are
-//! (`supply.rs`). Nothing gets through a siege, and nobody is resupplied in the middle of a battle.
+//! (`supply.rs`). It also has to come from a city that can be resupplied itself, and the
+//! player can say that a unit can't be (`shortage.rs`). Nobody is resupplied in the middle of a
+//! battle.
+//!
+//! Warships carry some for their cannons too. They get it near a shipyard, like the cannons
+//! themselves (`arming.rs`).
 //!
 //! All of that is also so while the game is tried out, because it would make no difference
 //! otherwise. `factories.rs` is for where a country has it from.
@@ -14,18 +19,21 @@ use std::cmp::Ordering;
 use bevy::math::Vec2;
 
 use crate::{
-    arming::Gun,
+    arming::{Gun, is_in},
     day::Day,
-    ids::TroopId,
+    ids::SomeId,
     news::{Event, News, counted},
     stock::Stock,
     supply,
     troops::{Troop, TroopKind},
-    units::Unit,
+    units::{Means, Unit},
 };
 
 /// How many people a cannon needs.
 pub const CREW: u32 = 10;
+
+/// How many rounds a ship can carry for its cannons.
+pub const SHIP_ROUNDS: u32 = 12;
 
 impl TroopKind {
     pub fn is_artillery(self) -> bool {
@@ -61,26 +69,23 @@ impl TroopKind {
 
     /// What a round takes for so many of them.
     pub fn round(self, members: u32) -> Stock {
-        // For each musket, or for each cannon.
-        let (gunpowder, balls) = match self {
-            Self::LightCavalry | Self::HeavyCavalry => return Stock::NOTHING,
-            Self::Militia | Self::Troops => {
-                let each = members.into();
-                return Stock {
-                    gunpowder: each,
-                    bullets: each,
+        let each = u64::from(members);
+        match self {
+            Self::LightCavalry | Self::HeavyCavalry => Stock::NOTHING,
+            Self::Militia | Self::Troops => Stock {
+                gunpowder: each,
+                bullets: each,
+                ..Stock::NOTHING
+            },
+            Self::LightArtillery | Self::Artillery | Self::HeavyArtillery => {
+                let (gunpowder, cannon_balls) = self.gun().map_or((0, 0), Gun::charge);
+                let cannon = Stock {
+                    gunpowder,
+                    cannon_balls,
                     ..Stock::NOTHING
                 };
+                cannon.times(self.cannons(members))
             }
-            Self::LightArtillery => (5, 1),
-            Self::Artillery => (10, 1),
-            Self::HeavyArtillery => (20, 2),
-        };
-        let cannons = u64::from(self.cannons(members));
-        Stock {
-            gunpowder: gunpowder * cannons,
-            cannon_balls: balls * cannons,
-            ..Stock::NOTHING
         }
     }
 }
@@ -91,45 +96,74 @@ impl Troop {
         let most = self.kind.most_rounds();
         self.rounds.map_or(most, |it| it.min(most))
     }
+}
 
+/// A troop or a ship that shoots, with what it has for that.
+#[derive(Clone, Copy)]
+struct Shooter {
+    id: SomeId,
+    /// How many muskets or people there are, or how many cannons a ship has.
+    weight: u32,
+    left: u32,
+    most: u32,
+    /// What a round takes.
+    round: Stock,
+}
+
+impl Shooter {
     /// The share of what they can carry that they still have, from 0 to 1.
     fn share(&self) -> f32 {
-        self.rounds_left() as f32 / self.kind.most_rounds().max(1) as f32
+        self.left as f32 / self.most.max(1) as f32
     }
 }
 
 impl Day {
-    /// The troops that a unit consists of, as far as they need any ammunition.
-    fn shooters(&self, unit: Unit) -> impl Iterator<Item = &Troop> {
-        let is_in = move |it: &&Troop| match unit {
+    /// The troops or ships that a unit consists of, as far as they need any ammunition.
+    fn shooters(&self, unit: Unit) -> impl Iterator<Item = Shooter> {
+        let troops = self.troops.iter().filter(move |it| match unit {
             Unit::Troop(id) => it.id == id,
             Unit::Army(id) => it.army == Some(id),
             Unit::Person(_) | Unit::Ship(_) => false,
-        };
-        let troops = self.troops.iter().filter(is_in);
-        troops.filter(|it| it.kind.most_rounds() > 0)
+        });
+        let troops = troops.map(|it| Shooter {
+            id: it.id.into(),
+            weight: it.members,
+            left: it.rounds_left(),
+            most: it.kind.most_rounds(),
+            round: it.kind.round(it.members),
+        });
+        let ships = self.ships.iter().filter(move |it| is_in(it, unit));
+        // What transports carry isn't used by them.
+        let ships = ships.filter(|it| it.kind.is_warship() && !it.cannons.is_empty());
+        let ships = ships.map(|it| Shooter {
+            id: it.id.into(),
+            weight: it.cannons.count(),
+            left: it.rounds.min(SHIP_ROUNDS),
+            most: SHIP_ROUNDS,
+            round: it.cannons.round(),
+        });
+        troops.filter(|it| it.most > 0).chain(ships)
     }
 
     /// How much ammunition a unit has, in percent of what it can carry. There is no answer for
     /// those who don't need any.
     pub fn ammunition_of(&self, unit: Unit) -> Option<u32> {
-        let sum = |of: fn(&Troop) -> u32| {
+        let sum = |of: fn(&Shooter) -> u32| {
             let each = self.shooters(unit);
-            each.map(|it| u64::from(it.members) * u64::from(of(it)))
+            each.map(|it| u64::from(it.weight) * u64::from(of(&it)))
                 .sum::<u64>()
         };
-        let most = sum(|it| it.kind.most_rounds());
+        let most = sum(|it| it.most);
         // It only says that nothing is missing if that is so.
-        let left = 100 * sum(Troop::rounds_left);
+        let left = 100 * sum(|it| it.left);
         (most > 0).then(|| (left / most) as u32)
     }
 
     /// What it takes until a unit has all the ammunition that it can carry.
     pub fn refill_of(&self, unit: Unit) -> Stock {
-        let each = self.shooters(unit).map(|it| {
-            let missing = it.kind.most_rounds() - it.rounds_left();
-            it.kind.round(it.members).times(missing)
-        });
+        let each = self
+            .shooters(unit)
+            .map(|it| it.round.times(it.most - it.left));
         each.fold(Stock::NOTHING, |all, it| all.plus(&it))
     }
 
@@ -146,15 +180,12 @@ impl Day {
         if self.shooters(unit).next().is_none() {
             return Err(format!("{name} doesn't need any ammunition."));
         }
-        if self
-            .shooters(unit)
-            .all(|it| it.rounds_left() == it.kind.most_rounds())
-        {
+        if self.shooters(unit).all(|it| it.left == it.most) {
             return Err(format!("{name} has all the ammunition it can carry."));
         }
         if self
             .shooters(unit)
-            .any(|it| self.training_of(it.id).is_some())
+            .any(|it| self.training_of(it.id.troop()).is_some())
         {
             return Err(format!("{name} is being trained."));
         }
@@ -162,19 +193,28 @@ impl Day {
             return Err(format!("{name} is on a ship."));
         }
         let fort = info.fort.and_then(|it| self.building(it));
-        if info.is_besieged || fort.is_some_and(|it| it.siege.is_some()) {
-            return Err(format!("{name} is under siege, so nothing gets through."));
+        if info.is_cut_off || fort.is_some_and(|it| it.shortage.is_some()) {
+            return Err(format!("{name} can't be resupplied at the moment."));
         }
-        let place = self.shooters(unit).next().map(|it| it.place.into());
+        if matches!(info.means, Means::Water(_)) {
+            return self.check_powder(unit);
+        }
         let region = match fort {
             Some(fort) => Some(fort.region),
-            None => place.and_then(region_at),
+            None => self.place_of(unit).and_then(region_at),
         };
         let region = region.ok_or_else(|| format!("No supplies can get to {name}."))?;
         let country = self.country_by(info.country);
         let country = country.ok_or("They belong to nobody.")?;
-        supply::check_way(self, country, region)
+        supply::check_delivery(self, country, region)
             .map_err(|why| format!("No supplies can get to {name}. {why}"))
+    }
+
+    /// Where the first troop of a unit is.
+    fn place_of(&self, unit: Unit) -> Option<Vec2> {
+        let id = self.shooters(unit).next()?.id;
+        let troop = self.troops.iter().find(|it| SomeId::from(it.id) == id);
+        troop.map(|it| it.place.into())
     }
 
     /// Fills up the ammunition of a unit, as far as the stock of its country lasts.
@@ -230,24 +270,16 @@ impl Day {
     /// much that is. If there isn't enough for everybody, those who have the least get the next
     /// round.
     fn hand_out(&mut self, units: &[Unit]) -> Result<Stock, String> {
-        let ids: Vec<TroopId> = units
-            .iter()
-            .flat_map(|it| self.shooters(*it))
-            .map(|it| it.id)
-            .collect();
+        let mut needy: Vec<_> = units.iter().flat_map(|it| self.shooters(*it)).collect();
+        let mut done = Vec::new();
         let country = self
             .countries
             .iter_mut()
             .find(|it| Some(it.id) == self.player);
         let country = country.ok_or("There is no such country.")?;
-        let mut needy: Vec<_> = self
-            .troops
-            .iter_mut()
-            .filter(|it| ids.contains(&it.id))
-            .collect();
         let (mut used, mut trouble) = (Stock::NOTHING, None);
         loop {
-            needy.retain(|it| it.rounds_left() < it.kind.most_rounds());
+            done.extend(needy.extract_if(.., |it| it.left >= it.most));
             let by_share = |a: &(usize, f32), b: &(usize, f32)| {
                 let order = a.1.partial_cmp(&b.1);
                 order.unwrap_or(Ordering::Equal).then(a.0.cmp(&b.0))
@@ -256,17 +288,29 @@ impl Day {
             let Some((next, _)) = shares.min_by(by_share) else {
                 break;
             };
-            let troop = &mut needy[next];
-            let round = troop.kind.round(troop.members);
+            let shooter = &mut needy[next];
+            let round = shooter.round;
             match country.stock.pay(&round, &country.name) {
                 Ok(()) => {
-                    troop.rounds = Some(troop.rounds_left() + 1);
+                    shooter.left += 1;
                     used = used.plus(&round);
                 }
                 Err(why) => {
                     // A smaller unit may still get something.
                     trouble.get_or_insert(why);
-                    needy.remove(next);
+                    done.push(needy.remove(next));
+                }
+            }
+        }
+        for Shooter { id, left, .. } in done {
+            for troop in &mut self.troops {
+                if SomeId::from(troop.id) == id {
+                    troop.rounds = Some(left);
+                }
+            }
+            for ship in &mut self.ships {
+                if SomeId::from(ship.id) == id {
+                    ship.rounds = left;
                 }
             }
         }
@@ -284,6 +328,7 @@ mod tests {
     use super::*;
     use crate::{
         armies::tests::add_troop,
+        arming::tests::harbor,
         day::{
             Road, RoadEnd,
             tests::{GROUND, SPOT, founded},
@@ -387,10 +432,15 @@ mod tests {
         blocked.block_road(road, Some(SPOT)).unwrap();
         let error = blocked.resupply(troops, far).unwrap_err();
         assert!(error.contains("roadblock"), "{error}");
-        let mut besieged = day.clone();
-        besieged.troops[0].under_siege = true;
-        let error = besieged.resupply(troops, far).unwrap_err();
-        assert!(error.contains("under siege"), "{error}");
+        let mut alone = day.clone();
+        alone.troops[0].cut_off = true;
+        let error = alone.resupply(troops, far).unwrap_err();
+        assert!(error.contains("can't be resupplied"), "{error}");
+        // The same goes for the city that everything comes from.
+        let mut empty_city = day.clone();
+        empty_city.cities[0].cut_off = true;
+        let error = empty_city.resupply(troops, far).unwrap_err();
+        assert!(error.contains("can't be resupplied either"), "{error}");
         day.resupply(troops, far).unwrap();
         // In a fort, it matters where that is.
         empty(&mut day, troops);
@@ -441,5 +491,35 @@ mod tests {
         );
         assert!(day.resupply_everybody(region_at).is_err());
         assert_eq!(day.resupply_everybody(home), Ok(None));
+    }
+
+    #[test]
+    fn warships_get_ammunition_near_a_shipyard() {
+        let (mut day, ship) = harbor();
+        // Without any cannons, it doesn't need any.
+        assert_eq!(day.ammunition_of(ship), None);
+        day.arm(ship, Gun::Light, 20).unwrap();
+        assert_eq!(day.ammunition_of(ship), Some(0));
+        let before = day.country().unwrap().stock;
+        day.set_ship_cut_off(ship, true).unwrap();
+        let error = day.resupply(ship, |_| None).unwrap_err();
+        assert_eq!(error, "Aurora can't be resupplied at the moment.");
+        day.set_ship_cut_off(ship, false).unwrap();
+        // The city has to have some.
+        let mut poor = day.clone();
+        poor.cities[0].cut_off = true;
+        assert!(poor.resupply(ship, |_| None).is_err());
+        poor.arm(ship, Gun::Light, 18).unwrap();
+        day.resupply(ship, |_| None).unwrap();
+        let after = day.country().unwrap().stock;
+        assert_eq!(before.gunpowder - after.gunpowder, 12 * 20 * 5);
+        assert_eq!(before.cannon_balls - after.cannon_balls, 12 * 20);
+        assert_eq!(day.ammunition_of(ship), Some(100));
+        // It has to be enough for all cannons.
+        day.arm(ship, Gun::Medium, 10).unwrap();
+        assert_eq!(day.ships.last().unwrap().rounds, 6);
+        day.ships.last_mut().unwrap().place = Vec2::new(125.0, 70.0).into();
+        let error = day.resupply(ship, |_| None).unwrap_err();
+        assert!(error.contains("near one of your shipyards"), "{error}");
     }
 }

@@ -13,7 +13,7 @@ use crate::{
     calendar::Date,
     colors::CountryColor,
     factories::Making,
-    forts::Siege,
+    forts::Shortage,
     ids::{
         ArmyId, BridgeId, BuildingId, CityId, CountryId, LabelId, PersonId, ShipId, TitleTypeId,
     },
@@ -179,9 +179,10 @@ pub struct City {
     /// Makes it look different from others.
     pub seed: u32,
     pub population: u32,
-    /// `siege.rs` says what that means. Files from before there were sieges don't have this.
-    #[serde(default)]
-    pub under_siege: bool,
+    /// Whether it can't be resupplied (`shortage.rs`). Older files don't have this, and others call it
+    /// a siege.
+    #[serde(default, rename = "under_siege")]
+    pub cut_off: bool,
 }
 
 impl City {
@@ -261,9 +262,9 @@ pub struct Building {
     /// What an ironworks makes. The others don't have this.
     #[serde(default, skip_serializing_if = "Making::is_default")]
     pub making: Making,
-    /// Of all buildings, only a fort can be under siege.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub siege: Option<Siege>,
+    /// Of all buildings, only a fort can be without new supplies. Files call it a siege.
+    #[serde(default, rename = "siege", skip_serializing_if = "Option::is_none")]
+    pub shortage: Option<Shortage>,
 }
 
 impl Building {
@@ -839,7 +840,7 @@ impl Day {
             region: ground.region,
             seed: ground.seed,
             population: SETTLERS,
-            under_siege: false,
+            cut_off: false,
         });
         Ok(id)
     }
@@ -933,7 +934,7 @@ impl Day {
             work: None,
             worn: 0,
             making: Making::default(),
-            siege: None,
+            shortage: None,
         });
         Ok(id)
     }
@@ -945,12 +946,12 @@ impl Day {
             kind,
             size,
             region,
-            siege,
+            shortage,
             ..
         } = *self.building(id).ok_or(NO_BUILDING)?;
         self.check_region(Some(region))?;
-        if siege.is_some() {
-            return Err("It can't be upgraded while it is under siege.".into());
+        if shortage.is_some() {
+            return Err("It can't be upgraded while it can't be resupplied.".into());
         }
         let next = size.next().ok_or("It is as large as it can get.")?;
         let news = News::new(self.player, Event::BuildingUpgraded { kind, size: next });

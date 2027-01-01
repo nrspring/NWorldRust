@@ -141,7 +141,7 @@ struct Someone {
     /// What the sign over them says.
     sign: String,
     color: CountryColor,
-    is_besieged: bool,
+    is_cut_off: bool,
     look: Look,
     place: Vec2,
     /// How they take part. Those on the shores only watch.
@@ -157,7 +157,7 @@ impl Someone {
         Self {
             sign: sign_of(info),
             color: color_of(day, info),
-            is_besieged: info.is_besieged,
+            is_cut_off: info.is_cut_off,
             look: Look {
                 size,
                 heading,
@@ -407,7 +407,7 @@ impl Scene {
             let sign = NameSign {
                 name: city.name.clone(),
                 color: owner.map_or(CountryColor::numbered(9), |it| it.color),
-                is_besieged: city.under_siege,
+                is_cut_off: city.cut_off,
             };
             world.spawn((on_map, sign));
         }
@@ -446,7 +446,7 @@ impl Scene {
                     (NameOf(figure), ZIndex::default()),
                     &someone.sign,
                     someone.color,
-                    someone.is_besieged,
+                    someone.is_cut_off,
                     alert.clone(),
                 );
             });

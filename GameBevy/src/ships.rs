@@ -31,6 +31,16 @@ pub struct Ship {
     pub army: Option<ArmyId>,
     #[serde(default, skip_serializing_if = "Cannons::is_empty")]
     pub cannons: Cannons,
+    /// How many rounds it has left to shoot with all of them (`ammunition.rs`).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub rounds: u32,
+    /// Whether it can't be resupplied (`shortage.rs`). In a fleet, it is about the whole fleet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_off: bool,
+}
+
+fn is_none(rounds: &u32) -> bool {
+    *rounds == 0
 }
 
 /// What it takes for a ship, or for all ships of a fleet, to get somewhere.

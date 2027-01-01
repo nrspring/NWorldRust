@@ -15,7 +15,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    day::{Building, BuildingKind, Country, Day, Road, RoadEnd},
+    day::{Building, BuildingKind, City, Country, Day, Road, RoadEnd},
     ids::{BridgeId, BuildingId, CountryId},
     news::{Event, News},
 };
@@ -57,6 +57,16 @@ impl Obstacles {
 
 /// The regions that a country can get something to its cities from.
 fn supplied(day: &Day, country: CountryId, obstacles: Obstacles) -> HashSet<u16> {
+    let cities = day.cities.iter().filter(|it| it.country == country);
+    connected(day, cities, obstacles)
+}
+
+/// The regions that there is a way from to one of these cities.
+fn connected<'a>(
+    day: &Day,
+    cities: impl Iterator<Item = &'a City>,
+    obstacles: Obstacles,
+) -> HashSet<u16> {
     let is_blocked = |road: &Road| obstacles.roadblocks && road.roadblock.is_some();
     let mut meeting_at: HashMap<Joint, Vec<&Road>> = HashMap::new();
     // One that is worn out is no better than none, but it isn't in the way either.
@@ -85,7 +95,6 @@ fn supplied(day: &Day, country: CountryId, obstacles: Obstacles) -> HashSet<u16>
         regions
     };
 
-    let cities = day.cities.iter().filter(|it| it.country == country);
     let mut found: HashSet<u16> = cities.filter_map(|it| it.region).collect();
     let mut left: Vec<Joint> = found.iter().map(|it| Joint::Middle(*it)).collect();
     left.extend(meeting_at.iter().filter_map(|(joint, roads)| {
@@ -147,6 +156,20 @@ pub fn check_way(day: &Day, owner: &Country, region: u16) -> Result<(), String> 
     } else {
         format!("No road or path leads from this region to a city of {name}.")
     })
+}
+
+/// The same for ammunition. It has to come from a city that can be resupplied itself.
+pub fn check_delivery(day: &Day, owner: &Country, region: u16) -> Result<(), String> {
+    check_way(day, owner, region)?;
+    let cities = day.cities.iter();
+    let cities = cities.filter(|it| it.country == owner.id && !it.cut_off);
+    match connected(day, cities, Obstacles::ALL).contains(&region) {
+        true => Ok(()),
+        false => Err(format!(
+            "The cities of {} that there is a way to can't be resupplied either.",
+            owner.name
+        )),
+    }
 }
 
 /// All buildings that are offline.

@@ -15,7 +15,7 @@ use crate::{
     game::Game,
     ground,
     moves::Travel,
-    units::Unit,
+    units::{Means, Unit},
 };
 
 pub struct ResupplyingPlugin;
@@ -70,14 +70,30 @@ fn show_resupply(
     let country = day.unit(unit).map(|it| it.country);
     let is_ours = country == day.player;
     let result = day.check_resupply(unit, |it| ground::region_at(&map, it));
+    let at_sea = day
+        .unit(unit)
+        .is_some_and(|it| matches!(it.means, Means::Water(_)));
+    let (they, has) = match at_sea {
+        true => ("It", "It has"),
+        false => ("They", "They have"),
+    };
     let words = match &result {
-        _ if left == 100 => "They have all the ammunition that they can carry.".into(),
-        _ if !is_ours => format!("They have {left}% of what they can carry."),
+        _ if left == 100 => format!(
+            "{has} all the ammunition that {} can carry.",
+            they.to_lowercase()
+        ),
+        _ if !is_ours => format!("{has} {left}% of what {} can carry.", they.to_lowercase()),
         Ok(()) => {
             let refill = day.refill_of(unit).in_words();
-            format!("They have {left}% of what they can carry. The rest is {refill}.")
+            format!(
+                "{has} {left}% of what {} can carry. The rest is {refill}.",
+                they.to_lowercase()
+            )
         }
-        Err(why) => format!("They have {left}% of what they can carry. {why}"),
+        Err(why) => format!(
+            "{has} {left}% of what {} can carry. {why}",
+            they.to_lowercase()
+        ),
     };
     part.with_children(|part| {
         let above = Node {

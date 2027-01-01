@@ -15,8 +15,9 @@ use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    ammunition::SHIP_ROUNDS,
     cargo::REACH,
-    day::{BuildingKind, Day},
+    day::{BuildingKind, Country, Day},
     ids::ShipId,
     news::{Event, News},
     ships::{Ship, ShipKind},
@@ -53,6 +54,15 @@ impl Gun {
             Self::Light => 5,
             Self::Medium => 10,
             Self::Heavy => 20,
+        }
+    }
+
+    /// How much gunpowder and how many balls a shot takes.
+    pub fn charge(self) -> (u64, u64) {
+        match self {
+            Self::Light => (5, 1),
+            Self::Medium => (10, 1),
+            Self::Heavy => (20, 2),
         }
     }
 
@@ -114,6 +124,20 @@ impl Cannons {
             medium: self.medium + other.medium,
             heavy: self.heavy + other.heavy,
         }
+    }
+
+    /// What it takes for each of them to shoot once.
+    pub fn round(&self) -> Stock {
+        let each = Gun::ALL.map(|gun| {
+            let (gunpowder, cannon_balls) = gun.charge();
+            let once = Stock {
+                gunpowder,
+                cannon_balls,
+                ..Stock::NOTHING
+            };
+            once.times(self.of(gun))
+        });
+        each.iter().fold(Stock::NOTHING, |all, it| all.plus(it))
     }
 
     /// For example "16 light cannons, 1 medium cannon".
@@ -192,6 +216,22 @@ impl Day {
 
     /// Says why a ship or a fleet can't get anything from what the country has, if that is so.
     pub fn check_port(&self, unit: Unit) -> Result<(), String> {
+        self.check_yards(unit, |owner, region| supply::check_way(self, owner, region))
+    }
+
+    /// The same for ammunition, which not every city has.
+    pub fn check_powder(&self, unit: Unit) -> Result<(), String> {
+        self.check_yards(unit, |owner, region| {
+            supply::check_delivery(self, owner, region)
+        })
+    }
+
+    /// Finds a shipyard close by that things can get to. `check` says whether they get to a region.
+    fn check_yards(
+        &self,
+        unit: Unit,
+        check: impl Fn(&Country, u16) -> Result<(), String>,
+    ) -> Result<(), String> {
         let info = self.unit(unit).ok_or("There is no such ship.")?;
         self.check_leads(&info)?;
         let name = info.name;
@@ -212,9 +252,9 @@ impl Day {
                 trouble = "The shipyard is worn out.".into();
                 continue;
             }
-            match supply::check_way(self, owner, yard.region) {
+            match check(owner, yard.region) {
                 Ok(()) => return Ok(()),
-                Err(why) => trouble = format!("No cannons can get to the shipyard. {why}"),
+                Err(why) => trouble = format!("Nothing can get to the shipyard. {why}"),
             }
         }
         Err(trouble)
@@ -352,8 +392,20 @@ impl Day {
                 self.take(gun, more, &holds);
             }
         }
+        let powder = |ship: &Ship| ship.cannons.round().gunpowder;
+        let before: Vec<_> = self.ships.iter().map(powder).collect();
         self.put(gun, more, &ships);
         self.take(gun, less, &ships);
+        // What is on board is for all of the cannons, so there are fewer rounds if there are more
+        // of those.
+        for (ship, before) in self.ships.iter_mut().zip(before) {
+            let after = powder(ship);
+            if after != before {
+                let rounds = u64::from(ship.rounds) * before / after.max(1);
+                let most = if after == 0 { 0 } else { SHIP_ROUNDS };
+                ship.rounds = rounds.min(most.into()) as u32;
+            }
+        }
         Ok(())
     }
 
@@ -480,7 +532,7 @@ pub mod tests {
             name: "1st Fleet".into(),
             country: day.player.unwrap(),
             place: Vec2::new(106.0, 70.0).into(),
-            under_siege: false,
+            cut_off: false,
             at_sea: true,
             ship: None,
         });
