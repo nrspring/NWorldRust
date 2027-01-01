@@ -22,6 +22,7 @@ use crate::{
     ammunition::CREW,
     battle::ForBattle,
     battle_combat::Weapon,
+    battle_forts::GIRTH,
     battle_turns::{Turns, Warrior},
     cards::column,
     colors::CountryColor,
@@ -44,6 +45,9 @@ const STRIKES: [f32; 4] = [0.45, 0.75, 1.05, 1.35];
 /// map pixels.
 const CLOSEST: f32 = 1.5;
 const SWING: f32 = 0.4;
+
+/// How high above the ground those on the walls of a fort are, in map pixels.
+const WALL: f32 = 1.3;
 
 /// How many muskets and cannons there are to see for a volley, from the smallest to the largest
 /// unit, and how much later than the first one the last one shoots, in seconds.
@@ -400,7 +404,7 @@ fn play(
         if begins {
             // They look at each other. Those behind earthworks can't turn these around.
             for (it, way) in [(&mut own, ahead), (&mut other, -ahead)] {
-                if !it.0.is_entrenched {
+                if !it.0.is_entrenched && it.0.hold.is_none() {
                     it.1.heading = way.x.atan2(-way.y);
                 }
             }
@@ -416,7 +420,20 @@ fn play(
                 let Some((looks, weapon)) = looks.zip(party.shoots) else {
                     continue;
                 };
-                let (from, to) = (places[number], places[1 - number]);
+                let pair = [&own.0, &other.0];
+                let [from, to] = [number, 1 - number].map(|it| {
+                    // Everybody around the walls of a fort shoots, and those at the front are hit.
+                    let side = if it == 0 { ahead } else { -ahead };
+                    places[it] + 0.7 * pair[it].girth() * side
+                });
+                let [wide, high] = match pair[number].hold {
+                    Some(_) => [GIRTH, WALL],
+                    None => [0.7 * sizes[number], 0.7 * sizes[number]],
+                };
+                let hit = match pair[1 - number].hold {
+                    Some(_) => [0.5 * GIRTH, 0.5 * WALL],
+                    None => [0.9 * sizes[number], 0.14 * sizes[number]],
+                };
                 let people = party.left + party.killed;
                 let (count, [least, most]) = match weapon {
                     Weapon::Musket => ((people as f32).sqrt(), MUSKETS),
@@ -428,25 +445,26 @@ fn play(
                 };
                 for _ in 0..count.clamp(least, most) as usize {
                     let size = sizes[number];
-                    let up = 0.7 * size * Vec3::Y;
                     let way = [
-                        on_ground(&map, from + 0.7 * size * somewhere()) + up,
-                        on_ground(&map, to + 0.9 * size * somewhere()) + 0.2 * up,
+                        on_ground(&map, from + wide * somewhere()) + high * Vec3::Y,
+                        on_ground(&map, to + hit[0] * somewhere()) + hit[1] * Vec3::Y,
                     ];
                     looks.spawn_shot(&mut commands, weapon, way, size, clash.speed);
                 }
             }
         } else {
-            let far = (way.length() - CLOSEST).max(0.0);
+            // They only get to the walls of a fort.
+            let closest = CLOSEST + other.0.girth();
+            let far = (way.length() - closest).max(0.0);
             let bump = SWING * swing(age);
             own.1.place = places[0] + (far * advance(age) + bump) * ahead;
-            other.1.place = match other.0.is_entrenched {
+            other.1.place = match other.0.is_entrenched || other.0.hold.is_some() {
                 true => places[1],
                 false => places[1] - bump * ahead,
             };
             let struck = STRIKES.iter().any(|it| before < *it && *it <= age);
             if let Some(looks) = looks.as_ref().filter(|_| struck) {
-                let middle = places[1] - 0.5 * CLOSEST * ahead;
+                let middle = places[1] - (closest - 0.5 * CLOSEST) * ahead;
                 for _ in 0..8 {
                     let place = on_ground(&map, middle + 0.9 * somewhere());
                     let cloud = Cloud {
@@ -472,7 +490,7 @@ fn play(
                 continue;
             }
             commands.entity(figure).remove::<Fighting>();
-            if it.0.is_out() {
+            if it.0.is_out() && it.0.hold.is_none() {
                 it.3.set_if_neq(Visibility::Hidden);
             }
         }

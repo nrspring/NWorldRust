@@ -954,6 +954,7 @@ impl Day {
             ..
         } = *self.building(id).ok_or(NO_BUILDING)?;
         self.check_region(Some(region))?;
+        self.check_peace(id)?;
         if shortage.is_some() {
             return Err("It can't be upgraded while it can't be resupplied.".into());
         }
@@ -1029,6 +1030,7 @@ impl Day {
             kind, size, region, ..
         } = building;
         self.check_region(Some(region))?;
+        self.check_peace(id)?;
         self.buildings.retain(|it| it.id != id);
         let news = News::new(self.player, Event::BuildingDestroyed { kind, size });
         self.newsreel.push(news.about(id).in_region(Some(region)));

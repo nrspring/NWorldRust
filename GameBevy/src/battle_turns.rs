@@ -11,6 +11,9 @@
 //! Everybody only has the ammunition that they have brought along (`ammunition.rs`). What is left of
 //! it after the battle is what they still have on the map of the world.
 //!
+//! A fort with a garrison takes part as well (`battle_forts.rs`). It is a single unit that can't move,
+//! and everybody inside is hidden until they march out.
+//!
 //! The player always sees the battlefield from behind the side whose turn it is.
 //!
 //! `battle_combat.rs` has what comes of an attack. `battle.rs` saves all of this after every order, and
@@ -41,16 +44,19 @@ use crate::{
     aim::GOOD,
     battle::ForBattle,
     battle_clash::{Clash, Fighting, Party},
-    battle_combat::{self, ARM, Dice, Fighter, Weapon, fight, forecast},
+    battle_combat::{self, ARM, Dice, Fighter, Weapon, fight, forecast, roll, usually},
+    battle_forts::{Assault, Blows, GATE, GIRTH, SavedFort, Stronghold, Volley, share_losses},
     battle_lines::ways_out,
     battle_menu,
     battle_replay::{self, Film},
     battle_saves::{SavedBattle, SavedWarrior, rounded},
     battle_scene::{Combatant, NameOf, Names, add_part, look_ahead},
+    camps,
     colors::CountryColor,
-    day::{Day, MOVES},
+    day::{Building, BuildingSize, Day, MOVES},
     dialogs::grouped,
     flag::{Cloth, small_flag},
+    fort_store::rounds_in,
     ground,
     ids::{CountryId, SomeId, TroopId},
     meetings::{Meeting, spawn_swords},
@@ -88,6 +94,9 @@ const BODY: f32 = 1.6;
 const BESIDE: [f32; 3] = [3.6, 5.0, 7.0];
 const FEWEST: u32 = 50;
 
+/// How far from the walls those can be who march out of a fort.
+const OUTSIDE: [f32; 4] = [2.0, 3.6, 5.2, 7.0];
+
 /// How far a click can be from where somebody can go, in map pixels and in window pixels.
 const CLOSE: f32 = 0.6;
 const CLOSE_IN_WINDOW: f32 = 6.0;
@@ -117,6 +126,7 @@ impl Plugin for BattleTurnsPlugin {
                     .after(battle_menu::spawn_labels)
                     .before(people::Signs)
                     .in_set(Step::Show),
+                muster_forts.after(Step::Navigate).before(Step::Show),
             )
                 .run_if(resource_exists::<Turns>)
                 .run_if(resource_exists::<Viewpoint>)
@@ -239,7 +249,7 @@ impl Turns {
             (side, it.number)
         });
         let units = units.into_iter().map(|it| SavedWarrior {
-            unit: it.unit.into(),
+            unit: it.unit,
             place: rounded(self.enlargement.origin(it.place)),
             movement: it.left,
             has_fought: it.has_fought,
@@ -250,6 +260,8 @@ impl Turns {
             has_surrendered: it.has_surrendered,
             part_of: it.part_of,
             has_acted: it.has_acted,
+            is_inside: it.is_inside,
+            fort: it.hold.as_ref().map(|it| it.state.clone()),
         });
         SavedBattle {
             region: self.region.raw(),
@@ -371,13 +383,16 @@ impl Turns {
 /// A unit that takes part. It belongs to its figure.
 #[derive(Component, Clone, Debug)]
 pub struct Warrior {
-    pub unit: Unit,
+    /// The id of a unit, or of a fort.
+    pub unit: SomeId,
     /// Which one of its country it is.
     pub number: usize,
     pub country: CountryId,
     /// What the sign over them says. For troops, that is how many are left.
     pub name: String,
-    means: Means,
+    /// What the player has called them.
+    pub title: String,
+    pub means: Means,
     /// Only for troops.
     kind: Option<TroopKind>,
     pub members: Option<u32>,
@@ -406,6 +421,23 @@ pub struct Warrior {
     pub is_entrenched: bool,
     /// Whether they have done anything since the battle began.
     has_acted: bool,
+    /// Whether they are in the fort. Then they only do something together with that.
+    pub is_inside: bool,
+    /// Only for the fort itself. Its members are everybody inside.
+    pub hold: Option<Hold>,
+}
+
+/// What there is to know about a fort.
+#[derive(Clone, Debug)]
+pub struct Hold {
+    pub size: BuildingSize,
+    pub state: SavedFort,
+    /// What it shoots with, if it does.
+    weapon: Option<Weapon>,
+    /// How often all of its cannons can still shoot, if there are any.
+    pub rounds: Option<u64>,
+    /// Individuals inside, who can't do anything.
+    pub guests: Vec<String>,
 }
 
 impl Warrior {
@@ -422,10 +454,11 @@ impl Warrior {
         let can_entrench = matches!(info.unit, Unit::Troop(_)) && info.means != Means::Horse;
         let all = tenths(pace(kind) * MOVEMENT * info.all_moves / MOVES);
         let mut warrior = Self {
-            unit: info.unit,
+            unit: info.unit.into(),
             number: 0,
             country: info.country,
             name: name.to_owned(),
+            title: info.name.to_owned(),
             means: info.means,
             kind,
             members: kind.map(|_| info.people),
@@ -446,12 +479,104 @@ impl Warrior {
             // In older files, cavalry can be entrenched.
             is_entrenched: can_entrench && saved.is_some_and(|it| it.is_entrenched),
             has_acted: saved.is_some_and(|it| it.has_acted),
+            is_inside: false,
+            hold: None,
         };
         if let Some(members) = saved.and_then(|it| it.members) {
             warrior.set_members(members);
         }
         warrior.set_cannons(saved.and_then(|it| it.cannons).or(info.cannons));
         warrior
+    }
+
+    /// The fort in a battle, for the country of those inside.
+    pub fn of_fort(
+        fort: &Building,
+        country: CountryId,
+        place: Vec2,
+        guests: Vec<String>,
+        saved: Option<&SavedWarrior>,
+    ) -> Self {
+        let state = saved.and_then(|it| it.fort.clone());
+        let state = state.unwrap_or(SavedFort {
+            worn: fort.worn,
+            store: fort.store,
+            ..SavedFort::default()
+        });
+        let name = format!("{} fort", fort.size.name());
+        Self {
+            unit: fort.id.into(),
+            number: usize::MAX,
+            country,
+            title: name.clone(),
+            name,
+            means: Means::Land,
+            kind: None,
+            members: Some(0),
+            has_surrendered: saved.is_some_and(|it| it.has_surrendered),
+            part_of: None,
+            parts: 0,
+            lost: 0,
+            can_fight: true,
+            can_entrench: false,
+            place,
+            left: 0.0,
+            all: 0.0,
+            shot: None,
+            volleys: 0,
+            most: 0,
+            cannons: None,
+            has_fought: saved.is_some_and(|it| it.has_fought),
+            is_entrenched: false,
+            has_acted: saved.is_some_and(|it| it.has_acted),
+            is_inside: false,
+            hold: Some(Hold {
+                size: fort.size,
+                state,
+                weapon: None,
+                rounds: None,
+                guests,
+            }),
+        }
+    }
+
+    pub fn go_inside(&mut self, is_inside: bool) {
+        self.is_inside = is_inside;
+        self.can_fight = self.kind.is_some() && !is_inside;
+    }
+
+    /// For a fort, finds out how strong it is with these inside.
+    pub fn muster(&mut self, troops: Vec<Fighter>) {
+        let Some(hold) = &mut self.hold else {
+            return;
+        };
+        let volleys: u32 = troops.iter().map(|it| it.volleys).sum();
+        let has_cannons = troops.iter().any(|it| it.kind.is_artillery());
+        let fort = Stronghold {
+            size: hold.size,
+            state: &hold.state,
+            troops,
+        };
+        let manned = fort.manned().map(|it| it.1).sum();
+        (self.members, self.shot, self.cannons) = (Some(fort.people()), fort.reach(), Some(manned));
+        // This gets less with every shot, whoever fires it.
+        self.volleys = volleys + hold.state.store.gunpowder as u32;
+        hold.rounds = rounds_in(&hold.state.store);
+        hold.weapon = self.shot.map(|_| match has_cannons || manned > 0 {
+            true => Weapon::Cannon,
+            false => Weapon::Musket,
+        });
+    }
+
+    /// How far they reach from their middle, if that is more than a few steps.
+    pub fn girth(&self) -> f32 {
+        if self.hold.is_some() { GIRTH } else { 0.0 }
+    }
+
+    /// How far it is to somebody else, or to the walls of their fort.
+    fn gap(&self, other: &Self) -> f32 {
+        let distance = self.place.distance(other.place);
+        (distance - self.girth() - other.girth()).max(0.0)
     }
 
     /// Without any cannons, artillery can't shoot.
@@ -479,6 +604,19 @@ impl Warrior {
         self.has_surrendered || self.members == Some(0)
     }
 
+    /// The same as `fighter` for those in a fort, where the ground doesn't matter.
+    fn inside(&self) -> Option<Fighter> {
+        Some(Fighter {
+            kind: self.kind?,
+            members: if self.is_out() { 0 } else { self.members? },
+            place: self.place,
+            volleys: self.volleys,
+            cannons: self.cannons,
+            is_entrenched: false,
+            is_in_woods: false,
+        })
+    }
+
     fn fighter(&self, map: &WorldMap) -> Option<Fighter> {
         Some(Fighter {
             kind: self.kind?,
@@ -493,6 +631,9 @@ impl Warrior {
 
     /// What they shoot with, if they do that.
     pub fn weapon(&self) -> Option<Weapon> {
+        if let Some(hold) = &self.hold {
+            return hold.weapon;
+        }
         self.kind.and_then(Weapon::of)
     }
 
@@ -503,9 +644,15 @@ impl Warrior {
 
     /// Whether an enemy is close enough for an attack.
     fn reaches(&self, other: &Self) -> bool {
-        let reach = self.range().unwrap_or(ARM).max(ARM);
+        let reach = match self.hold {
+            // Nobody gets to the others over the walls.
+            Some(_) => self.range(),
+            // Horses don't get over them either.
+            None if other.hold.is_some() && self.means == Means::Horse => None,
+            None => Some(self.range().unwrap_or(ARM).max(ARM)),
+        };
         let is_enemy = other.country != self.country && other.can_fight && !other.is_out();
-        is_enemy && self.place.distance(other.place) <= reach
+        is_enemy && reach.is_some_and(|it| self.gap(other) <= it)
     }
 
     /// Whether they can attack one of these now.
@@ -523,6 +670,11 @@ impl Warrior {
         self.has_acted = saved.has_acted;
         self.has_surrendered = saved.has_surrendered;
         // Before they have split up, they may have had some.
+        self.go_inside(saved.is_inside);
+        self.can_fight |= self.hold.is_some();
+        if let (Some(hold), Some(state)) = (&mut self.hold, &saved.fort) {
+            hold.state = state.clone();
+        }
         self.shot = self.kind.and_then(battle_combat::shot);
         self.most = self.kind.map_or(0, TroopKind::most_rounds);
         self.volleys = saved.volleys.unwrap_or(self.most);
@@ -545,7 +697,9 @@ impl Warrior {
             _ if self.is_out() => Err(format!("{name} can't do anything anymore.")),
             Order::Fight if !self.can_fight => Err(format!("{name} can't fight.")),
             Order::Surrender if !self.can_fight => Err(format!("{name} can't surrender.")),
-            Order::Split if !self.can_fight => Err(format!("{name} can't split up.")),
+            Order::Split if !self.can_fight || self.hold.is_some() => {
+                Err(format!("{name} can't split up."))
+            }
             Order::Split if self.has_fought || self.left <= 0.0 => {
                 Err(format!("{name}: they are done for this turn."))
             }
@@ -590,11 +744,18 @@ impl Warrior {
     fn renew(&mut self) {
         self.left = self.all;
         self.has_fought = false;
+        if let Some(hold) = &mut self.hold {
+            hold.state.marched = 0;
+        }
     }
 
     /// The sign over them, with what they are doing.
     fn sign(&self) -> String {
         let mut sign = self.name.clone();
+        if self.hold.is_some() {
+            let inside = grouped(self.members.unwrap_or(0).into());
+            sign += &format!("  \u{b7}  {inside} inside");
+        }
         if self.is_entrenched {
             sign += "  \u{b7}  Entrenched";
         }
@@ -702,7 +863,15 @@ fn give(
     if let Ok(mut warrior) = warriors.get_mut(figure) {
         turns.trouble = warrior.follow(order).err();
         if warrior.has_surrendered {
-            let report = format!("{} have surrendered.", warrior.name);
+            let (country, is_fort) = (warrior.country, warrior.hold.is_some());
+            let report = match is_fort {
+                true => "Everybody in the fort has surrendered.".into(),
+                false => format!("{} have surrendered.", warrior.name),
+            };
+            let others = warriors.iter_mut().filter(|it| it.country == country);
+            for mut inside in others.filter(|it| is_fort && it.is_inside) {
+                inside.has_surrendered = true;
+            }
             turns.select(None);
             turns.report = Some(report);
         }
@@ -754,8 +923,8 @@ fn split(
     };
     let all = whole.members.unwrap_or(0);
     let mut part = Warrior {
-        unit: Unit::Troop(TroopId::new()),
-        part_of: Some(whole.unit.into()),
+        unit: TroopId::new().into(),
+        part_of: Some(whole.unit),
         number,
         place: goal.place,
         is_entrenched: false,
@@ -792,6 +961,13 @@ fn attack(
         if warrior.lost > 0 {
             warrior.lost = 0;
         }
+    }
+    let has_fort = figures
+        .iter()
+        .any(|it| warriors.get(*it).is_ok_and(|it| it.hold.is_some()));
+    if has_fort {
+        attack_with_fort(figures, &mut turns, &mut warriors, &map, &mut commands);
+        return;
     }
     let Ok([mut own, mut other]) = warriors.get_many_mut(figures) else {
         return;
@@ -832,11 +1008,256 @@ fn attack(
     Clash::new(parties, 1.0, Some(report)).begin(&mut commands);
 }
 
+/// What could happen when one of two attacks the other, and one of them is a fort.
+struct Assailment {
+    /// Which of the two is the fort.
+    fort: usize,
+    /// What the fort does, if it shoots, and what the others do.
+    volley: Option<Volley>,
+    assault: Assault,
+    /// What each of them does to the other.
+    blows: [Blows; 2],
+}
+
+impl Assailment {
+    /// The first one attacks the other. `troops` are those in the fort.
+    fn new(pair: [&Warrior; 2], troops: Vec<Fighter>, map: &WorldMap) -> Option<Self> {
+        let fort = pair.iter().position(|it| it.hold.is_some())?;
+        let hold = pair[fort].hold.as_ref()?;
+        let unit = pair[1 - fort].fighter(map)?;
+        let distance = pair[0].gap(pair[1]);
+        let stronghold = Stronghold {
+            size: hold.size,
+            state: &hold.state,
+            troops,
+        };
+        let mut assault = stronghold.assault(&unit, distance);
+        // Nobody storms it in return for a shot.
+        if fort == 0 && assault.weapon.is_none() {
+            assault = Assault::default();
+        }
+        let is_storm = fort == 1 && assault.is_possible() && assault.weapon.is_none();
+        let volley = (!is_storm).then(|| stronghold.volley(&unit, distance));
+        let own = match &volley {
+            Some(volley) => volley.blows.clone(),
+            None => stronghold.defend(&unit),
+        };
+        let mut blows = [own, assault.blows.clone()];
+        if fort == 1 {
+            blows.reverse();
+        }
+        Some(Self {
+            fort,
+            volley,
+            assault,
+            blows,
+        })
+    }
+}
+
+/// Everybody in the fort of a country.
+pub fn garrison_of<'a>(
+    country: CountryId,
+    warriors: impl Iterator<Item = &'a Warrior>,
+) -> Vec<Fighter> {
+    let inside = warriors.filter(|it| it.is_inside && it.country == country);
+    inside.filter_map(Warrior::inside).collect()
+}
+
+/// The same as an attack between two units, if one of them is a fort.
+fn attack_with_fort(
+    figures: [Entity; 2],
+    turns: &mut Turns,
+    warriors: &mut Query<&mut Warrior>,
+    map: &WorldMap,
+    commands: &mut Commands,
+) -> Option<()> {
+    let pair = warriors.get_many(figures).ok()?.map(Warrior::clone);
+    let fort = pair.iter().find(|it| it.hold.is_some())?;
+    let troops = garrison_of(fort.country, warriors.iter());
+    let members: Vec<_> = troops.iter().map(|it| it.members).collect();
+    let what = Assailment::new([&pair[0], &pair[1]], troops, map)?;
+    let mut dice = Dice::new();
+    let people = [0, 1].map(|it| pair[it].members.unwrap_or(0));
+    let killed = [
+        roll(&what.blows[1], people[0], &mut dice),
+        roll(&what.blows[0], people[1], &mut dice),
+    ];
+
+    let mut own = warriors.get_mut(figures[0]).ok()?;
+    if let Err(why) = own.follow(Order::Fight) {
+        turns.trouble = Some(why);
+        return None;
+    }
+    turns.attacks += 1;
+    let attacker = pair[1 - what.fort].country;
+    let losses = share_losses(killed[what.fort], &members);
+    let shooters = what.volley.as_ref().map(|it| it.shooters.as_slice());
+    let inside = warriors.iter_mut();
+    let inside = inside.filter(|it| it.is_inside && it.country == fort.country);
+    for (number, (mut warrior, lost)) in inside.zip(losses).enumerate() {
+        let shoots = shooters.is_some_and(|it| it.contains(&number));
+        warrior.volleys -= u32::from(shoots);
+        let left = warrior.members.unwrap_or(0).saturating_sub(lost);
+        warrior.set_members(left);
+        warrior.has_acted = true;
+    }
+    let troops = garrison_of(fort.country, warriors.iter());
+    let mut fort = warriors.get_mut(figures[what.fort]).ok()?;
+    if let Some(hold) = &mut fort.hold {
+        hold.state.worn += what.assault.damage;
+        if let Some(volley) = &what.volley {
+            hold.state.store = volley.store;
+        }
+        if what.assault.is_possible() {
+            hold.state.attacker = Some(attacker);
+        }
+    }
+    fort.lost = killed[what.fort];
+    fort.has_acted = true;
+    fort.muster(troops);
+    let walls = [&pair[what.fort], &*fort].map(|it| {
+        let hold = it.hold.as_ref();
+        hold.map_or(0, |it| it.state.walls())
+    });
+    let mut unit = warriors.get_mut(figures[1 - what.fort]).ok()?;
+    unit.volleys -= u32::from(what.assault.weapon.is_some());
+    unit.lose(killed[1 - what.fort]);
+
+    let lost = killed.map(|it| grouped(it.into()));
+    let target = match what.fort {
+        0 => format!("of {}", pair[1].name),
+        _ => "in the fort".into(),
+    };
+    let mut report = format!("You kill {} {target}, and lose {}.", lost[1], lost[0]);
+    match walls {
+        [before, 0] if before > 0 => report += " There is a breach in the walls!",
+        [before, now] if now < before => report += &format!(" {now}% is left of the walls."),
+        _ => {}
+    }
+    turns.select(None);
+    let party = |number: usize| {
+        let volley = what.volley.as_ref().filter(|it| !it.blows.is_empty());
+        let shoots = match number == what.fort {
+            true => volley.and(pair[number].weapon()),
+            false => what.assault.weapon,
+        };
+        Party {
+            figure: figures[number],
+            name: pair[number].name.clone(),
+            color: turns.color_of(pair[number].country),
+            killed: killed[number],
+            left: people[number] - killed[number],
+            shoots,
+            cannons: match number == what.fort {
+                // Those of the units inside shoot too, so there are some even without any others.
+                true => volley.map(|it| it.cannons.max(3)),
+                false => pair[number].cannons,
+            },
+        }
+    };
+    let parties = [party(0), party(1)];
+    Clash::new(parties, 1.0, Some(report)).begin(commands);
+    Some(())
+}
+
+/// Lets a unit in the fort march out. It stands in front of the walls then, and can't go any further in
+/// this turn, but riders can still charge.
+pub fn march_out(
+    In(figure): In<Entity>,
+    mut turns: ResMut<Turns>,
+    mut warriors: Query<(Entity, &mut Warrior, &mut Model, &mut Visibility)>,
+    map: Res<WorldMap>,
+    built: Built,
+    mut commands: Commands,
+) {
+    let Ok((_, warrior, ..)) = warriors.get(figure) else {
+        return;
+    };
+    let (country, means) = (warrior.country, warrior.means);
+    if !warrior.is_inside || warrior.is_out() || country != turns.side().country {
+        return;
+    }
+    let mut all = warriors.iter();
+    let fort = all.find(|it| it.1.hold.is_some() && it.1.country == country);
+    let Some((fort, walls, ..)) = fort else {
+        return;
+    };
+    turns.report = None;
+    if walls
+        .hold
+        .as_ref()
+        .is_some_and(|it| it.state.marched >= GATE)
+    {
+        turns.trouble = Some(format!("Only {GATE} units can march out in a turn."));
+        return;
+    }
+    let middle = walls.place;
+    let there = warriors
+        .iter()
+        .filter(|it| !it.1.is_out() && !it.1.is_inside);
+    let others: Vec<_> = there
+        .filter(|it| it.0 != fort)
+        .map(|it| it.1.place)
+        .collect();
+    let ahead = turns.side().ahead;
+    let ways = camps::around(ahead.x.atan2(-ahead.y));
+    let mut places = OUTSIDE
+        .into_iter()
+        .flat_map(|it| ways.iter().map(move |way| middle + (GIRTH + it) * *way));
+    let place = places.find(|it| {
+        let is_wooded = means == Means::Horse && ground::is_wooded(&map, *it);
+        ground::any_region_at(&map, *it) == Some(turns.region)
+            && means.can_be_at(&map, *it)
+            && !is_wooded
+            && others.iter().all(|other| other.distance(*it) > 2.0 * BODY)
+            && built.is_free(*it)
+    });
+    let Some(place) = place else {
+        turns.trouble = Some("There is no room in front of the fort.".into());
+        return;
+    };
+    let Ok((_, mut warrior, mut model, mut visibility)) = warriors.get_mut(figure) else {
+        return;
+    };
+    warrior.go_inside(false);
+    (warrior.place, warrior.left, warrior.has_acted) = (place, 0.0, true);
+    let report = format!("{} march out of the fort.", warrior.name);
+    model.place = middle + GIRTH * (place - middle).normalize_or(ahead);
+    visibility.set_if_neq(Visibility::Inherited);
+    let walk = Walk::new(vec![model.place, place], Vec::new());
+    commands.entity(figure).insert(walk);
+    let troops = garrison_of(country, warriors.iter().map(|it| it.1));
+    if let Ok((_, mut fort, ..)) = warriors.get_mut(fort) {
+        if let Some(hold) = &mut fort.hold {
+            hold.state.marched += 1;
+        }
+        fort.has_acted = true;
+        fort.muster(troops);
+    }
+    (turns.trouble, turns.report, turns.giving_up) = (None, Some(report), None);
+}
+
+/// Keeps the forts up to date with who is inside, also while the battle is played again.
+fn muster_forts(mut warriors: Query<&mut Warrior>) {
+    let forts = warriors.iter().filter(|it| it.hold.is_some());
+    let forts: Vec<_> = forts.map(|it| it.country).collect();
+    for country in forts {
+        let troops = garrison_of(country, warriors.iter());
+        let mut all = warriors.iter_mut();
+        let fort = all.find(|it| it.hold.is_some() && it.country == country);
+        if let Some(mut fort) = fort {
+            // Nothing else has to know about that.
+            fort.bypass_change_detection().muster(troops);
+        }
+    }
+}
+
 /// Those who were killed or have surrendered aren't on the battlefield anymore, as soon as nothing
 /// is shown about that.
 fn take_away(mut warriors: Query<(&Warrior, &mut Visibility), Without<Fighting>>) {
     for (warrior, mut visibility) in &mut warriors {
-        if warrior.is_out() {
+        if warrior.is_out() && warrior.hold.is_none() || warrior.is_inside {
             visibility.set_if_neq(Visibility::Hidden);
         }
     }
@@ -988,6 +1409,16 @@ pub struct Built<'w, 's> {
     buildings: Query<'w, 's, &'static Footprint, With<Model>>,
 }
 
+impl Built<'_, '_> {
+    /// Whether nothing is built at a place.
+    fn is_free(&self, place: Vec2) -> bool {
+        let mut buildings = self.buildings.iter();
+        let mut cities = self.cities.iter();
+        buildings.all(|it| it.center.distance(place) > it.reach)
+            && cities.all(|it| it.distance(place) > BODY)
+    }
+}
+
 /// Finds out how far the selected unit can go, and lights that up.
 fn find_reach(
     mut turns: ResMut<Turns>,
@@ -1033,15 +1464,29 @@ fn show_goal(
         let goal = reach.and_then(|it| field.goal_at(cursor?, it));
         goal.map_or(warrior.place, |it| it.place)
     });
-    let shot = selected.and_then(Warrior::range);
+    let shot = selected.and_then(|it| Some(it.range()? + it.girth()));
     firing.set_if_neq(FiringRange(center.zip(shot)));
     let forecast = selected.and_then(|own| {
         let cursor = pointer.position().filter(|_| pointer.is_on_map())?;
         let other = warriors.get(field.unit_at(cursor)?).ok()?;
         let can_attack = own.check(Order::Fight).is_ok() && own.reaches(other);
-        let fighters = [own.fighter(&field.map)?, other.fighter(&field.map)?];
-        can_attack.then(|| {
-            let [lost, killed] = forecast([&fighters[0], &fighters[1]]);
+        if !can_attack {
+            return None;
+        }
+        let fort = [own, other].into_iter().find(|it| it.hold.is_some());
+        let [lost, killed] = match fort {
+            Some(fort) => {
+                let troops = garrison_of(fort.country, warriors.iter());
+                let what = Assailment::new([own, other], troops, &field.map)?;
+                let people = |it: &Warrior| it.members.unwrap_or(0);
+                [
+                    usually(&what.blows[1], people(own)),
+                    usually(&what.blows[0], people(other)),
+                ]
+            }
+            None => forecast([&own.fighter(&field.map)?, &other.fighter(&field.map)?]),
+        };
+        Some({
             let words = |(least, most): (u32, u32)| match least == most {
                 true => grouped(most.into()),
                 false => format!("{} to {}", grouped(least.into()), grouped(most.into())),
@@ -1054,11 +1499,14 @@ fn show_goal(
         turns.forecast = forecast;
     }
     let ring = placing::RING;
-    mark.set_if_neq(Mark(center.map(|center| Marked {
-        center,
-        reach: BODY.max(ring.smallest / field.viewpoint.scale()),
-        shape: MarkShape::Round,
-        color: Some(GOOD),
+    mark.set_if_neq(Mark(center.map(|center| {
+        Marked {
+            center,
+            reach: (BODY + selected.map_or(0.0, Warrior::girth))
+                .max(ring.smallest / field.viewpoint.scale()),
+            shape: MarkShape::Round,
+            color: Some(GOOD),
+        }
     })));
 }
 
@@ -1160,6 +1608,7 @@ fn show_bar(
                 (forecast.clone(), PAPER)
             }
             (Label::Unit, None, _) if let Some(report) = &turns.report => (report.clone(), PAPER),
+            (Label::Unit, None, Some(it)) if it.hold.is_some() => (it.sign(), PAPER),
             (Label::Unit, None, Some(it)) => {
                 let movement = format!("{} of {} movement left", it.left, it.all);
                 (format!("{}  \u{b7}  {movement}", it.sign()), PAPER)
@@ -1196,6 +1645,8 @@ enum Power {
     Fight,
     /// How many times it can still shoot, if it has any guns.
     Rounds,
+    /// That there is no wall left of a fort.
+    Breach,
     /// How many of it were killed in the last attack.
     Loss,
 }
@@ -1222,6 +1673,13 @@ fn add_powers(
             row.spawn((movement, Pickable::IGNORE));
             let rounds = (Power::Rounds, bold("", 13.0, MUTED), line, hidden());
             row.spawn((rounds, Pickable::IGNORE));
+            let breach = (
+                Power::Breach,
+                bold("Breached", 13.0, WARNING),
+                line,
+                hidden(),
+            );
+            row.spawn((breach, Pickable::IGNORE));
             let loss = (Power::Loss, bold("", 13.0, WARNING), line, hidden());
             row.spawn((loss, Pickable::IGNORE));
             row.spawn((Power::Fight, hidden(), Pickable::IGNORE))
@@ -1255,7 +1713,11 @@ fn show_powers(
             let is_shown = match power {
                 Power::Move => has_turn && warrior.left > 0.0,
                 Power::Fight => has_turn && warrior.has_target(warriors.iter()),
-                Power::Rounds => warrior.shot.is_some(),
+                Power::Rounds => warrior.shot.is_some() || warrior.hold.is_some(),
+                Power::Breach => {
+                    let hold = warrior.hold.as_ref();
+                    hold.is_some_and(|it| it.state.is_breached())
+                }
                 Power::Loss => warrior.lost > 0,
             };
             let display = match is_shown {
@@ -1267,6 +1729,16 @@ fn show_powers(
             }
             if let Some(mut words) = words {
                 words.set_if_neq(Text(match power {
+                    Power::Breach => "Breached".into(),
+                    Power::Rounds if let Some(hold) = &warrior.hold => {
+                        let walls = hold.state.walls();
+                        let walls = (walls > 0).then(|| format!("Walls {walls}%"));
+                        let cannons = warrior.cannons.filter(|it| *it > 0);
+                        let cannons = cannons.map(|it| format!("Cannons {it}"));
+                        let rounds = hold.rounds.map(|it| format!("Rounds {it}"));
+                        let facts = [walls, cannons, rounds].into_iter().flatten();
+                        facts.collect::<Vec<_>>().join("  \u{b7}  ")
+                    }
                     Power::Rounds if warrior.volleys == 0 => "No ammunition".into(),
                     Power::Rounds => format!("Rounds {}", warrior.volleys),
                     Power::Loss => format!("\u{2212}{}", grouped(warrior.lost.into())),
@@ -1302,9 +1774,9 @@ fn show_stances(
             selected.is_some_and(|it| it.check(Order::Fight).is_ok() && it.reaches(warrior));
         let is_shot_at = warrior.country != turns.side().country
             && warrior.can_fight
-            && firing
-                .0
-                .is_some_and(|(from, reach)| from.distance(warrior.place) <= reach);
+            && firing.0.is_some_and(|(from, reach)| {
+                from.distance(warrior.place) - warrior.girth() <= reach
+            });
         let (sign, wanted) = match (is_close || is_shot_at, can_act) {
             (true, _) => (warrior.sign() + "  \u{b7}  In range", WARNING),
             (false, true) => (warrior.sign(), PAPER),
@@ -1334,14 +1806,17 @@ pub mod tests {
         battle_clash::tests::wait,
         battle_naming::{NameField, Victor},
         data_folder::tests::Folder,
+        day::BuildingKind,
         day::Claim,
         dialogs::{
             Close, Dialog,
             tests::{click, click_row, find as find_one, is_open, words_in},
         },
+        fort_store::most,
         founding::tests::{app, click_at, day, map, press_on_map},
         game::{Game, tests::founded_game},
         ground,
+        ids::PersonId,
         meetings::{
             meetings,
             tests::{HERE, met},
@@ -1354,7 +1829,37 @@ pub mod tests {
         begun_on(folder, met().0)
     }
 
-    fn begun_on(folder: &Folder, day: Day) -> App {
+    /// A day on which the second country has everybody in a fort: 500 light artillery, 800 troops and
+    /// 100 militia, with somebody who can't fight. There is no city.
+    pub fn besieged() -> Day {
+        let (mut day, [player, enemy]) = met();
+        let region = HERE.unwrap();
+        day.cities.clear();
+        day.claims.push(Claim {
+            region,
+            country: enemy,
+        });
+        let place = Vec2::new(80.0, 60.0);
+        day.choose_country(enemy).unwrap();
+        let fort = day.build(BuildingKind::Fort, place, 0.0, region).unwrap();
+        let building = day.buildings.last_mut().unwrap();
+        building.size = BuildingSize::Medium;
+        building.store = most(BuildingSize::Medium);
+        add_troop(&mut day, "Guards", TroopKind::Troops, 800);
+        add_troop(&mut day, "Watch", TroopKind::Militia, 100);
+        for troop in &mut day.troops[2..] {
+            (troop.country, troop.place, troop.fort) = (enemy, place.into(), Some(fort));
+        }
+        let mut guest = day.people[0].clone();
+        (guest.id, guest.name) = (PersonId::new(), "Otto".into());
+        (guest.country, guest.fort) = (enemy, Some(fort));
+        guest.place = Some(Vec2::new(70.0, 60.0).into());
+        day.people.push(guest);
+        day.choose_country(player).unwrap();
+        day
+    }
+
+    pub fn begun_on(folder: &Folder, day: Day) -> App {
         let mut game = founded_game(folder);
         game.change(|it| {
             *it = day;
@@ -1958,6 +2463,164 @@ pub mod tests {
         assert_eq!(day(&app).date, crate::calendar::Date::FIRST);
     }
 
+    const FORT: &str = "Medium fort";
+
+    fn hold(app: &mut App) -> Hold {
+        find(app, FORT).1.hold.unwrap()
+    }
+
+    #[test]
+    fn a_fort_shoots_with_everything_at_once() {
+        let folder = Folder::new("battle-fort");
+        let mut app = begun_on(&folder, besieged());
+        let (figure, fort) = find(&mut app, FORT);
+        assert_eq!((fort.members, turns(&app).sides.len()), (Some(1_400), 2));
+        // There are no figures for those inside.
+        let guards = find(&mut app, "800 troops").0;
+        let is_hidden = |app: &App, figure: Entity| {
+            *app.world().get::<Visibility>(figure).unwrap() == Visibility::Hidden
+        };
+        assert!(is_hidden(&app, guards) && !is_hidden(&app, figure));
+        // It is as far away as it takes to get to the walls.
+        put(&mut app, "1,000 militia", fort.place - 8.0 * Vec2::X);
+        select(&mut app, FORT);
+        let store = hold(&mut app).state.store;
+        press_button(&mut app, Order::Fight);
+        app.update();
+        let fort = find(&mut app, FORT).1;
+        assert!(fort.has_fought && fort.has_acted);
+        // The militia has shot back.
+        assert_eq!(fort.members, Some(1_400 - fort.lost));
+        let left = hold(&mut app).state.store;
+        assert!(left.gunpowder < store.gunpowder && left.cannon_balls < store.cannon_balls);
+        let militia = warriors_named(&mut app, "militia", 0);
+        assert!(militia.members < Some(1_000), "{militia:?}");
+        // All muskets and cannons of those inside have shot too.
+        for name in ["troops", "light artillery"] {
+            let warrior = warriors_named(&mut app, name, 1);
+            assert_eq!(warrior.volleys + 1, warrior.most);
+        }
+        // It doesn't go anywhere, and it can't do that twice.
+        let place = find(&mut app, FORT).1.place;
+        select(&mut app, FORT);
+        press_button(&mut app, Order::Fight);
+        assert!(turns(&app).trouble.is_some());
+        assert_eq!(fort.place, place);
+        assert!(!is_hidden(&app, figure));
+    }
+
+    /// Those of a country who are called like this, no matter how many are left.
+    fn warriors_named(app: &mut App, name: &str, country: usize) -> Warrior {
+        let country = day_countries(app)[country];
+        let world = app.world_mut();
+        let mut warriors = world.query::<&Warrior>();
+        let mut found = warriors.iter(world);
+        let found = found.find(|it| it.country == country && it.name.ends_with(name));
+        found.unwrap().clone()
+    }
+
+    fn day_countries(app: &App) -> Vec<CountryId> {
+        let mut countries = turns(app).countries();
+        // The fort's country owns the region, so it goes first.
+        countries.reverse();
+        countries
+    }
+
+    #[test]
+    fn walls_protect_those_inside_and_keep_riders_out() {
+        let folder = Folder::new("battle-walls");
+        let mut app = begun_on(&folder, besieged());
+        press_button(&mut app, Order::EndTurn);
+        let (_, fort) = find(&mut app, FORT);
+        put(&mut app, "100 light cavalry", fort.place - 4.0 * Vec2::X);
+        put(&mut app, "1,000 militia", fort.place - 4.0 * Vec2::Y);
+        select(&mut app, "100 light cavalry");
+        press_button(&mut app, Order::Fight);
+        assert!(turns(&app).trouble.as_ref().unwrap().contains("no enemy"));
+        select(&mut app, "1,000 militia");
+        press_button(&mut app, Order::Fight);
+        app.update();
+        let (figure, fort) = find(&mut app, FORT);
+        let inside = ["troops", "light artillery", "militia"];
+        let inside = inside.map(|it| warriors_named(&mut app, it, 1).members.unwrap());
+        assert!(fort.lost > 0, "{fort:?}");
+        assert_eq!(fort.members, Some(1_400 - fort.lost));
+        assert_eq!(inside.iter().sum::<u32>(), 1_400 - fort.lost);
+        // Nobody damages walls on foot, but the fort remembers who it was.
+        let player = day_countries(&app)[0];
+        let state = hold(&mut app).state;
+        assert_eq!((state.walls(), state.attacker), (100, Some(player)));
+        assert!(app.world().get::<Visibility>(figure).is_some());
+    }
+
+    #[test]
+    fn two_units_can_march_out_in_a_turn() {
+        let folder = Folder::new("battle-gate");
+        let mut app = begun_on(&folder, besieged());
+        let march = |app: &mut App, name: &str| {
+            let figure = find(app, name).0;
+            let world = app.world_mut();
+            world.run_system_cached_with(march_out, figure).unwrap();
+            app.update();
+            find(app, name).1
+        };
+        let fort = find(&mut app, FORT).1;
+        let guards = march(&mut app, "800 troops");
+        assert!(!guards.is_inside && guards.can_fight && guards.left == 0.0);
+        let distance = guards.place.distance(fort.place);
+        assert!((GIRTH..GIRTH + 8.0).contains(&distance), "{distance}");
+        assert_eq!(find(&mut app, FORT).1.members, Some(600));
+        march(&mut app, "500 light artillery");
+        assert!(march(&mut app, "100 militia").is_inside);
+        assert!(turns(&app).trouble.is_some());
+        // It is the same after a break.
+        let region = turns(&app).region;
+        app.world_mut().resource_mut::<Next>().0 = Some(Change::Leave);
+        app.update();
+        app.world_mut().resource_mut::<Next>().0 = Some(Change::Begin(region));
+        app.update();
+        app.update();
+        let again = find(&mut app, "800 troops").1;
+        assert!(!again.is_inside && again.place.distance(guards.place) < 0.1);
+        assert_eq!(hold(&mut app).state.marched, 2);
+        assert_eq!(find(&mut app, FORT).1.members, Some(100));
+        // The last ones can follow in the next turn. Nobody is left in the fort then.
+        press_button(&mut app, Order::EndTurn);
+        assert!(march(&mut app, "100 militia").is_inside);
+        press_button(&mut app, Order::EndTurn);
+        assert!(!march(&mut app, "100 militia").is_inside);
+        assert_eq!(find(&mut app, FORT).1.members, Some(0));
+        let all = all_warriors(&mut app);
+        assert!(turns(&app).outcome(all.iter()).is_none());
+        // They are on the map of the world after the battle, where they were at the end.
+        app.world_mut().resource_mut::<Next>().0 = Some(Change::End);
+        app.update();
+        app.update();
+        let day = day(&app);
+        assert!(day.troops.iter().all(|it| it.fort.is_none()));
+        assert_eq!(day.owner_of(region.raw()).unwrap().id, day.countries[1].id);
+    }
+
+    fn all_warriors(app: &mut App) -> Vec<Warrior> {
+        let world = app.world_mut();
+        world.query::<&Warrior>().iter(world).cloned().collect()
+    }
+
+    #[test]
+    fn a_fort_surrenders_with_everybody_inside() {
+        let folder = Folder::new("battle-fort-surrenders");
+        let mut app = begun_on(&folder, besieged());
+        select(&mut app, FORT);
+        press_button(&mut app, Order::Surrender);
+        let all = all_warriors(&mut app);
+        assert!(turns(&app).outcome(all.iter()).is_none());
+        press_button(&mut app, Order::Surrender);
+        let all = all_warriors(&mut app);
+        let inside: Vec<_> = all.iter().filter(|it| it.is_inside).collect();
+        assert!(inside.len() == 3 && inside.iter().all(|it| it.has_surrendered));
+        assert!(turns(&app).outcome(all.iter()).is_some());
+    }
+
     #[test]
     fn a_battle_goes_on_as_it_was() {
         let folder = Folder::new("battle-goes-on");
@@ -2054,6 +2717,8 @@ pub mod tests {
         let info = day.units().next().unwrap();
         let left = |has_acted| {
             let saved = SavedWarrior {
+                is_inside: false,
+                fort: None,
                 unit: info.unit.into(),
                 place: Vec2::ZERO.into(),
                 movement: 10.0,

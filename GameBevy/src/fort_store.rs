@@ -94,11 +94,16 @@ impl Building {
     /// How often all cannons of a fort can shoot with what is in its store. There is no answer if
     /// it has no cannons.
     pub fn rounds_in_store(&self) -> Option<u64> {
-        let [light, medium, heavy] = Gun::ALL.map(|it| self.store.cannons_of(it) as u32);
-        let round = Cannons::new(light, medium, heavy).round();
-        let powder = self.store.gunpowder.checked_div(round.gunpowder)?;
-        Some(powder.min(self.store.cannon_balls.checked_div(round.cannon_balls)?))
+        rounds_in(&self.store)
     }
+}
+
+/// The same for what is in a store.
+pub fn rounds_in(store: &Stock) -> Option<u64> {
+    let [light, medium, heavy] = Gun::ALL.map(|it| store.cannons_of(it) as u32);
+    let round = Cannons::new(light, medium, heavy).round();
+    let powder = store.gunpowder.checked_div(round.gunpowder)?;
+    Some(powder.min(store.cannon_balls.checked_div(round.cannon_balls)?))
 }
 
 impl Day {

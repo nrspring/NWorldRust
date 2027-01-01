@@ -21,7 +21,7 @@ use crate::{ammunition::CREW, ids, troops::TroopKind, units::Means};
 pub const ARM: f32 = 4.0;
 
 /// How much better the chances of those are who are attacked hand-to-hand.
-const DEFENSE: f32 = 1.2;
+pub const DEFENSE: f32 = 1.2;
 
 /// How much of the chances is left against heavy armor, against those behind earthworks, for
 /// riders in front of the stakes of these, and for shots into the woods.
@@ -79,7 +79,7 @@ pub fn shot(kind: TroopKind) -> Option<f32> {
 }
 
 /// How good the chance of each of them is to kill somebody hand-to-hand.
-fn blow(kind: TroopKind) -> f32 {
+pub fn blow(kind: TroopKind) -> f32 {
     match kind {
         TroopKind::Militia => 0.10,
         TroopKind::Troops => 0.20,
@@ -129,11 +129,8 @@ impl Fighter {
 
     /// How many of them can do something in a fight.
     fn strikers(&self, other: &Self, is_defending: bool) -> u32 {
-        // Each cannon only keeps its crew busy.
-        if let Some(cannons) = self.cannons
-            && self.shoots_at(other) == Some(Weapon::Cannon)
-        {
-            return self.members.min(cannons * CREW);
+        if self.shoots_at(other).is_some() {
+            return self.shooters();
         }
         match is_defending && other.charges(self) {
             true => self.members.min(other.members),
@@ -165,31 +162,83 @@ impl Fighter {
                 _ => 1.0,
             };
         }
+        chance * self.against(other, is_shot)
+    }
+
+    /// How much of their chances is left because of what protects the others.
+    pub fn against(&self, other: &Self, is_shot: bool) -> f32 {
+        let mut share = 1.0;
         if other.kind == TroopKind::HeavyCavalry {
-            chance *= ARMOR;
+            share *= ARMOR;
         }
         if other.is_entrenched {
-            chance *= EARTHWORKS;
+            share *= EARTHWORKS;
             if is_rider(self.kind) && !is_shot {
-                chance *= STAKES;
+                share *= STAKES;
             }
         }
         if other.is_in_woods && is_shot {
-            chance *= WOODS;
+            share *= WOODS;
         }
-        chance
+        share
     }
+
+    pub fn is_rider(&self) -> bool {
+        is_rider(self.kind)
+    }
+
+    /// How far they can shoot now, if they can.
+    pub fn range(&self) -> Option<f32> {
+        shot(self.kind).filter(|_| self.volleys > 0 && self.cannons != Some(0))
+    }
+
+    /// How many of them shoot. Each cannon only keeps its crew busy.
+    pub fn shooters(&self) -> u32 {
+        let crews = self.cannons.map(|it| it * CREW);
+        crews.map_or(self.members, |it| it.min(self.members))
+    }
+
+    /// How good the chance of each of them is to kill somebody in the open with a shot, and the
+    /// same for these others, however close they are.
+    pub fn gun_chance(&self) -> f32 {
+        gun(self.kind).map_or(0.0, |it| it.1)
+    }
+
+    pub fn shot_chance(&self, other: &Self) -> f32 {
+        self.gun_chance() * self.against(other, true)
+    }
+}
+
+/// How many of so many people are killed by all who have a chance to do that. Each of them comes with
+/// how good it is. They share their luck.
+pub fn roll(blows: &[(u32, f32)], people: u32, dice: &mut Dice) -> u32 {
+    let luck = 1.0 + LUCK * (2.0 * dice.roll() - 1.0);
+    let hits = blows.iter().map(|(strikers, chance)| {
+        let hits = (0..*strikers).filter(|_| dice.roll() < luck * chance);
+        hits.count() as u32
+    });
+    people.min(hits.sum())
+}
+
+/// How many that is in half of all cases, from the fewest to the most.
+pub fn usually(blows: &[(u32, f32)], people: u32) -> (u32, u32) {
+    let middle: f32 = blows.iter().map(|it| it.0 as f32 * it.1).sum();
+    let [least, most] = [-0.5, 0.5].map(|it| {
+        let hits = middle * (1.0 + it * LUCK);
+        people.min(hits.round() as u32)
+    });
+    (least, most)
 }
 
 /// How many are killed on each side if the first one attacks the other. Both strike at the same
 /// time.
 pub fn fight([own, other]: [&Fighter; 2], dice: &mut Dice) -> [u32; 2] {
     let mut kills = |from: &Fighter, to: &Fighter, is_defending: bool| {
-        let luck = 1.0 + LUCK * (2.0 * dice.roll() - 1.0);
-        let chance = luck * from.chance(to, is_defending);
-        let hits = 0..from.strikers(to, is_defending);
-        let hits = hits.filter(|_| dice.roll() < chance).count();
-        to.members.min(hits as u32)
+        let blow = (
+            from.strikers(to, is_defending),
+            from.chance(to, is_defending),
+        );
+        roll(&[blow], to.members, dice)
     };
     let killed = kills(own, other, false);
     [kills(other, own, true), killed]
@@ -198,12 +247,11 @@ pub fn fight([own, other]: [&Fighter; 2], dice: &mut Dice) -> [u32; 2] {
 /// How many that is in half of all fights, from the fewest to the most.
 pub fn forecast([own, other]: [&Fighter; 2]) -> [(u32, u32); 2] {
     let usual = |from: &Fighter, to: &Fighter, is_defending: bool| {
-        let middle = from.strikers(to, is_defending) as f32 * from.chance(to, is_defending);
-        let [least, most] = [-0.5, 0.5].map(|it| {
-            let hits = middle * (1.0 + it * LUCK);
-            to.members.min(hits.round() as u32)
-        });
-        (least, most)
+        let blow = (
+            from.strikers(to, is_defending),
+            from.chance(to, is_defending),
+        );
+        usually(&[blow], to.members)
     };
     [usual(other, own, true), usual(own, other, false)]
 }

@@ -17,9 +17,10 @@ use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    battle_forts::SavedFort,
     battle_report::Report,
-    day::{Day, Place},
-    ids::{ArmyId, CountryId, SomeId},
+    day::{Claim, Day, Place},
+    ids::{ArmyId, BuildingId, CountryId, SomeId},
     news::{Event, News},
     troops::Troop,
     units::{Info, Unit},
@@ -81,6 +82,12 @@ pub struct SavedWarrior {
     /// Whether they have done anything in the whole battle.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_acted: bool,
+    /// Whether they are in the fort. The fort is there too, with everybody inside as its members.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_inside: bool,
+    /// Only for a fort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fort: Option<SavedFort>,
 }
 
 impl SavedWarrior {
@@ -96,8 +103,9 @@ pub fn rounded(place: Vec2) -> Place {
 }
 
 impl SavedBattle {
-    pub fn warrior(&self, unit: Unit) -> Option<&SavedWarrior> {
-        self.units.iter().find(|it| it.unit == unit.into())
+    pub fn warrior(&self, unit: impl Into<SomeId>) -> Option<&SavedWarrior> {
+        let unit = unit.into();
+        self.units.iter().find(|it| it.unit == unit)
     }
 
     /// Whether nobody has done anything yet, so that it doesn't matter who goes first.
@@ -107,16 +115,17 @@ impl SavedBattle {
     }
 
     /// How many have split off from a unit in this battle.
-    pub fn parts_of(&self, unit: Unit) -> usize {
+    pub fn parts_of(&self, unit: impl Into<SomeId>) -> usize {
+        let unit = unit.into();
         let units = self.units.iter();
-        units.filter(|it| it.part_of == Some(unit.into())).count()
+        units.filter(|it| it.part_of == Some(unit)).count()
     }
 
     /// Whether at least two countries still have somebody in it who can fight.
     fn goes_on(&self, day: &Day) -> bool {
         let is_there = |it: &Info| {
             let can_fight = matches!(it.unit, Unit::Troop(_) | Unit::Ship(_));
-            can_fight && (it.place.is_some() || it.army.is_some())
+            can_fight && (it.place.is_some() || it.army.is_some() || it.fort.is_some())
         };
         let units = day.units().filter(is_there);
         let units = units.filter(|it| self.warrior(it.unit).is_some());
@@ -186,6 +195,8 @@ impl Day {
         let battle = battle.clone();
         let report = Report::new(self, &battle);
         self.use_up_moves(&acted);
+        let fallen = self.fallen_forts(&battle);
+        self.leave_forts(&battle.units);
         self.count_losses(&battle.units);
         for side in report.sides.iter().filter(|it| it.lost() > 0) {
             let lost = Event::BattleLosses {
@@ -196,6 +207,7 @@ impl Day {
             let news = News::new(Some(side.country), lost);
             self.newsreel.push(news.in_region(Some(region)));
         }
+        self.give_forts_away(&battle, fallen);
         self.battle_names.extend(battle.name.clone());
         let winner = match battle.name {
             Some(_) => battle.winner,
@@ -207,6 +219,91 @@ impl Day {
         };
         let news = News::new(winner, over);
         self.newsreel.push(news.in_region(Some(region)));
+    }
+
+    /// Forts are as the battle has left them, and whoever has marched out stands where they were at
+    /// the end.
+    fn leave_forts(&mut self, units: &[SavedWarrior]) {
+        for saved in units {
+            let Some(fort) = &saved.fort else {
+                continue;
+            };
+            let forts = self.buildings.iter_mut();
+            for building in forts.filter(|it| saved.unit == it.id.into()) {
+                (building.worn, building.store) = (fort.worn, fort.store);
+            }
+        }
+        for saved in units.iter().filter(|it| !it.is_inside) {
+            let mut troops = self.troops.iter();
+            let troop = troops.find(|it| saved.unit == it.id.into() && it.fort.is_some());
+            if let Some(unit) = troop.map(|it| Unit::Troop(it.id)) {
+                self.come_out(unit, Some(saved.place.into()));
+            }
+        }
+    }
+
+    /// The forts whose garrison is gone, with the country that has attacked each of them last. That
+    /// isn't so if everybody has marched out, as long as somebody is left of those.
+    fn fallen_forts(&self, battle: &SavedBattle) -> Vec<(BuildingId, CountryId)> {
+        let forts = battle.units.iter().filter(|it| it.is_out());
+        let forts = forts.filter_map(|saved| {
+            let attacker = saved.fort.as_ref()?.attacker?;
+            let mut buildings = self.buildings.iter();
+            let fort = buildings.find(|it| saved.unit == it.id.into())?.id;
+            let troops = self.troops.iter().filter(|it| it.fort == Some(fort));
+            let mut garrison = troops.filter_map(|it| battle.warrior(it.id));
+            let has_left = |it: &SavedWarrior| !it.is_inside && !it.is_out();
+            (garrison.clone().any(|it| it.is_inside) || !garrison.any(has_left))
+                .then_some((fort, attacker))
+        });
+        forts.collect()
+    }
+
+    /// A fort that has fallen goes to the country that has attacked it last, with the region and
+    /// everything that is in its store. They need somebody who is still there for that. Individuals
+    /// who were inside stand in front of it then. If there is a city, the region stays with that,
+    /// and the fort too.
+    fn give_forts_away(&mut self, battle: &SavedBattle, fallen: Vec<(BuildingId, CountryId)>) {
+        let region = battle.region;
+        for (id, attacker) in fallen {
+            let Some(fort) = self.building(id).copied() else {
+                continue;
+            };
+            let from = self.owner_of(region).map(|it| it.id);
+            let is_there = |it: &Troop| {
+                it.country == attacker && battle.warrior(it.id).is_some_and(|it| !it.is_out())
+            };
+            let has_city = self.cities.iter().any(|it| it.region == Some(region));
+            let is_taken = !has_city && self.troops.iter().any(is_there);
+            if is_taken {
+                self.claims.retain(|it| it.region != region);
+                self.claims.push(Claim {
+                    region,
+                    country: attacker,
+                });
+                let people = self.people.iter().filter(|it| it.fort == Some(id));
+                let people: Vec<_> = people.map(|it| Unit::Person(it.id)).collect();
+                for person in people {
+                    self.come_out(person, None);
+                }
+            }
+            let size = fort.size;
+            let (country, event) = match is_taken {
+                true => (Some(attacker), Event::FortTaken { size, from }),
+                false => (from, Event::FortFell { size }),
+            };
+            let news = News::new(country, event).about(fort.id);
+            self.newsreel.push(news.in_region(Some(region)));
+        }
+    }
+
+    /// Says that nothing can be done with a fort while it is in a battle, if that is so.
+    pub fn check_peace(&self, fort: BuildingId) -> Result<(), String> {
+        let mut battles = self.battles.iter().filter(|it| !it.is_resolved);
+        match battles.any(|it| it.warrior(fort).is_some()) {
+            true => Err("This fort is in a battle.".into()),
+            false => Ok(()),
+        }
     }
 
     fn count_losses(&mut self, units: &[SavedWarrior]) {
@@ -289,6 +386,7 @@ impl Day {
 mod tests {
     use super::*;
     use crate::{
+        battle_turns::tests::besieged,
         founding::tests::map,
         ids::TroopId,
         meetings::{
@@ -317,6 +415,8 @@ mod tests {
             has_surrendered: false,
             part_of: None,
             has_acted: false,
+            is_inside: false,
+            fort: None,
         });
         let countries: Vec<_> = day.countries.iter().map(|it| it.id).collect();
         SavedBattle {
@@ -356,6 +456,95 @@ mod tests {
         };
         let events: Vec<_> = day.newsreel.iter().map(|it| &it.event).collect();
         assert!(events.ends_with(&[&Event::BattleBegan, &over]));
+    }
+
+    /// A battle for the fort of the second country, in which everybody inside was killed.
+    fn fallen() -> (Day, SavedBattle) {
+        let day = besieged();
+        let mut battle = battle(&day);
+        let attacker = day.countries[0].id;
+        for saved in &mut battle.units {
+            let troop = day.troops.iter().find(|it| saved.unit == it.id.into());
+            if troop.is_some_and(|it| it.fort.is_some()) {
+                (saved.is_inside, saved.members) = (true, Some(0));
+            }
+        }
+        let fort = SavedWarrior {
+            unit: day.buildings[0].id.into(),
+            members: Some(0),
+            fort: Some(SavedFort {
+                worn: 500,
+                attacker: Some(attacker),
+                ..SavedFort::default()
+            }),
+            ..battle.units[0].clone()
+        };
+        battle.units.push(fort);
+        (day, battle)
+    }
+
+    fn resolve(mut day: Day, battle: SavedBattle) -> Day {
+        day.save_battle(battle);
+        day.end_battle(HERE.unwrap());
+        day
+    }
+
+    #[test]
+    fn a_fort_goes_to_those_who_take_it() {
+        let (day, battle) = fallen();
+        let [player, enemy] = [0, 1].map(|it| day.countries[it].id);
+        let after = resolve(day.clone(), battle.clone());
+        let owner = |day: &Day| day.owner_of(HERE.unwrap()).unwrap().id;
+        assert_eq!(owner(&after), player);
+        // Its walls stay as they are, and nothing is left in its store.
+        let fort = after.buildings[0];
+        assert!(fort.wear().is_out() && fort.store.is_nothing());
+        // Whoever can't fight stands in front of it.
+        let guest = after.people.last().unwrap();
+        assert!(guest.fort.is_none() && guest.place.is_some());
+        let events = after.newsreel.iter().map(|it| &it.event);
+        let taken = Event::FortTaken {
+            size: fort.size,
+            from: Some(enemy),
+        };
+        assert!(events.clone().any(|it| *it == taken));
+
+        // With a city, nothing else changes yet.
+        let mut with_city = day.clone();
+        let (met, _) = met();
+        with_city.cities = met.cities;
+        with_city.cities[0].country = enemy;
+        with_city.claims.clear();
+        let after = resolve(with_city, battle.clone());
+        assert_eq!(owner(&after), enemy);
+        assert!(after.people.last().unwrap().fort.is_some());
+
+        // Nobody takes it if they are all gone too.
+        let mut nobody_left = battle.clone();
+        for saved in &mut nobody_left.units {
+            saved.members = Some(0);
+        }
+        assert_eq!(owner(&resolve(day.clone(), nobody_left)), enemy);
+        // It hasn't fallen if everybody has marched out.
+        let mut outside = battle;
+        for saved in outside.units.iter_mut().filter(|it| it.is_inside) {
+            (saved.is_inside, saved.members) = (false, Some(50));
+        }
+        let after = resolve(day, outside);
+        assert_eq!(owner(&after), enemy);
+        assert!(after.troops.iter().all(|it| it.fort.is_none()));
+    }
+
+    #[test]
+    fn nobody_repairs_a_fort_during_a_battle() {
+        let (mut day, battle) = fallen();
+        let fort = day.buildings[0].id;
+        day.buildings[0].worn = 100;
+        assert_eq!(day.check_peace(fort), Ok(()));
+        day.save_battle(battle);
+        assert!(day.check_peace(fort).is_err());
+        assert!(day.repair_building(fort).is_err());
+        assert!(day.destroy_building(fort).is_err());
     }
 
     #[test]

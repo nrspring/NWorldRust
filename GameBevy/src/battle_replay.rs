@@ -24,7 +24,7 @@ use crate::{
     battle_turns::{Built, Turns, Warrior},
     day::Day,
     dialogs::grouped,
-    ids::SomeId,
+    ids::{CountryId, SomeId},
     replay::{PAUSE, SPEEDS},
     units::{Info, Unit},
     walks::Walk,
@@ -114,6 +114,11 @@ impl Film {
 /// What is different after an order, in words.
 fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
     let mut words = Vec::new();
+    for fort in now.units.iter().filter(|it| it.fort.is_some()) {
+        if let Some(old) = before.warrior(fort.unit) {
+            what_happened_to_fort(old, fort, before, now, &mut words);
+        }
+    }
     let is_splitting = |unit: Unit| now.parts_of(unit) > before.parts_of(unit);
     for warrior in &now.units {
         let mut units = day.units();
@@ -152,6 +157,14 @@ fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
             say("joins in", "join in");
             continue;
         };
+        // The fort does everything for those inside.
+        if warrior.is_inside {
+            continue;
+        }
+        if old.is_inside {
+            say("marches out of the fort", "march out of the fort");
+            continue;
+        }
         if Vec2::from(old.place).distance(warrior.place.into()) > MOVED {
             say("moves", "move");
         }
@@ -189,6 +202,49 @@ fn what_happened(before: &SavedBattle, now: &SavedBattle, day: &Day) -> String {
     words.join("  \u{b7}  ")
 }
 
+/// The same for a fort.
+fn what_happened_to_fort(
+    old: &SavedWarrior,
+    fort: &SavedWarrior,
+    before: &SavedBattle,
+    now: &SavedBattle,
+    words: &mut Vec<String>,
+) {
+    let has_left = |it: &&SavedWarrior| {
+        let before = before.warrior(it.unit);
+        !it.is_inside && before.is_some_and(|it| it.is_inside)
+    };
+    if fort.has_fought && !old.has_fought {
+        words.push("The fort attacks".into());
+    }
+    let lost = old.members.unwrap_or(0);
+    let lost = lost.saturating_sub(fort.members.unwrap_or(0));
+    if lost > 0 && !now.units.iter().any(|it| has_left(&it)) {
+        words.push(format!("The fort loses {}", grouped(lost.into())));
+    }
+    if let (Some(old), Some(fort)) = (&old.fort, &fort.fort)
+        && fort.walls() < old.walls()
+    {
+        words.push(match fort.walls() {
+            0 => "There is a breach in its walls".into(),
+            walls => format!("{walls}% is left of its walls"),
+        });
+    }
+    if fort.has_surrendered && !old.has_surrendered {
+        words.push("Everybody in the fort surrenders".into());
+    }
+}
+
+/// The country that somebody in a battle belongs to. A fort belongs to those inside.
+fn country_in(day: &Day, id: SomeId) -> Option<CountryId> {
+    let unit = day.units().find(|it| id == it.unit.into());
+    let inside = || {
+        day.units()
+            .find(|it| it.fort.is_some_and(|it| id == it.into()))
+    };
+    Some(unit.or_else(inside)?.country)
+}
+
 /// Who has attacked whom when a battle went from one state to the next, and which of them have
 /// shot.
 fn attack_in(before: &SavedBattle, now: &SavedBattle, day: &Day) -> Option<Attack> {
@@ -196,11 +252,7 @@ fn attack_in(before: &SavedBattle, now: &SavedBattle, day: &Day) -> Option<Attac
         let before = before.units.iter().find(|it| it.unit == now.unit)?;
         Some((before, now))
     });
-    let country = |id: SomeId| {
-        day.units()
-            .find(|it| id == it.unit.into())
-            .map(|it| it.country)
-    };
+    let country = |id: SomeId| country_in(day, id);
     let (_, own) = pairs
         .clone()
         .find(|it| it.1.has_fought && !it.0.has_fought)?;
@@ -209,7 +261,10 @@ fn attack_in(before: &SavedBattle, now: &SavedBattle, day: &Day) -> Option<Attac
     };
     let place = Vec2::from(own.place);
     let enemies = pairs.clone().filter(|(before, now)| {
-        !before.is_out() && now.members.is_some() && country(now.unit) != country(own.unit)
+        !before.is_out()
+            && !before.is_inside
+            && now.members.is_some()
+            && country(now.unit) != country(own.unit)
     });
     // If nobody was killed there, and nobody has shot back, it was probably the closest one.
     let (_, other) = enemies.max_by(|a, b| {
@@ -341,7 +396,7 @@ impl Stage<'_, '_> {
                 model.place = warrior.place;
             }
             let mut sides = attack.iter().flatten().enumerate();
-            let side = sides.find(|it| it.1.0 == warrior.unit.into());
+            let side = sides.find(|it| it.1.0 == warrior.unit);
             let saved = state.warrior(warrior.unit);
             if let (Some((number, (_, shoots))), Some(saved)) = (side, saved) {
                 let [before, left] = [warrior.members, saved.members].map(|it| it.unwrap_or(0));
@@ -363,12 +418,20 @@ impl Stage<'_, '_> {
         let there = there.filter(|it| *it.3 != Visibility::Hidden);
         let there: Vec<_> = there.map(|it| (it.0, it.1.place)).collect();
         for (figure, mut warrior, mut model, mut visibility, walk) in &mut self.warriors {
+            if warrior.hold.is_some() {
+                // It always stays there, even if nobody is left in it.
+                if let Some(saved) = state.warrior(warrior.unit) {
+                    let place = warrior.place;
+                    warrior.become_like(saved, place, 0);
+                }
+                continue;
+            }
             let Some(saved) = state.warrior(warrior.unit) else {
                 // They only come later.
                 visibility.set_if_neq(Visibility::Hidden);
                 continue;
             };
-            if saved.is_out() {
+            if saved.is_out() || saved.is_inside {
                 // Those who were just killed are still in the clash.
                 if !fighting.contains(&figure) {
                     visibility.set_if_neq(Visibility::Hidden);
@@ -377,11 +440,17 @@ impl Stage<'_, '_> {
                 warrior.become_like(saved, self.turns.place(saved), parts);
                 continue;
             }
-            let was_there = *visibility != Visibility::Hidden;
+            let (was_there, was_inside) = (*visibility != Visibility::Hidden, warrior.is_inside);
             visibility.set_if_neq(Visibility::Inherited);
             let goal = self.turns.place(saved);
             let has_moved = goal.distance(warrior.place) > MOVED_THERE;
-            if !has_happened || !was_there {
+            if has_happened && was_inside {
+                // They come out of the fort.
+                let walk = Walk::new(vec![warrior.place, goal], Vec::new());
+                let walk = walk.hurried(SPEEDS[film.speed]);
+                model.place = warrior.place;
+                self.commands.entity(figure).insert(walk);
+            } else if !has_happened || !was_there {
                 (model.place, model.lift) = (goal, 0.0);
                 self.commands.entity(figure).remove::<Walk>();
             } else if has_moved {
@@ -480,10 +549,77 @@ fn show_controls(film: Res<Film>, mut labels: Query<(&Label, &mut Text)>) {
 mod tests {
     use super::*;
     use crate::{
+        battle_forts::SavedFort,
+        battle_turns::tests::besieged,
         day::tests::SPOT,
         ids::TroopId,
         meetings::tests::{HERE, met},
     };
+
+    #[test]
+    fn it_says_what_happens_to_a_fort() {
+        let day = besieged();
+        let warrior = |unit: SomeId, members: u32| SavedWarrior {
+            unit,
+            place: SPOT.into(),
+            movement: 10.0,
+            has_fought: false,
+            is_entrenched: false,
+            members: Some(members),
+            volleys: Some(6),
+            cannons: None,
+            has_surrendered: false,
+            part_of: None,
+            has_acted: false,
+            is_inside: false,
+            fort: None,
+        };
+        let units = day.troops.iter().map(|it| SavedWarrior {
+            is_inside: it.fort.is_some(),
+            ..warrior(it.id.into(), it.members)
+        });
+        let fort = SavedWarrior {
+            fort: Some(SavedFort::default()),
+            ..warrior(day.buildings[0].id.into(), 1_400)
+        };
+        let countries: Vec<_> = day.countries.iter().map(|it| it.id).collect();
+        let first = SavedBattle {
+            region: HERE.unwrap(),
+            is_resolved: false,
+            round: 1,
+            attacks: 0,
+            name: None,
+            winner: None,
+            turn: countries[0],
+            countries,
+            scale: 5.0,
+            units: units.chain([fort]).collect(),
+        };
+        // The militia attacks and breaches the walls, then the guards march out, and the others
+        // surrender.
+        let mut second = first.clone();
+        second.units[0].has_fought = true;
+        second.units[3].members = Some(700);
+        second.units[5].members = Some(1_300);
+        second.units[5].fort.as_mut().unwrap().worn = 1_000;
+        let mut third = second.clone();
+        third.units[3].is_inside = false;
+        third.units[5].members = Some(600);
+        let mut fourth = third.clone();
+        for index in [2, 4, 5] {
+            fourth.units[index].has_surrendered = true;
+        }
+        let film = Film::new(vec![first, second, third, fourth], &day).unwrap();
+        let captions: Vec<_> = film.steps[1..].iter().map(|it| it.1.as_str()).collect();
+        let expected = [
+            "The fort loses 100  \u{b7}  There is a breach in its walls  \u{b7}  1,000 militia attack",
+            "700 troops march out of the fort",
+            "Everybody in the fort surrenders",
+        ];
+        assert_eq!(captions, expected);
+        let pair = film.steps[1].2.unwrap().map(|it| it.0);
+        assert_eq!(pair, [day.troops[0].id.into(), day.buildings[0].id.into()]);
+    }
 
     #[test]
     fn it_says_how_many_were_lost() {
@@ -500,6 +636,8 @@ mod tests {
             has_surrendered: false,
             part_of: None,
             has_acted: false,
+            is_inside: false,
+            fort: None,
         });
         let countries: Vec<_> = day.countries.iter().map(|it| it.id).collect();
         let first = SavedBattle {

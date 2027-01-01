@@ -132,6 +132,15 @@ pub enum Event {
         name: String,
         cannons: Cannons,
     },
+    /// A country has taken a fort in a battle, with its region.
+    FortTaken {
+        size: BuildingSize,
+        from: Option<CountryId>,
+    },
+    /// Nobody is left in a fort after a battle, but it stays with its country.
+    FortFell {
+        size: BuildingSize,
+    },
     /// Nothing is left for those inside.
     FortStarved {
         size: BuildingSize,
@@ -515,6 +524,16 @@ impl News {
             Event::CannonsShared { name, cannons } => {
                 let cannons = cannons.in_words();
                 format!("{name} now has {cannons}, after an exchange with the fort{place}")
+            }
+            Event::FortTaken { size, from } => {
+                let (size, from) = (small(size), name_of(*from));
+                format!("{country} takes the {size} fort{place} from {from}")
+            }
+            Event::FortFell { size } => {
+                format!(
+                    "{country} has nobody left in the {} fort{place}",
+                    small(size)
+                )
             }
             Event::FortStarved { size } => {
                 let size = small(size);

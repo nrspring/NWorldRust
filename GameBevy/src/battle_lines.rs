@@ -96,6 +96,8 @@ impl Fighter {
 /// Where everybody would be with enough room, compared to the middle of the battlefield.
 pub struct Formation {
     sides: Vec<Side>,
+    /// How far the front rows are from the middle.
+    pub front: f32,
 }
 
 struct Side {
@@ -124,6 +126,7 @@ impl Formation {
         });
         Self {
             sides: sides.collect(),
+            front,
         }
     }
 

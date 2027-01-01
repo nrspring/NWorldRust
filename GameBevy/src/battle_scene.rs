@@ -2,6 +2,9 @@
 //! world, with everything that is built there, and the units of all sides. The units of an army
 //! are there one by one, each with a figure and a name of its own.
 //!
+//! Those who are in a fort are there too, but nobody can see them. The fort itself is the one that
+//! fights.
+//!
 //! If the battle is at sea, whatever stands on the shores around it is there too.
 //!
 //! All of that is only a picture of the saved game. Nothing in here changes anything in it.
@@ -28,13 +31,14 @@ use crate::{
     alert::{self, Alert},
     battle::ForBattle,
     battle_lines::{Field, Fighter, Formation, ways_out},
-    battle_turns::Warrior,
+    battle_turns::{Warrior, garrison_of},
     buildings, coast,
     coast::Coast,
     colors::CountryColor,
     day::{Building, BuildingKind, City, Day},
     ground, header,
-    meetings::Meeting,
+    ids::BuildingId,
+    meetings::{self, Meeting},
     people::{self, PeopleSigns, color_of, figure_of},
     roads, shores,
     signs::{self, Plate, SPACE, SignMoves, SignParts, Stem},
@@ -77,6 +81,10 @@ const CLOSE_UP: f32 = 2.0;
 /// How far from its place a building can end up, in map pixels, because it would be in the water
 /// there.
 const FARTHEST: i32 = 12;
+
+/// How much further away from where it should be the middle of the battlefield can be than the
+/// closest place for that, if there is a fort, in map pixels.
+const NEAR: f32 = 4.0;
 
 /// How many places are tried for a city on a shore.
 const TRIES: u8 = 5;
@@ -169,6 +177,13 @@ impl Someone {
     }
 }
 
+/// A fort that takes part, with the color of those inside.
+struct Stronghold {
+    id: BuildingId,
+    warrior: Warrior,
+    color: CountryColor,
+}
+
 /// Everything that is there when a battle begins.
 pub struct Scene {
     map: WorldMap,
@@ -178,6 +193,8 @@ pub struct Scene {
     /// a region doesn't have to be on the map.
     colors: Vec<TeamColor>,
     everyone: Vec<Someone>,
+    /// The forts with a garrison, in the battle.
+    forts: Vec<Stronghold>,
     /// What the player sees first, and the direction that is up in the window then, as an angle
     /// clockwise from north.
     view: Shot,
@@ -192,6 +209,15 @@ pub fn units_of<'a>(day: &'a Day, side: &[Unit]) -> Vec<Info<'a>> {
         _ => Vec::from_iter(day.unit(*unit)),
     });
     units.collect()
+}
+
+/// The troops in the fort of a side.
+pub fn garrison<'a>(day: &'a Day, side: &meetings::Side) -> Vec<Info<'a>> {
+    let inside = side.fort.into_iter().flat_map(|it| day.garrison(it));
+    let inside = inside.filter(|it| it.country == side.country);
+    inside
+        .filter(|it| matches!(it.unit, Unit::Troop(_)))
+        .collect()
 }
 
 /// What the player sees at first, so that all of these places are in it.
@@ -268,6 +294,14 @@ fn middle_of(places: &[Vec2]) -> Vec2 {
     sum / places.len().max(1) as f32
 }
 
+/// Those that are closest to a place. If one of them is, the others are only a bit further away.
+fn near(mut places: Vec<Vec2>, wanted: Vec2) -> Vec<Vec2> {
+    let distances = places.iter().map(|it| it.distance(wanted));
+    let farthest = distances.fold(f32::INFINITY, f32::min) + NEAR;
+    places.retain(|it| it.distance(wanted) <= farthest);
+    places
+}
+
 /// The middles of what nobody can stand on, with how far each reaches from there during a battle.
 fn obstacles(day: &Day, map: &WorldMap) -> Vec<(Vec2, f32)> {
     let buildings = day.buildings.iter();
@@ -288,7 +322,18 @@ impl Scene {
         let region = meeting.region;
         let places: Vec<Vec2> = meeting.sides.iter().map(|it| it.place).collect();
         let ways = ways_out(&places);
-        let sides = meeting.sides.iter().map(|it| units_of(day, &it.units));
+        let saved = day.battle_in(region.raw());
+        // Those who have marched out of a fort are where everybody else is.
+        let is_inside = |it: &Info| {
+            saved
+                .and_then(|saved| saved.warrior(it.unit))
+                .is_none_or(|it| it.is_inside)
+        };
+        let sides = meeting.sides.iter().map(|it| {
+            let mut units = units_of(day, &it.units);
+            units.extend(garrison(day, it).into_iter().filter(|it| !is_inside(it)));
+            units
+        });
         let sides: Vec<_> = sides.collect();
         let fighters = sides.iter().map(|side| {
             let fighters = side.iter().map(|it| Fighter::new(day, it));
@@ -300,7 +345,6 @@ impl Scene {
         let there = only_there(day, region, &coast);
         let smallest = Enlargement::new(world, region)?.with_ways(coast.ways.clone());
         // If the battle goes on, the map is as large as before.
-        let saved = day.battle_in(region.raw());
         let smallest = saved
             .and_then(|it| smallest.larger((it.scale / smallest.scale).max(1.0)))
             .unwrap_or(smallest);
@@ -309,6 +353,19 @@ impl Scene {
         let map = enlargement.draw(world);
         let field_day = day_on(there, world, &map, &enlargement);
         let in_the_way = obstacles(&field_day, &map);
+        let fort_of = |side: &meetings::Side| {
+            let mut buildings = field_day.buildings.iter();
+            buildings.find(|it| Some(it.id) == side.fort)
+        };
+        // A fort can't come to the battle, so the battle has to be in front of it.
+        let forts = meeting.sides.iter().zip(&ways);
+        let wanted: Vec<Vec2> = forts
+            .filter_map(|(side, way)| Some(fort_of(side)?.place() - formation.front * *way))
+            .collect();
+        let middles = match wanted.is_empty() {
+            true => middles,
+            false => near(middles, middle_of(&wanted)),
+        };
         let field = |region| Field::new(&map, region, in_the_way.clone());
         // Those who were there before are where they were.
         let before = |info: &Info| {
@@ -319,27 +376,59 @@ impl Scene {
         let before = sides.iter().map(|it| it.iter().map(before).collect());
         let places = field(region).line_up(&formation, &middles, before.collect());
         let ahead = -*ways.first()?;
-        let all_places: Vec<Vec2> = places.iter().flatten().copied().flatten().collect();
+        let all_places = places.iter().flatten().copied().flatten();
+        let forts = meeting.sides.iter().filter_map(fort_of);
+        let all_places: Vec<Vec2> = all_places.chain(forts.map(Building::place)).collect();
 
-        let mut everyone = Vec::new();
-        for ((units, places), way) in sides.iter().zip(places).zip(&ways) {
-            for (number, (info, place)) in units.iter().zip(places).enumerate() {
-                let heading = heading_to(-*way);
-                everyone.extend(place.map(|place| {
-                    let someone = Someone::new(day, info, place, heading);
-                    let saved = saved.and_then(|it| it.warrior(info.unit));
-                    let kind = match info.unit {
-                        Unit::Troop(id) => day.troop(id).map(|it| it.kind),
-                        _ => None,
-                    };
-                    let mut warrior = Warrior::new(info, kind, &someone.sign, place, saved);
-                    warrior.number = number;
-                    Someone {
-                        warrior: Some(warrior),
-                        ..someone
-                    }
-                }));
+        let warrior = |info: &Info, place: Vec2, way: Vec2, number: usize| {
+            let someone = Someone::new(day, info, place, heading_to(-way));
+            let saved = saved.and_then(|it| it.warrior(info.unit));
+            let kind = match info.unit {
+                Unit::Troop(id) => day.troop(id).map(|it| it.kind),
+                _ => None,
+            };
+            let mut warrior = Warrior::new(info, kind, &someone.sign, place, saved);
+            warrior.number = number;
+            Someone {
+                warrior: Some(warrior),
+                ..someone
             }
+        };
+        let mut everyone = Vec::new();
+        let mut forts = Vec::new();
+        for (((side, units), places), way) in
+            meeting.sides.iter().zip(&sides).zip(places).zip(&ways)
+        {
+            for (number, (info, place)) in units.iter().zip(places).enumerate() {
+                everyone.extend(place.map(|it| warrior(info, it, *way, number)));
+            }
+            let Some(fort) = fort_of(side) else {
+                continue;
+            };
+            let inside = garrison(day, side).into_iter().filter(|it| is_inside(it));
+            let inside = (units.len()..).zip(inside).map(|(number, info)| {
+                let mut someone = warrior(&info, fort.place(), *way, number);
+                if let Some(it) = &mut someone.warrior {
+                    it.go_inside(true);
+                }
+                someone
+            });
+            let inside: Vec<_> = inside.collect();
+            let guests = day.garrison(fort.id);
+            let guests = guests.filter(|it| matches!(it.unit, Unit::Person(_)));
+            let guests = guests.map(|it| it.name.to_owned()).collect();
+            let saved = saved.and_then(|it| it.warrior(fort.id));
+            let (country, place) = (side.country, fort.place());
+            let mut stronghold = Warrior::of_fort(fort, country, place, guests, saved);
+            let troops = inside.iter().filter_map(|it| it.warrior.as_ref());
+            stronghold.muster(garrison_of(country, troops));
+            let color = day.country_by(country).map(|it| it.color);
+            forts.push(Stronghold {
+                id: fort.id,
+                warrior: stronghold,
+                color: color.unwrap_or(CountryColor::numbered(9)),
+            });
+            everyone.extend(inside);
         }
 
         // Those on the shores look at the middle of the battle, wherever they are.
@@ -374,6 +463,7 @@ impl Scene {
             colors: colors.collect(),
             day: field_day,
             everyone,
+            forts,
             map,
             enlargement,
         })
@@ -386,6 +476,7 @@ impl Scene {
             day,
             colors,
             everyone,
+            mut forts,
             view,
             heading,
             ..
@@ -411,8 +502,16 @@ impl Scene {
             };
             world.spawn((on_map, sign));
         }
+        // The figures with what the sign over each of them says.
+        let mut signs = Vec::new();
         for (building, color) in day.buildings.iter().zip(colors) {
-            world.spawn(buildings::standing(building, color, CLOSE_UP));
+            let standing = world.spawn(buildings::standing(building, color, CLOSE_UP));
+            let figure = standing.id();
+            if let Some(index) = forts.iter().position(|it| it.id == building.id) {
+                let fort = forts.swap_remove(index);
+                signs.push((figure, fort.warrior.name.clone(), fort.color, false));
+                world.entity_mut(figure).insert((Combatant, fort.warrior));
+            }
         }
         for bridge in &day.bridges {
             world.spawn(Bridge::new(bridge.crossing()));
@@ -438,19 +537,19 @@ impl Scene {
             let figure = figure_of(someone.look, someone.place, someone.color);
             let figure = world.spawn((Combatant, figure)).id();
             if let Some(warrior) = someone.warrior {
+                if warrior.is_inside {
+                    world.entity_mut(figure).insert(Visibility::Hidden);
+                }
                 world.entity_mut(figure).insert(warrior);
             }
-            world.commands().entity(layer).with_children(|layer| {
-                signs::spawn_sign(
-                    layer,
-                    (NameOf(figure), ZIndex::default()),
-                    &someone.sign,
-                    someone.color,
-                    someone.is_cut_off,
-                    alert.clone(),
-                );
-            });
+            signs.push((figure, someone.sign, someone.color, someone.is_cut_off));
         }
+        world.commands().entity(layer).with_children(|layer| {
+            for (figure, sign, color, is_cut_off) in signs {
+                let marker = (NameOf(figure), ZIndex::default());
+                signs::spawn_sign(layer, marker, &sign, color, is_cut_off, alert.clone());
+            }
+        });
         world.flush();
     }
 }
@@ -568,7 +667,9 @@ fn building_place(
     let mut places: Vec<_> = steps.map(IVec2::as_vec2).collect();
     places.sort_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
     let mut places = places.into_iter().map(|it| place + it);
-    places.find(|it| ground::check(map, *it).is_ok())
+    let found = places.find(|it| ground::check(map, *it).is_ok());
+    // Nobody in a fort could fight without it.
+    found.or((building.kind == BuildingKind::Fort).then_some(place))
 }
 
 /// Puts everybody's name over their head, those of the ones behind above those in front.
@@ -652,7 +753,6 @@ mod tests {
         coast::tests::{at_sea, map as shores_map, regions},
         day::{self, RoadEnd, tests::GROUND},
         founding::tests::map,
-        ids::BuildingId,
         meetings::{
             meetings,
             tests::{HERE, met, met_with},

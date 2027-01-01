@@ -63,21 +63,31 @@ pub fn spawn_labels(
 }
 
 fn fill_layer(layer: &mut ChildSpawnerCommands, warrior: &Warrior) {
+    let hold = warrior.hold.as_ref();
+    let walls = hold.map(|it| match it.state.walls() {
+        0 => ("Walls", "Breached".into()),
+        walls => ("Walls", format!("{walls}%")),
+    });
     let rounds = ("Rounds", format!("{} of {}", warrior.volleys, warrior.most));
-    let rounds = warrior.shot.map(|_| rounds);
+    let rounds = match hold {
+        Some(hold) => hold.rounds.map(|it| ("Rounds", it.to_string())),
+        None => warrior.shot.map(|_| rounds),
+    };
     let movement = ("Movement", format!("{} of {}", warrior.left, warrior.all));
     let cannons = warrior.cannons.map(|it| ("Cannons", it.to_string()));
     // The wider one is further up, where there is nothing right next to it.
-    let facts: Vec<_> = rounds
+    let facts: Vec<_> = walls
         .into_iter()
+        .chain(rounds)
         .chain(cannons)
-        .chain([movement])
+        .chain(hold.is_none().then_some(movement))
         .collect();
     let fight = warrior.can_fight.then_some((Order::Fight, "Fight"));
     let entrench = warrior
         .can_entrench
         .then_some((Order::Entrench, "Entrench"));
-    let split = warrior.can_fight.then_some((Order::Split, "Split"));
+    let can_split = warrior.can_fight && hold.is_none();
+    let split = can_split.then_some((Order::Split, "Split"));
     let surrender = warrior.can_fight.then_some((Order::Surrender, "Surrender"));
     let orders = fight
         .into_iter()

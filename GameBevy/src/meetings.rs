@@ -3,7 +3,8 @@
 //!
 //! All countries in the region take part, each on a side of its own. They need somebody who can
 //! fight for that: a troop, an army with one, or a ship. Everybody else whom they have in the
-//! region comes along. Those who are in a fort or in training stay there.
+//! region comes along. A fort fights too if there is a troop in it (`battle_forts.rs`). Those who
+//! are in training stay there.
 
 use std::{collections::BTreeMap, iter};
 
@@ -20,12 +21,12 @@ use world_view_bevy::{
 use crate::{
     battle::{Change, Next, PutAway},
     colors::CountryColor,
-    day::Day,
+    day::{Building, Day},
     flag::small_flag,
     founding::Founding,
     game::Game,
     ground,
-    ids::CountryId,
+    ids::{BuildingId, CountryId},
     people::{PeopleSigns, Somebody},
     signs::{self, Plate, STEM, SignParts, Stem},
     towns::Names,
@@ -81,7 +82,9 @@ pub struct Side {
     pub country: CountryId,
     /// All of its units that are on the map there.
     pub units: Vec<Unit>,
-    /// Where those are on average, as a map position.
+    /// The fort there, if somebody in it can fight for them.
+    pub fort: Option<BuildingId>,
+    /// Where all of that is on average, as a map position.
     pub place: Vec2,
 }
 
@@ -121,10 +124,25 @@ pub fn meetings(day: &Day, map: &WorldMap) -> Vec<Meeting> {
             regions.entry(region.raw()).or_default().push((unit, place));
         }
     }
+    let troops = day.troops.iter();
+    let garrisons = troops.filter_map(|it| {
+        let fort = day.building(it.fort?)?;
+        Some((fort.region, it.country, fort))
+    });
+    let garrisons: Vec<_> = garrisons.collect();
+    for (region, ..) in &garrisons {
+        regions.entry(*region).or_default();
+    }
     let mut found = Vec::new();
     for (region, there) in &regions {
+        let fort_of = |country: CountryId| {
+            let mut forts = garrisons.iter();
+            let fort = forts.find(|it| (it.0, it.1) == (*region, country));
+            fort.map(|it| it.2)
+        };
         let side = |country: CountryId| there.iter().filter(move |it| it.0.country == country);
-        let can_fight = |country| side(country).any(|it| it.0.can_fight(day));
+        let can_fight =
+            |country| fort_of(country).is_some() || side(country).any(|it| it.0.can_fight(day));
         let battle = day.battle_in(*region);
         let is_resolved = battle.is_some_and(|it| it.is_resolved);
         let Some(region) = RegionId::from_raw(*region).filter(|_| !is_resolved) else {
@@ -137,11 +155,14 @@ pub fn meetings(day: &Day, map: &WorldMap) -> Vec<Meeting> {
         let others = others.filter(|it| *it != player && can_fight(*it));
         let player = iter::once(player).filter(|it| can_fight(*it));
         let sides = player.chain(others).map(|country| {
-            let sum: Vec2 = side(country).map(|it| it.1).sum();
+            let fort = fort_of(country);
+            let places = side(country).map(|it| it.1);
+            let places: Vec<Vec2> = places.chain(fort.map(Building::place)).collect();
             Side {
                 country,
                 units: side(country).map(|it| it.0.unit).collect(),
-                place: sum / side(country).count() as f32,
+                fort: fort.map(|it| it.id),
+                place: places.iter().sum::<Vec2>() / places.len() as f32,
             }
         });
         let sides: Vec<_> = sides.collect();
@@ -461,13 +482,19 @@ pub mod tests {
             day.troops.pop();
         };
         assert_eq!(count(&without_guns), 0);
-        // Those in a fort stay there.
+        // Those in a fort fight from there.
         let in_fort = |day: &mut Day| {
             let place = Vec2::new(70.0, 70.0);
             let fort = day.build(BuildingKind::Fort, place, 0.0, HERE.unwrap());
             day.troops[2].fort = Some(fort.unwrap());
         };
-        assert_eq!(count(&in_fort), 0);
+        assert_eq!(count(&in_fort), 1);
+        let mut day = met().0;
+        in_fort(&mut day);
+        let meeting = &meetings(&day, &map)[0];
+        assert!(meeting.sides[1].units.is_empty());
+        assert_eq!(meeting.sides[1].fort, Some(day.buildings[0].id));
+        assert_eq!(meeting.sides[1].place, Vec2::new(70.0, 70.0));
     }
 
     #[test]

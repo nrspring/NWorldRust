@@ -29,12 +29,14 @@ use crate::{
     battle_clash::BattleClashPlugin,
     battle_earthworks::BattleEarthworksPlugin,
     battle_first,
+    battle_garrison::BattleGarrisonPlugin,
     battle_menu::BattleMenuPlugin,
     battle_naming,
     battle_replay::{self, BattleReplayPlugin, Film},
     battle_report::{Report, suggestions},
+    battle_ruins::BattleRuinsPlugin,
     battle_saves::SavedBattle,
-    battle_scene::{BattleScenePlugin, Scene, units_of},
+    battle_scene::{BattleScenePlugin, Scene, garrison, units_of},
     battle_turns::{self, BattleTurnsPlugin, Turns, Warrior},
     cards::Notice,
     colors::CountryColor,
@@ -57,7 +59,7 @@ impl Plugin for BattlePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((MeetingsPlugin, BattleScenePlugin, BattleTurnsPlugin))
             .add_plugins((BattleReplayPlugin, BattleMenuPlugin, BattleEarthworksPlugin))
-            .add_plugins(BattleClashPlugin)
+            .add_plugins((BattleClashPlugin, BattleGarrisonPlugin, BattleRuinsPlugin))
             .init_resource::<Next>()
             // Nothing else looks at the map at that time.
             .add_systems(First, change)
@@ -368,7 +370,9 @@ struct StrengthOf(CountryId);
 /// Keeps that up to date while people are killed.
 fn show_strengths(warriors: Query<&Warrior>, mut texts: Query<(&StrengthOf, &mut Text)>) {
     for (StrengthOf(country), mut text) in &mut texts {
+        // The fort counts everybody inside.
         let own = warriors.iter().filter(|it| it.country == *country);
+        let own = own.filter(|it| !it.is_inside);
         let there = own.filter(|it| !it.is_out());
         let count = there.map(|it| it.members.unwrap_or(1)).sum();
         text.set_if_neq(Text(people(count)));
@@ -399,7 +403,8 @@ impl Bar {
         let place = place_name(day, region, middle);
         let side = |side: &meetings::Side| {
             let country = day.country_by(side.country);
-            let units = units_of(day, &side.units);
+            let mut units = units_of(day, &side.units);
+            units.extend(garrison(day, side));
             Side {
                 country: side.country,
                 name: country.map_or(String::new(), |it| it.name.clone()),

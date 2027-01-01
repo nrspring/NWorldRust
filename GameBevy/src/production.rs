@@ -218,6 +218,7 @@ impl Day {
     /// Says why the player can't have anything done in a building, if that is so.
     pub fn check_free(&self, building: &Building) -> Result<(), String> {
         self.check_region(Some(building.region))?;
+        self.check_peace(building.id)?;
         let noun = building.kind.noun();
         if self.owner_of(building.region).is_none() {
             return Err(format!("This {noun} belongs to nobody."));

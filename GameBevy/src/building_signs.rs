@@ -2,6 +2,7 @@
 //! (`pins.rs`). Above that, there can be something else, as long as it isn't too far away: What is
 //! offline has a spinning red triangle, and what is busy says what it is making and how long that
 //! still takes. A fort says how many are inside, and also has a triangle while it can't be resupplied.
+//! If nothing is left of its walls, it is breached until somebody repairs it.
 
 use bevy::{ecs::system::SystemParam, prelude::*, text::LineBreak};
 use world_view_bevy::{
@@ -11,7 +12,7 @@ use world_view_bevy::{
     markers::Markers,
     models::{Model, Shape},
     sight::{height_at, is_behind_land},
-    widgets::{BRASS, INK, MUTED, PAPER, WithTheMap, bold, text},
+    widgets::{BRASS, INK, MUTED, PAPER, WARNING, WithTheMap, bold, text},
 };
 
 use crate::{
@@ -86,6 +87,7 @@ enum Message {
         inside: String,
         /// Whether there is a triangle as well.
         is_alert: bool,
+        is_breached: bool,
     },
     Busy {
         /// For example "Troops" and "3 days".
@@ -124,12 +126,14 @@ fn garrisons(day: &Day) -> impl Iterator<Item = (BuildingId, Message)> {
     let buildings = day.buildings.iter();
     let forts = buildings.filter(|it| it.kind == BuildingKind::Fort);
     forts.filter_map(|fort| {
-        let is_alert = fort.shortage.is_some() || fort.wear().is_out();
+        let is_breached = fort.wear().is_out();
+        let is_alert = fort.shortage.is_some() || is_breached;
         let message = match day.count_garrison(fort.id) {
-            0 => is_alert.then_some(Message::Alert)?,
+            0 if !is_breached => is_alert.then_some(Message::Alert)?,
             inside => Message::Garrison {
                 inside: grouped(inside.into()),
                 is_alert,
+                is_breached,
             },
         };
         Some((fort.id, message))
@@ -210,14 +214,22 @@ fn spawn_message(anchor: &mut ChildSpawnerCommands, message: &Message, alert: Ha
     let above = (Above, Plate, node, Pickable::IGNORE);
     anchor.spawn(above).with_children(|above| match message {
         Message::Alert => _ = above.spawn(alert::icon(alert)),
-        Message::Garrison { inside, is_alert } => {
+        Message::Garrison {
+            inside,
+            is_alert,
+            is_breached,
+        } => {
             if *is_alert {
                 above.spawn(alert::icon(alert));
             }
-            let words = ("Garrison", inside.as_str());
-            above
-                .spawn(plate())
-                .with_children(|it| spawn_words(it, words));
+            above.spawn(plate()).with_children(|plate| {
+                if *is_breached {
+                    plate.spawn((bold("Breached", 12.0, WARNING), Pickable::IGNORE));
+                }
+                if inside != "0" {
+                    spawn_words(plate, ("Garrison", inside));
+                }
+            });
         }
         Message::Busy { what, left, share } => {
             above.spawn(plate()).with_children(|plate| {
@@ -606,5 +618,12 @@ mod tests {
         change(&mut app, &|day| day.set_fort_cut_off(id, false));
         assert_eq!(signs(&mut app), words);
         assert!(alerts(&mut app) <= before);
+        // Everybody can see when there is nothing left of its walls.
+        change(&mut app, &|day| {
+            day.buildings[0].worn = 10_000;
+            Ok(())
+        });
+        let words = ["Breached", "Garrison", "1,000"].map(str::to_owned);
+        assert_eq!(signs(&mut app), [(id, words.to_vec())]);
     }
 }

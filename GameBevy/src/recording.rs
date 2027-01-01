@@ -770,6 +770,8 @@ mod tests {
                         has_surrendered: false,
                         part_of: None,
                         has_acted: false,
+                        is_inside: false,
+                        fort: None,
                     })
                     .to_vec(),
             };

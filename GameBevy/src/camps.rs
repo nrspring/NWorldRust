@@ -139,7 +139,7 @@ pub fn ashore(map: &WorldMap, day: &Day, place: Vec2, means: Means) -> Option<Ve
 
 /// All directions, beginning with the one that something faces. That is an angle clockwise from
 /// north.
-fn around(heading: f32) -> Vec<Vec2> {
+pub fn around(heading: f32) -> Vec<Vec2> {
     let steps = (0..DIRECTIONS as i32).map(|it| if it % 2 == 0 { it / 2 } else { -(it + 1) / 2 });
     let angles = steps.map(|it| heading + TAU * it as f32 / DIRECTIONS as f32);
     angles.map(|it| Vec2::new(it.sin(), -it.cos())).collect()

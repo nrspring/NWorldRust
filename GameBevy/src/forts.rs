@@ -164,7 +164,7 @@ impl Day {
         Ok(())
     }
 
-    fn come_out(&mut self, unit: Unit, place: Option<Vec2>) {
+    pub fn come_out(&mut self, unit: Unit, place: Option<Vec2>) {
         self.set_fort(unit, None);
         for person in &mut self.people {
             if Unit::Person(person.id) == unit {
@@ -204,6 +204,7 @@ impl Day {
             shortage,
             ..
         } = *self.fort(id)?;
+        self.check_peace(id)?;
         if shortage.is_some() == cut_off {
             return Ok(());
         }

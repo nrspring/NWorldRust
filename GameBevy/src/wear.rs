@@ -33,6 +33,14 @@ pub struct Wear {
 }
 
 impl Wear {
+    /// That of a building that is as old as this.
+    pub fn of_building(worn: u32) -> Self {
+        Self {
+            gone: worn,
+            life: BUILDING,
+        }
+    }
+
     /// Whether it is of no use anymore.
     pub fn is_out(self) -> bool {
         self.left() == 0
@@ -84,10 +92,7 @@ impl Road {
 
 impl Building {
     pub fn wear(&self) -> Wear {
-        Wear {
-            gone: self.worn,
-            life: BUILDING,
-        }
+        Wear::of_building(self.worn)
     }
 }
 
@@ -157,6 +162,7 @@ impl Day {
         let building = self.building(id).ok_or("There is no such building.")?;
         let (kind, region) = (building.kind, building.region);
         self.check_region(Some(region))?;
+        self.check_peace(id)?;
         for building in self.buildings.iter_mut().filter(|it| it.id == id) {
             building.worn = 0;
         }
@@ -181,7 +187,10 @@ impl Day {
                 road.worn = 0;
             }
         }
-        for building in &mut self.buildings {
+        let busy = self.buildings.iter().map(|it| it.id);
+        let busy: HashSet<_> = busy.filter(|it| self.check_peace(*it).is_err()).collect();
+        let buildings = self.buildings.iter_mut();
+        for building in buildings.filter(|it| !busy.contains(&it.id)) {
             if ours.contains(&building.region) && building.wear().is_worn() {
                 building.worn = 0;
             }
