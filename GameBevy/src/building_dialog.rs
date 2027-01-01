@@ -246,7 +246,10 @@ pub fn open(
 fn whose(building: &crate::day::Building, owner: Option<&Country>) -> String {
     match owner {
         Some(owner) if building.holder.is_some() => {
-            format!("Belongs to {}, who has taken it in a battle.", owner.name)
+            format!(
+                "Belongs to {}, who holds it. The region doesn't.",
+                owner.name
+            )
         }
         Some(owner) => format!("Belongs to {}, like the region around it.", owner.name),
         None => "Belongs to nobody, because nobody owns the region around it yet.".into(),

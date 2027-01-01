@@ -541,6 +541,10 @@ mod tests {
         after.people.last_mut().unwrap().place = Some(fort.place().into());
         let error = after.enter_fort(guest, fort.id, HERE).unwrap_err();
         assert!(error.starts_with("This fort belongs to"), "{error}");
+        // With the city, the fort is like any other for them.
+        let mut given = after.clone();
+        given.assign_city(given.cities[0].id, player).unwrap();
+        assert_eq!((owner(&given), given.buildings[0].holder), (player, None));
         // Without the city, the region goes to whoever holds the fort.
         let city = after.cities[0].id;
         after.destroy_city(city).unwrap();

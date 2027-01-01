@@ -268,8 +268,9 @@ pub struct Building {
     /// The cannons and the ammunition of a fort (`fort_store.rs`).
     #[serde(default, skip_serializing_if = "Stock::is_nothing")]
     pub store: Stock,
-    /// Who has taken a fort in a battle while the region around it stays with a city of somebody
-    /// else. Every other building belongs to whoever owns its region.
+    /// Who holds a fort while the region around it belongs to a city of somebody else, because they
+    /// have taken it in a battle, or have held out in it. Every other building belongs to whoever
+    /// owns its region.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<CountryId>,
 }
@@ -737,12 +738,23 @@ impl Day {
         Ok(())
     }
 
-    /// Gives a city to a country, and its region with it.
+    /// Gives a city to a country, and its region with it. A fort with troops of somebody else stays
+    /// with them.
     pub fn assign_city(&mut self, id: CityId, country: CountryId) -> Result<(), String> {
         self.country_by(country).ok_or(NO_COUNTRY)?;
         let city = self.cities.iter_mut().find(|it| it.id == id);
         let city = city.ok_or(NO_CITY)?;
         let from = mem::replace(&mut city.country, country);
+        // The troops of others in a fort there hold out, so it stays with them. One that the new
+        // country holds already is like any other again.
+        let region = city.region;
+        let forts = self.buildings.iter_mut();
+        for fort in forts.filter(|it| Some(it.region) == region && it.kind == BuildingKind::Fort) {
+            let mut garrison = self.troops.iter().filter(|it| it.fort == Some(fort.id));
+            let holder = fort.holder.or_else(|| garrison.next().map(|it| it.country));
+            fort.holder = holder.filter(|it| *it != country);
+        }
+        let city = self.cities.iter().find(|it| it.id == id).ok_or(NO_CITY)?;
         if from != country {
             let name = city.name.clone();
             let news = News::new(Some(country), Event::CityChangedCountry { name, from });

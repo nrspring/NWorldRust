@@ -293,6 +293,39 @@ pub mod tests {
         (day, fort, militia)
     }
 
+    #[test]
+    fn the_garrison_holds_out_when_the_city_changes_hands() {
+        let (mut day, fort, militia) = with_fort(200);
+        let region = GROUND.region;
+        day.enter_fort(Unit::Troop(militia), fort, region).unwrap();
+        let old = day.player.unwrap();
+        day.found_country("Borduria", CountryColor::numbered(0))
+            .unwrap();
+        let new = day.player.unwrap();
+        let city = day.cities[0].id;
+        let mut give = |country| {
+            let before = day.clone();
+            day.assign_city(city, country).unwrap();
+            turn_out(&before, &mut day);
+            let holder = day.owner_of_building(&day.buildings[0]).unwrap().id;
+            (holder, day.buildings[0].holder, day.troops[0].fort)
+        };
+        assert_eq!(give(new), (old, Some(old), Some(fort)));
+        // It is like any other fort again when the city comes back.
+        assert_eq!(give(old), (old, None, Some(fort)));
+    }
+
+    #[test]
+    fn an_empty_fort_goes_with_the_city() {
+        let (mut day, ..) = with_fort(200);
+        day.found_country("Borduria", CountryColor::numbered(0))
+            .unwrap();
+        let new = day.player.unwrap();
+        day.assign_city(day.cities[0].id, new).unwrap();
+        assert_eq!(day.owner_of_building(&day.buildings[0]).unwrap().id, new);
+        assert_eq!(day.buildings[0].holder, None);
+    }
+
     fn last(day: &Day, count: usize) -> Vec<String> {
         let news = &day.newsreel[day.newsreel.len() - count..];
         news.iter().map(|it| it.headline(day)).collect()
@@ -470,7 +503,7 @@ pub mod tests {
         assert_eq!(last(game.day(), 1), [&*lost]);
         assert_eq!(game.day().newsreel.last().unwrap().region, GROUND.region);
 
-        // It goes with the region, but not those who are inside.
+        // Those inside hold out when the city changes hands.
         enter(&mut game);
         game.change(|day| {
             let aldoria = day.player.unwrap();
@@ -480,8 +513,8 @@ pub mod tests {
             day.assign_city(day.cities[0].id, borduria)
         })
         .unwrap();
-        assert_eq!(game.day().count_garrison(fort), 0);
-        assert_eq!(last(game.day(), 1), [&*lost]);
-        assert!(game.day().building(fort).is_some());
+        assert_eq!(game.day().count_garrison(fort), 100);
+        let holder = game.day().building(fort).unwrap().holder;
+        assert_eq!(holder, game.day().player);
     }
 }
