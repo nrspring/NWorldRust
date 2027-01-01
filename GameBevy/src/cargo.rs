@@ -199,15 +199,13 @@ impl Day {
             Unit::Troop(id) => {
                 for troop in self.troops.iter_mut().filter(|it| it.id == id) {
                     (troop.ship, troop.moves) = (ship, 0.0);
-                    // Whoever gets away by sea isn't cut off anymore.
-                    troop.cut_off = false;
                     troop.place = place.map_or(troop.place, Into::into);
                 }
             }
             Unit::Army(id) => {
                 let mut now = None;
                 for army in self.armies.iter_mut().filter(|it| it.id == id) {
-                    (army.ship, army.cut_off) = (ship, false);
+                    army.ship = ship;
                     now = Some(place.unwrap_or(army.place.into()));
                 }
                 if let Some(now) = now {
@@ -367,12 +365,16 @@ pub mod tests {
         let warship = why(|day| day.ships.last_mut().unwrap().kind = ShipKind::Frigate);
         assert_eq!(warship, "Aurora is no transport.");
         assert!(day.check_boarding(ship, ship).is_err());
-        // A ship is a way out for those who can't be resupplied.
+        // On board, it is about the ship. What the player has said about the troop stays as it is.
         let mut saved = day.clone();
         saved.troops.last_mut().unwrap().cut_off = true;
         assert!(saved.unit(gunners).unwrap().is_cut_off);
         saved.board(gunners, ship).unwrap();
         assert!(!saved.unit(gunners).unwrap().is_cut_off);
+        let mut landed = saved.next();
+        sail(&mut landed, ship, FAR);
+        landed.land(gunners, FAR - 4.0 * Vec2::X, Some(1)).unwrap();
+        assert!(landed.unit(gunners).unwrap().is_cut_off);
         // That is no use if the ship can't be resupplied itself. It isn't damaged by that.
         saved.set_ship_cut_off(ship, true).unwrap();
         assert!(saved.unit(gunners).unwrap().is_cut_off);
