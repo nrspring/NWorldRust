@@ -116,6 +116,17 @@ pub enum Event {
     FortResupplied {
         size: BuildingSize,
     },
+    /// The player has changed what is in the store of a fort. This is all of it.
+    FortStored {
+        size: BuildingSize,
+        stock: Stock,
+    },
+    /// A troop has taken ammunition from the fort that it is in, or given it some. It has so many
+    /// rounds now.
+    RoundsShared {
+        name: String,
+        rounds: u32,
+    },
     /// Nothing is left for those inside.
     FortStarved {
         size: BuildingSize,
@@ -475,6 +486,23 @@ impl News {
             }
             Event::FortResupplied { size } => {
                 format!("The {} fort{place} can be resupplied again", small(size))
+            }
+            Event::FortStored { size, stock } if stock.is_nothing() => {
+                format!(
+                    "{country} empties the store of the {} fort{place}",
+                    small(size)
+                )
+            }
+            Event::FortStored { size, stock } => {
+                let (size, stock) = (small(size), stock.in_words());
+                format!("{country} equips the {size} fort{place} with {stock}")
+            }
+            Event::RoundsShared { name, rounds: 0 } => {
+                format!("{name} gives all of its ammunition to the fort{place}")
+            }
+            Event::RoundsShared { name, rounds } => {
+                let rounds = counted(*rounds as usize, "round");
+                format!("{name} now has {rounds}, with the store of the fort{place}")
             }
             Event::FortStarved { size } => {
                 let size = small(size);

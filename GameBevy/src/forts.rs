@@ -285,7 +285,7 @@ pub mod tests {
     const FORT: Vec2 = Vec2::new(30.0, 70.0);
 
     /// A day with a fort, and a militia of this size that could go into it.
-    fn with_fort(members: u32) -> (Day, BuildingId, TroopId) {
+    pub fn with_fort(members: u32) -> (Day, BuildingId, TroopId) {
         let (mut day, militia) = with_militia(members);
         let region = GROUND.region.unwrap();
         let fort = day.build(BuildingKind::Fort, FORT, 0.0, region).unwrap();

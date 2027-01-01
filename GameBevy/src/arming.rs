@@ -440,6 +440,12 @@ impl Day {
             return;
         };
         let news = News::new(Some(info.country), event(info.name.to_owned())).about(unit);
+        self.replace_news(news);
+    }
+
+    /// Adds something to the newsreel that takes the place of what it has said about the same
+    /// before.
+    pub fn replace_news(&mut self, news: News) {
         let kind = mem::discriminant(&news.event);
         let is_same =
             |it: &News| it.subject == news.subject && mem::discriminant(&it.event) == kind;

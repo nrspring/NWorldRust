@@ -11,7 +11,7 @@ use world_view_bevy::{
 
 use crate::{
     arming::{Gun, is_in},
-    arming_part::{Change, is_useful, spawn_row},
+    arming_part::{Change, is_useful, spawn_row, watch},
     camps,
     cards::{Notice, column},
     cargo::REACH,
@@ -176,7 +176,7 @@ fn spawn_freight(part: &mut ChildSpawnerCommands, day: &Day, unit: Unit) {
                 gun.space()
             );
         }
-        spawn_row(part, gun, amount, |step| {
+        let change_for = |step| {
             let change = Change {
                 unit,
                 is_freight: true,
@@ -184,7 +184,8 @@ fn spawn_freight(part: &mut ChildSpawnerCommands, day: &Day, unit: Unit) {
                 step,
             };
             port.is_ok().then(|| (change, is_useful(&change, day)))
-        });
+        };
+        spawn_row(part, gun.name(), amount, change_for, watch);
     }
     let words = match port {
         Ok(()) => "Warships next to this transport can take them, even far from a shipyard.".into(),

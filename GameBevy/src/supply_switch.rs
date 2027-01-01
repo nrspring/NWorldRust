@@ -64,8 +64,8 @@ pub fn spawn_supply_switch(dialog: &mut ChildSpawnerCommands, day: &Day, subject
              it loses 5 to 10 percent of its members each day."
         }
         _ => {
-            "While this is off, those inside get no ammunition and live on the supplies. When \
-             nothing is left, each troop loses 5 to 10 percent of its members each day."
+            "While this is off, it gets no cannons or ammunition, and those inside live on the \
+             supplies. When nothing is left, each troop loses 5 to 10 percent of its members each day."
         }
     };
     dialog.spawn(part).with_children(|part| {

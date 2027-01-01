@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// How many cannons come or go with a click: one for each side of the ship.
-const PAIR: u32 = 2;
+pub const PAIR: u32 = 2;
 
 /// The same for those that a transport carries.
 const CRATES: u32 = 10;
@@ -56,7 +56,8 @@ impl Change {
         };
         let few = if self.is_freight { CRATES } else { PAIR };
         let [now, most] = [cannons, most].map(|it| it.of(self.gun));
-        [now, most, self.step.after(now, most, few)]
+        let after = self.step.after(now.into(), most.into(), few.into());
+        [now, most, after as u32]
     }
 }
 
@@ -81,7 +82,7 @@ impl Step {
     }
 
     /// How many there are after it.
-    fn after(self, count: u32, most: u32, few: u32) -> u32 {
+    pub fn after(self, count: u64, most: u64, few: u64) -> u64 {
         match self {
             Self::None => 0,
             Self::Less => count.saturating_sub(few),
@@ -131,7 +132,7 @@ fn show_part(game: Res<Game>, part: Single<(Entity, Ref<Part>)>, mut commands: C
                 };
                 amount += &format!("  \u{b7}  {} {place}", grouped(left));
             }
-            spawn_row(part, gun, amount, |step| {
+            let change_for = |step| {
                 let change = Change {
                     unit,
                     is_freight: false,
@@ -141,7 +142,8 @@ fn show_part(game: Res<Game>, part: Single<(Entity, Ref<Part>)>, mut commands: C
                 let [count, _, after] = change.counts(day);
                 let is_possible = depot.is_ok() && after != count && (after < count || left > 0);
                 is_ours.then_some((change, is_possible))
-            });
+            };
+            spawn_row(part, gun.name(), amount, change_for, watch);
         }
         let words = match depot {
             _ if !is_ours => return,
@@ -161,13 +163,20 @@ fn show_part(game: Res<Game>, part: Single<(Entity, Ref<Part>)>, mut commands: C
     });
 }
 
-/// A row for cannons of a size. For each button, `change_for` says what it does and whether that is
-/// possible. There can also be no buttons.
-pub fn spawn_row(
+/// Lets a button of a ship do what it says.
+pub fn watch(button: &mut EntityCommands) {
+    button.observe(use_button);
+}
+
+/// A row for something that the player can have more or less of. For each button, `change_for` says
+/// what it does and whether that is possible, and `watch` lets it do that. There can also be no
+/// buttons.
+pub fn spawn_row<T: Component>(
     part: &mut ChildSpawnerCommands,
-    gun: Gun,
+    name: &str,
     amount: String,
-    change_for: impl Fn(Step) -> Option<(Change, bool)>,
+    change_for: impl Fn(Step) -> Option<(T, bool)>,
+    watch: impl Fn(&mut EntityCommands),
 ) {
     let row = Node {
         flex_shrink: 0.0,
@@ -179,7 +188,7 @@ pub fn spawn_row(
     };
     part.spawn(row).with_children(|row| {
         row.spawn(column(1.0)).with_children(|words| {
-            words.spawn(text(gun.name(), 14.0, PAPER));
+            words.spawn(text(name, 14.0, PAPER));
             words.spawn(text(amount, 13.0, MUTED));
         });
         let buttons = Node {
@@ -187,10 +196,13 @@ pub fn spawn_row(
             ..default()
         };
         row.spawn(buttons).with_children(|buttons| {
-            for (change, is_possible) in Step::ALL.into_iter().filter_map(change_for) {
+            for step in Step::ALL {
+                let Some((change, is_possible)) = change_for(step) else {
+                    continue;
+                };
                 let mut pill = buttons.spawn((change, pill_button()));
-                pill.with_child(text(change.step.name(), 13.0, PAPER))
-                    .observe(use_button);
+                pill.with_child(text(step.name(), 13.0, PAPER));
+                watch(&mut pill);
                 if !is_possible {
                     pill.insert(InteractionDisabled);
                 }

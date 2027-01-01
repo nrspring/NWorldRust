@@ -30,6 +30,10 @@ pub struct Stock {
 impl Stock {
     pub const NOTHING: Self = Self::filled(0);
 
+    pub fn is_nothing(&self) -> bool {
+        *self == Self::NOTHING
+    }
+
     /// What a new country has. Like the number of settlers, this is large while the game is being
     /// made.
     pub const START: Self = Self {

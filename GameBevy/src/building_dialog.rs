@@ -29,6 +29,7 @@ use crate::{
     news::counted,
     orders::{self, OrdersPlugin},
     stock::Stock,
+    store_part::{self, StorePartPlugin},
     subject::Subject,
     supply, supply_switch, tiles,
 };
@@ -56,7 +57,12 @@ pub struct BuildingDialogPlugin;
 impl Plugin for BuildingDialogPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Pictures>()
-            .add_plugins((OrdersPlugin, GarrisonPlugin, FactoryPartPlugin))
+            .add_plugins((
+                OrdersPlugin,
+                GarrisonPlugin,
+                StorePartPlugin,
+                FactoryPartPlugin,
+            ))
             .add_systems(
                 Update,
                 (show_state, show_condition)
@@ -189,6 +195,7 @@ pub fn open(
             .with_children(|list| {
                 if building.kind == BuildingKind::Fort {
                     garrison::spawn_garrison(list, id);
+                    store_part::spawn_store(list, id);
                     supply_switch::spawn_supply_switch(list, day, Subject::Building(id));
                 } else if building.kind.is_military() {
                     orders::spawn_orders(list, id);

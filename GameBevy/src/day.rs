@@ -265,6 +265,9 @@ pub struct Building {
     /// Of all buildings, only a fort can be without new supplies. Files call it a siege.
     #[serde(default, rename = "siege", skip_serializing_if = "Option::is_none")]
     pub shortage: Option<Shortage>,
+    /// The cannons and the ammunition of a fort (`fort_store.rs`).
+    #[serde(default, skip_serializing_if = "Stock::is_nothing")]
+    pub store: Stock,
 }
 
 impl Building {
@@ -935,6 +938,7 @@ impl Day {
             worn: 0,
             making: Making::default(),
             shortage: None,
+            store: Stock::NOTHING,
         });
         Ok(id)
     }
