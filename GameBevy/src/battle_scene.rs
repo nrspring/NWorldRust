@@ -456,7 +456,7 @@ impl Scene {
             }
         }
         let buildings = field_day.buildings.iter();
-        let colors = buildings.map(|it| buildings::color_in(day, Some(it.region)));
+        let colors = buildings.map(|it| buildings::color_of(day, it));
         Some(Self {
             view: wider_view(&all_places, &others, ahead),
             heading: heading_to(ahead),

@@ -204,6 +204,7 @@ impl Day {
             shortage,
             ..
         } = *self.fort(id)?;
+        let owner = self.owner_of_building(self.fort(id)?).map(|it| it.id);
         self.check_peace(id)?;
         if shortage.is_some() == cut_off {
             return Ok(());
@@ -215,7 +216,6 @@ impl Day {
             true => Event::FortCutOff { size },
             false => Event::FortResupplied { size },
         };
-        let owner = self.owner_of(region).map(|it| it.id);
         let news = News::new(owner, event).about(id);
         self.newsreel.push(news.in_region(Some(region)));
         Ok(())
@@ -233,7 +233,7 @@ impl Day {
             let eaten = eaten + inside.min(left);
             self.buildings[index].shortage = Some(Shortage { eaten });
             if left > 0 && inside >= left {
-                let owner = self.owner_of(fort.region).map(|it| it.id);
+                let owner = self.owner_of_building(&fort).map(|it| it.id);
                 let event = Event::FortStarved { size: fort.size };
                 let news = News::new(owner, event).about(fort.id);
                 self.newsreel.push(news.in_region(Some(fort.region)));
@@ -248,7 +248,7 @@ pub fn turn_out(before: &Day, day: &mut Day) {
     let is_out = |unit: &Info| {
         unit.fort.is_some_and(|fort| {
             let fort = day.building(fort);
-            let owner = fort.and_then(|it| day.owner_of(it.region));
+            let owner = fort.and_then(|it| day.owner_of_building(it));
             owner.is_none_or(|it| it.id != unit.country)
         })
     };

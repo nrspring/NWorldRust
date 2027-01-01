@@ -115,7 +115,7 @@ fn spawn_title(part: &mut ChildSpawnerCommands, words: &str) {
 /// The rows for some of what is in the store, and why the player can't change it.
 fn spawn_goods(part: &mut ChildSpawnerCommands, day: &Day, fort: &Building, goods: &[Good]) {
     let most = fort_store::most(fort.size);
-    let owner = day.owner_of(fort.region);
+    let owner = day.owner_of_building(fort);
     let ours = owner.filter(|it| Some(it.id) == day.player);
     let result = day.check_store(fort.id, goods[0]);
     for good in goods.iter().copied().filter(|it| it.of(most) > 0) {

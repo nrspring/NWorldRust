@@ -116,7 +116,7 @@ impl Day {
         if fort.shortage.is_some() {
             return Err("This fort can't be resupplied at the moment.".into());
         }
-        let owner = self.owner_of(fort.region);
+        let owner = self.owner_of_building(fort);
         let owner = owner.ok_or("This fort belongs to nobody.")?;
         let result = match good {
             Good::Cannon(_) => supply::check_way(self, owner, fort.region),

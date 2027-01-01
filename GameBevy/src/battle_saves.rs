@@ -259,28 +259,33 @@ impl Day {
         forts.collect()
     }
 
-    /// A fort that has fallen goes to the country that has attacked it last, with the region and
-    /// everything that is in its store. They need somebody who is still there for that. Individuals
-    /// who were inside stand in front of it then. If there is a city, the region stays with that,
-    /// and the fort too.
+    /// A fort that has fallen goes to the country that has attacked it last, with everything that is
+    /// in its store. They need somebody who is still there for that. Individuals who were inside
+    /// stand in front of it then. The region goes with it, unless there is a city, which keeps that.
     fn give_forts_away(&mut self, battle: &SavedBattle, fallen: Vec<(BuildingId, CountryId)>) {
         let region = battle.region;
         for (id, attacker) in fallen {
             let Some(fort) = self.building(id).copied() else {
                 continue;
             };
-            let from = self.owner_of(region).map(|it| it.id);
+            let from = self.owner_of_building(&fort).map(|it| it.id);
             let is_there = |it: &Troop| {
                 it.country == attacker && battle.warrior(it.id).is_some_and(|it| !it.is_out())
             };
             let has_city = self.cities.iter().any(|it| it.region == Some(region));
-            let is_taken = !has_city && self.troops.iter().any(is_there);
+            let is_taken = self.troops.iter().any(is_there);
             if is_taken {
-                self.claims.retain(|it| it.region != region);
-                self.claims.push(Claim {
-                    region,
-                    country: attacker,
-                });
+                if !has_city {
+                    self.claims.retain(|it| it.region != region);
+                    self.claims.push(Claim {
+                        region,
+                        country: attacker,
+                    });
+                }
+                let is_foreign = self.owner_of(region).is_none_or(|it| it.id != attacker);
+                for building in self.buildings.iter_mut().filter(|it| it.id == id) {
+                    building.holder = is_foreign.then_some(attacker);
+                }
                 let people = self.people.iter().filter(|it| it.fort == Some(id));
                 let people: Vec<_> = people.map(|it| Unit::Person(it.id)).collect();
                 for person in people {
@@ -509,15 +514,55 @@ mod tests {
         };
         assert!(events.clone().any(|it| *it == taken));
 
-        // With a city, nothing else changes yet.
+        // With a city of somebody else, only the fort changes hands.
         let mut with_city = day.clone();
         let (met, _) = met();
         with_city.cities = met.cities;
         with_city.cities[0].country = enemy;
         with_city.claims.clear();
-        let after = resolve(with_city, battle.clone());
+        let mut after = resolve(with_city.clone(), battle.clone());
         assert_eq!(owner(&after), enemy);
-        assert!(after.people.last().unwrap().fort.is_some());
+        let fort = after.buildings[0];
+        let holder = |day: &Day| day.owner_of_building(&day.buildings[0]).unwrap().id;
+        assert_eq!((holder(&after), fort.holder), (player, Some(player)));
+        assert!(after.people.last().unwrap().fort.is_none());
+        // Those who have taken it can move in, and stay there.
+        after.buildings[0].worn = 0;
+        after.choose_country(player).unwrap();
+        let leader = Unit::Person(after.people[0].id);
+        after.people[0].place = Some(fort.place().into());
+        after.enter_fort(leader, fort.id, HERE).unwrap();
+        let before = after.clone();
+        crate::forts::turn_out(&before, &mut after);
+        assert_eq!(after.people[0].fort, Some(fort.id));
+        // The others can't.
+        after.choose_country(enemy).unwrap();
+        let guest = Unit::Person(after.people.last().unwrap().id);
+        after.people.last_mut().unwrap().place = Some(fort.place().into());
+        let error = after.enter_fort(guest, fort.id, HERE).unwrap_err();
+        assert!(error.starts_with("This fort belongs to"), "{error}");
+        // Without the city, the region goes to whoever holds the fort.
+        let city = after.cities[0].id;
+        after.destroy_city(city).unwrap();
+        assert_eq!((owner(&after), after.buildings[0].holder), (player, None));
+        // Taking it back makes it like any other again.
+        let mut back = with_city;
+        back.buildings[0].holder = Some(player);
+        let mut retaken = battle.clone();
+        retaken
+            .units
+            .last_mut()
+            .unwrap()
+            .fort
+            .as_mut()
+            .unwrap()
+            .attacker = Some(enemy);
+        // One of theirs is still there outside.
+        let mut inside = retaken.units.iter_mut().filter(|it| it.is_inside);
+        let relief = inside.next().unwrap();
+        (relief.is_inside, relief.members) = (false, Some(50));
+        let after = resolve(back, retaken);
+        assert_eq!(after.buildings[0].holder, None);
 
         // Nobody takes it if they are all gone too.
         let mut nobody_left = battle.clone();

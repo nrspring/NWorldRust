@@ -371,7 +371,7 @@ fn question_about(target: Target, day: &Day) -> Option<(String, String, Option<C
                 }
                 None => words,
             };
-            let owner = day.owner_of(building.region);
+            let owner = day.owner_of_building(building);
             let color = owner.map(|it| it.color);
             let question = format!("Destroy this {}?", building.kind.noun());
             Some((question, words, color))

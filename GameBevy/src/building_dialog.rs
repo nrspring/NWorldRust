@@ -156,7 +156,7 @@ pub fn open(
     let Some(building) = day.building(id) else {
         return;
     };
-    let owner = day.owner_of(building.region);
+    let owner = day.owner_of_building(building);
     let pictures = pictures.0.iter().filter(|it| it.0 == building.kind);
     let is_yard = building.kind == BuildingKind::Shipyard;
     let sizes = building.kind.sizes().len();
@@ -186,7 +186,7 @@ pub fn open(
     };
     spawn_dialog(&mut commands, BuildingDialog(id), size, |card| {
         spawn_heading(card, owner.map(|it| it.color), building.kind.name());
-        card.spawn((text(whose(owner), 13.0, MUTED), below.clone()));
+        card.spawn((text(whose(building, owner), 13.0, MUTED), below.clone()));
         for line in [Line::Online, Line::Condition] {
             card.spawn((line, text("", 13.0, MUTED), below.clone()));
         }
@@ -243,8 +243,11 @@ pub fn open(
 }
 
 /// Says why it belongs to a country, because that isn't always the one that has built it.
-fn whose(owner: Option<&Country>) -> String {
+fn whose(building: &crate::day::Building, owner: Option<&Country>) -> String {
     match owner {
+        Some(owner) if building.holder.is_some() => {
+            format!("Belongs to {}, who has taken it in a battle.", owner.name)
+        }
         Some(owner) => format!("Belongs to {}, like the region around it.", owner.name),
         None => "Belongs to nobody, because nobody owns the region around it yet.".into(),
     }
@@ -321,7 +324,7 @@ fn show_condition(
         };
         (words.0, color.0) = shown.unwrap_or((String::new(), MUTED));
     }
-    let can_repair = wear.is_worn() && day.check_region(Some(building.region)).is_ok();
+    let can_repair = wear.is_worn() && day.check_owner(building).is_ok();
     button.display = match can_repair {
         true => Display::Flex,
         false => Display::None,
@@ -394,7 +397,7 @@ fn show_state(
     if !dialog.is_added() {
         return;
     }
-    match day.check_region(Some(building.region)) {
+    match day.check_owner(building) {
         Ok(()) if building.kind == BuildingKind::Shipyard => {}
         Ok(()) => focus.set(button, FocusCause::Navigated),
         Err(why) => {

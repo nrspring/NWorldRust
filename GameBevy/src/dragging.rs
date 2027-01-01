@@ -175,7 +175,7 @@ fn has_use(day: &Day, unit: Unit) -> bool {
         return is_ours && has_transport && day.army(id).is_some_and(|it| !it.at_sea);
     }
     let is_our_fort = |it: &Building| {
-        it.kind == BuildingKind::Fort && day.owner_of(it.region).map(|it| it.id) == day.player
+        it.kind == BuildingKind::Fort && day.owner_of_building(it).map(|it| it.id) == day.player
     };
     is_ours && (can_learn || has_army || has_transport || day.buildings.iter().any(is_our_fort))
 }

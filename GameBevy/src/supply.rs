@@ -208,7 +208,7 @@ pub fn report(before: &Day, day: &mut Day) {
             // It isn't news that a new one is offline. The dialog has said so.
             None => continue,
         };
-        let owner = day.owner_of(region).map(|it| it.id);
+        let owner = day.owner_of_building(&building).map(|it| it.id);
         let news = News::new(owner, event).about(id);
         day.newsreel.push(news.in_region(Some(region)));
     }

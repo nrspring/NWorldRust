@@ -132,7 +132,7 @@ pub enum Event {
         name: String,
         cannons: Cannons,
     },
-    /// A country has taken a fort in a battle, with its region.
+    /// A country has taken a fort in a battle. It takes the region with it, unless a city keeps that.
     FortTaken {
         size: BuildingSize,
         from: Option<CountryId>,

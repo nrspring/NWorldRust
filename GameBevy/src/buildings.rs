@@ -200,6 +200,14 @@ fn model_of(building: &Building) -> Model {
 }
 
 /// The color of whoever owns a region.
+/// The color of the country that a building belongs to.
+pub fn color_of(day: &Day, building: &Building) -> TeamColor {
+    match day.owner_of_building(building) {
+        Some(owner) => TeamColor(owner.color.into()),
+        None => color_in(day, Some(building.region)),
+    }
+}
+
 pub fn color_in(day: &Day, region: Option<u16>) -> TeamColor {
     let owner = region.and_then(|it| day.owner_of(it));
     TeamColor(owner.map_or(NOBODY, |it| it.color.into()))
@@ -234,7 +242,7 @@ fn show_structures(
     for (entity, Structure(id), model, color) in &structures {
         let is_same = day
             .building(*id)
-            .is_some_and(|it| *model == model_of(it) && *color == color_in(day, Some(it.region)));
+            .is_some_and(|it| *model == model_of(it) && *color == color_of(day, it));
         match is_same {
             true => there.push(*id),
             false => commands.entity(entity).despawn(),
@@ -242,7 +250,7 @@ fn show_structures(
     }
     let missing = day.buildings.iter().filter(|it| !there.contains(&it.id));
     for building in missing {
-        let color = color_in(day, Some(building.region));
+        let color = color_of(day, building);
         commands.spawn((Structure(building.id), standing(building, color, 1.0)));
     }
 }

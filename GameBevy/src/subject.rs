@@ -77,7 +77,7 @@ impl Subject {
                 let size = ("Size", building.size.name().into());
                 About {
                     name: building.kind.name(),
-                    country: day.owner_of(building.region),
+                    country: day.owner_of_building(building),
                     facts: first.into_iter().chain([size]).collect(),
                     trouble,
                     short_of: None,

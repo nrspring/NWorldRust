@@ -153,7 +153,7 @@ impl Day {
         Worn {
             paths: roads(RoadKind::Path),
             roads: roads(RoadKind::Paved),
-            buildings: buildings.filter(|it| is_ours(it.region)).count(),
+            buildings: buildings.filter(|it| self.check_owner(it).is_ok()).count(),
         }
     }
 
@@ -161,7 +161,7 @@ impl Day {
     pub fn repair_building(&mut self, id: BuildingId) -> Result<(), String> {
         let building = self.building(id).ok_or("There is no such building.")?;
         let (kind, region) = (building.kind, building.region);
-        self.check_region(Some(region))?;
+        self.check_owner(building)?;
         self.check_peace(id)?;
         for building in self.buildings.iter_mut().filter(|it| it.id == id) {
             building.worn = 0;
@@ -178,7 +178,6 @@ impl Day {
             return Err("Nothing has to be repaired.".into());
         }
         let regions = self.roads.iter().map(|it| it.region);
-        let regions = regions.chain(self.buildings.iter().map(|it| it.region));
         let ours: HashSet<u16> = regions
             .filter(|it| self.check_region(Some(*it)).is_ok())
             .collect();
@@ -187,11 +186,12 @@ impl Day {
                 road.worn = 0;
             }
         }
-        let busy = self.buildings.iter().map(|it| it.id);
-        let busy: HashSet<_> = busy.filter(|it| self.check_peace(*it).is_err()).collect();
-        let buildings = self.buildings.iter_mut();
-        for building in buildings.filter(|it| !busy.contains(&it.id)) {
-            if ours.contains(&building.region) && building.wear().is_worn() {
+        let can_repair =
+            |it: &&Building| self.check_owner(it).is_ok() && self.check_peace(it.id).is_ok();
+        let buildings = self.buildings.iter().filter(can_repair);
+        let mended: HashSet<_> = buildings.map(|it| it.id).collect();
+        for building in &mut self.buildings {
+            if mended.contains(&building.id) && building.wear().is_worn() {
                 building.worn = 0;
             }
         }

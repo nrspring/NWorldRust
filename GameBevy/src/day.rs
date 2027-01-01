@@ -268,6 +268,10 @@ pub struct Building {
     /// The cannons and the ammunition of a fort (`fort_store.rs`).
     #[serde(default, skip_serializing_if = "Stock::is_nothing")]
     pub store: Stock,
+    /// Who has taken a fort in a battle while the region around it stays with a city of somebody
+    /// else. Every other building belongs to whoever owns its region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<CountryId>,
 }
 
 impl Building {
@@ -613,6 +617,25 @@ impl Day {
         self.country_by(country.or(claim.map(|it| it.country))?)
     }
 
+    /// The country that a building belongs to.
+    pub fn owner_of_building(&self, building: &Building) -> Option<&Country> {
+        let holder = building.holder.and_then(|it| self.country_by(it));
+        holder.or_else(|| self.owner_of(building.region))
+    }
+
+    /// Says why the player's country can't use a building, if that is so.
+    pub fn check_owner(&self, building: &Building) -> Result<(), String> {
+        let owner = self.owner_of_building(building);
+        let Some(owner) = owner.filter(|it| Some(it.id) != self.player) else {
+            return Ok(());
+        };
+        let what = match building.holder {
+            Some(_) => building.kind.noun(),
+            None => "region".into(),
+        };
+        Err(format!("This {what} belongs to {}.", owner.name))
+    }
+
     /// What the player has called a region, if they have.
     pub fn region_name(&self, region: u16) -> Option<&str> {
         let named = self.region_names.iter().find(|it| it.region == region);
@@ -939,6 +962,7 @@ impl Day {
             making: Making::default(),
             shortage: None,
             store: Stock::NOTHING,
+            holder: None,
         });
         Ok(id)
     }
@@ -953,7 +977,7 @@ impl Day {
             shortage,
             ..
         } = *self.building(id).ok_or(NO_BUILDING)?;
-        self.check_region(Some(region))?;
+        self.check_owner(self.building(id).ok_or(NO_BUILDING)?)?;
         self.check_peace(id)?;
         if shortage.is_some() {
             return Err("It can't be upgraded while it can't be resupplied.".into());
@@ -1018,6 +1042,11 @@ impl Day {
         self.newsreel.push(news.about(id).in_region(region));
         self.cities.retain(|it| it.id != id);
         if let Some(region) = region.filter(|it| self.owner_of(*it).is_none()) {
+            // Without the city, the region goes to whoever holds a fort in it.
+            let forts = self.buildings.iter_mut();
+            let mut held = forts.filter(|it| it.region == region && it.holder.is_some());
+            let holder = held.next().and_then(|it| it.holder.take());
+            let country = holder.unwrap_or(country);
             self.claims.push(Claim { region, country });
         }
         Ok(())
@@ -1029,7 +1058,7 @@ impl Day {
         let Building {
             kind, size, region, ..
         } = building;
-        self.check_region(Some(region))?;
+        self.check_owner(&building)?;
         self.check_peace(id)?;
         self.buildings.retain(|it| it.id != id);
         let news = News::new(self.player, Event::BuildingDestroyed { kind, size });

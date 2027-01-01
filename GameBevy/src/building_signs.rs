@@ -18,7 +18,7 @@ use world_view_bevy::{
 use crate::{
     alert::{self, Alert},
     battle::PutAway,
-    buildings::{Structure, color_in},
+    buildings::{Structure, color_of},
     cards::column,
     day::{Building, BuildingKind, BuildingSize, Day},
     dialogs::grouped,
@@ -113,7 +113,7 @@ fn find_signs(game: Res<Game>, mut signs: ResMut<Signs>) {
         let sign = Sign {
             kind: building.kind,
             size: building.size,
-            color: color_in(day, Some(building.region)).0,
+            color: color_of(day, building).0,
             message: message.map(|it| it.1.clone()).or_else(alert),
         };
         (building.id, sign)
@@ -463,7 +463,7 @@ mod tests {
             signs.map(|it| (it.kind, it.size, it.color)).collect()
         };
         let owned = |app: &App, index: usize| Color::from(day(app).countries[index].color);
-        let nobody = color_in(day(&app), None).0;
+        let nobody = crate::buildings::color_in(day(&app), None).0;
         let small = BuildingSize::Small;
         let expected = [
             (BuildingKind::Sawmill, small, owned(&app, 0)),
