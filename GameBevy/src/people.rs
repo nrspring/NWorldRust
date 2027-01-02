@@ -3,6 +3,8 @@
 //! When the cursor is on one of the figures, it says who that is and what they are. On a name that
 //! several of them share, it lists them. `formations.rs` has the other figures of an army.
 
+use std::collections::{HashMap, HashSet};
+
 use bevy::{ecs::system::SystemParam, prelude::*, text::LineBreak};
 use world_view_bevy::widgets::WithTheMap;
 use world_view_bevy::{
@@ -28,6 +30,7 @@ use crate::{
     flag::{Cloth, small_flag},
     formations::{Companion, FormationsPlugin},
     game::Game,
+    ids::CountryId,
     radial::{Selected, Taken},
     signs::{self, CutOffIcon, Plate, STEM, Stem, Words, free_bottom, show_cut_off},
     subject::Subject,
@@ -399,6 +402,16 @@ fn put_away(
     taken.0.clear();
 }
 
+/// What the names over units are made of. Finding that out takes a while when there are a lot of
+/// them, so it only happens again when something is different.
+#[derive(Default)]
+struct Known {
+    /// The country of every unit.
+    countries: HashMap<Unit, CountryId>,
+    /// The crowds that there were in the last frame, by the unit that leads each of them.
+    crowds: HashMap<Unit, Crowd>,
+}
+
 /// Puts everybody's name over their head, those of the ones behind above those in front, so that
 /// all can be read.
 fn show_signs(
@@ -411,7 +424,7 @@ fn show_signs(
     layer: Single<(Entity, &Layer)>,
     mut anchors: Query<(
         Entity,
-        &Anchor,
+        Ref<Anchor>,
         &Children,
         &mut UiTransform,
         &mut Visibility,
@@ -422,10 +435,13 @@ fn show_signs(
     mut icons: Query<&mut Node, (With<CutOffIcon>, Without<Stem>)>,
     mut words: Query<&mut Text, With<Words>>,
     mut cloths: Query<&mut Cloth>,
-    (mut taken, mut crowds): (ResMut<PeopleSigns>, ResMut<Crowds>),
+    (mut taken, mut crowds, mut known): (ResMut<PeopleSigns>, ResMut<Crowds>, Local<Known>),
     mut commands: Commands,
 ) {
     let day = game.day();
+    if game.is_changed() {
+        known.countries = day.units().map(|it| (it.unit, it.country)).collect();
+    }
     let eye = viewpoint.eye();
     let place = |(who, model, shape): (Unit, &Model, &Shape)| {
         let pose = Pose::new(model, shape, &viewpoint, &map);
@@ -458,7 +474,7 @@ fn show_signs(
     covered.extend(&labels.0);
     // The one that is selected has its name in the labels around it.
     let candidates = seen.iter().filter_map(|&(unit, [_, head], _, range)| {
-        let country = day.unit(unit)?.country;
+        let country = *known.countries.get(&unit)?;
         let is_selected = selected.0 == Some(Subject::Unit(unit));
         (!is_selected).then_some(Candidate {
             unit,
@@ -470,17 +486,35 @@ fn show_signs(
     let all: Vec<Crowd> = crowds::gather(candidates.collect());
     let shared = all.iter().filter(|it| it.units.len() > 1).cloned();
     crowds.set_if_neq(Crowds(shared.collect()));
-    let leader_of = |unit: Unit| all.iter().find(|it| it.units.first() == Some(&unit));
-    let mut names = Vec::new();
+    let all = all
+        .into_iter()
+        .filter_map(|it| Some((*it.units.first()?, it)));
+    let all: HashMap<Unit, Crowd> = all.collect();
+    let on_map: HashSet<Unit> = figures.first.iter().map(|it| it.0.0).collect();
+    let mut names = HashMap::new();
 
-    for (anchor, Anchor(id), parts, _, mut visibility) in &mut anchors {
-        let unit = day.unit(*id);
-        let Some(unit) = unit.filter(|_| figures.first_of(*id).is_some()) else {
+    for (anchor, who, parts, _, mut visibility) in &mut anchors {
+        let id = who.0;
+        if !known.countries.contains_key(&id) || !on_map.contains(&id) {
             commands.entity(anchor).despawn();
+            continue;
+        }
+        let crowd = all.get(&id);
+        // Those without a crowd of their own are in another one, or have no name from there.
+        if crowd.is_none() {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+        let plate = parts.iter().find_map(|it| plates.get(it).ok());
+        let size = plate.map(|it| it.size() * it.inverse_scale_factor());
+        names.insert(id, (anchor, size));
+        let is_same = crowd == known.crowds.get(&id);
+        if is_same && !who.is_added() && !game.is_changed() {
+            continue;
+        }
+        let Some(unit) = day.unit(id) else {
             continue;
         };
         let color = color_of(day, &unit);
-        let crowd = leader_of(*id);
         // Without a name of their own at the moment, it is kept as it would be.
         let says = match crowd {
             Some(crowd) => crowds::words(day, crowd),
@@ -503,23 +537,13 @@ fn show_signs(
                 show_cut_off(&mut icon, is_cut_off);
             }
         }
-        // Those without a crowd of their own are in another one, or have no name from there.
-        if crowd.is_none() {
-            visibility.set_if_neq(Visibility::Hidden);
-        }
-        let plate = parts.iter().find_map(|it| plates.get(it).ok());
-        names.push((
-            *id,
-            anchor,
-            plate.map(|it| it.size() * it.inverse_scale_factor()),
-        ));
     }
 
     for (id, [_, head], ..) in &seen {
-        if leader_of(*id).is_none() && selected.0 != Some(Subject::Unit(*id)) {
+        if !all.contains_key(id) && selected.0 != Some(Subject::Unit(*id)) {
             continue;
         }
-        let Some((_, anchor, Some(size))) = names.iter().find(|it| it.0 == *id) else {
+        let Some((anchor, Some(size))) = names.get(id) else {
             continue;
         };
         let Ok((_, _, parts, mut transform, mut visibility)) = anchors.get_mut(*anchor) else {
@@ -557,7 +581,7 @@ fn show_signs(
 
     let (layer, Layer(alert)) = *layer;
     for (who, ..) in &figures.first {
-        if names.iter().any(|it| it.0 == who.0) {
+        if names.contains_key(&who.0) {
             continue;
         }
         let Some(unit) = day.unit(who.0) else {
@@ -576,6 +600,7 @@ fn show_signs(
             );
         });
     }
+    known.crowds = all;
 }
 
 #[cfg(test)]

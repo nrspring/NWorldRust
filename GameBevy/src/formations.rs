@@ -3,6 +3,8 @@
 //! no room for one of them, such as on a bridge or in the water, it isn't there. A fleet only has
 //! the one in front, which is its largest ship.
 
+use std::collections::HashMap;
+
 use bevy::prelude::*;
 use world_view_bevy::{
     Step,
@@ -119,9 +121,15 @@ fn follow(
     leaders: Query<(&Somebody, &Model, &Shape), Without<Companion>>,
     mut companions: Query<(&mut Companion, &mut Model, &mut Visibility, &mut Room)>,
 ) {
+    let leaders: HashMap<_, _> = leaders
+        .iter()
+        .filter_map(|(who, model, shape)| match who.0 {
+            Unit::Army(army) => Some((army, (model, shape))),
+            _ => None,
+        })
+        .collect();
     for (mut who, mut model, mut visibility, mut room) in &mut companions {
-        let army = Unit::Army(who.army);
-        let Some((_, leader, shape)) = leaders.iter().find(|it| it.0.0 == army) else {
+        let Some(&(leader, shape)) = leaders.get(&who.army) else {
             who.has_room = false;
             visibility.set_if_neq(Visibility::Hidden);
             continue;

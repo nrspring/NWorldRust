@@ -18,7 +18,10 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     pbr::{Material, MaterialPlugin},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::{
+        render_resource::{AsBindGroup, ShaderType},
+        storage::ShaderBuffer,
+    },
     shader::{ShaderRef, load_shader_library},
     window::PrimaryWindow,
 };
@@ -36,6 +39,7 @@ use crate::{
     range_view::RangePicture,
     region::{RegionKind, RegionMap},
     region_view::{OwnerPicture, RegionView},
+    shared::buffer_with,
     sky::{Air, linear, linear_color, shader_path},
     topography::Topography,
 };
@@ -88,7 +92,7 @@ impl Plugin for SurfacePlugin {
 
 /// The same as in `land.wesl`.
 #[derive(Clone, Copy, PartialEq, ShaderType)]
-struct Look {
+pub(crate) struct Look {
     air: Air,
     sun: Vec3,
     shade: f32,
@@ -239,8 +243,9 @@ impl OnMap for Surface {
 /// What a shader for `T` gets to know about the map. `land.wesl` has the names for it.
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 pub struct LandMaterial<T: OnMap> {
-    #[uniform(0)]
-    look: Look,
+    /// This is a `Look`.
+    #[storage(0, read_only)]
+    look: Handle<ShaderBuffer>,
     #[texture(1)]
     #[sampler(2)]
     colors: Handle<Image>,
@@ -345,7 +350,7 @@ fn tile_mesh() -> Mesh {
 }
 
 /// Keeps the material for something up to date with the pictures, the air and the brush.
-pub fn show_look<T: OnMap>(
+pub(crate) fn show_look<T: OnMap>(
     map: Res<WorldMap>,
     pictures: Res<MapPictures>,
     viewpoint: Res<Viewpoint>,
@@ -355,6 +360,8 @@ pub fn show_look<T: OnMap>(
     topography: Res<Topography>,
     mut current: ResMut<MaterialFor<T>>,
     mut materials: ResMut<Assets<LandMaterial<T>>>,
+    mut shown: Local<Option<(Look, Handle<ShaderBuffer>)>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     let regions = (pictures.drawn_regions(), &*region_view);
     let look = Look::new(
@@ -366,8 +373,24 @@ pub fn show_look<T: OnMap>(
         &topography,
         range.area,
     );
+    let shared = match &mut *shown {
+        Some((before, shared)) => {
+            if *before != look
+                && let Some(mut buffer) = buffers.get_mut(&*shared)
+            {
+                *buffer = buffer_with(&look);
+                *before = look;
+            }
+            shared.clone()
+        }
+        None => {
+            let shared = buffers.add(buffer_with(&look));
+            *shown = Some((look, shared.clone()));
+            shared
+        }
+    };
     let is_up_to_date = materials.get(&current.0).is_some_and(|material| {
-        material.look == look
+        material.look == shared
             && material.colors == pictures.colors
             && material.ground == pictures.ground
             && material.fresh == pictures.fresh
@@ -380,7 +403,7 @@ pub fn show_look<T: OnMap>(
         return;
     }
     let material = LandMaterial {
-        look,
+        look: shared,
         colors: pictures.colors.clone(),
         ground: pictures.ground.clone(),
         fresh: pictures.fresh.clone(),

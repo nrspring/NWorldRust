@@ -21,7 +21,6 @@ use bevy::{
 };
 
 use crate::{
-    camera::Viewpoint,
     city_ground::Roof,
     city_plan::{Building, Kind},
     city_site::Quad,
@@ -254,7 +253,6 @@ impl CityModels {
         &mut self,
         building: &Building,
         biome: Biome,
-        viewpoint: &Viewpoint,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<ModelMaterial>,
     ) -> Option<(Aabb, Dressed)> {
@@ -270,7 +268,7 @@ impl CityModels {
             let snow = if dress.is_snowy { 1.0 } else { 0.0 };
             ModelMaterial {
                 base: piece.material.clone(),
-                extension: Outside::new(viewpoint, snow),
+                extension: Outside::new(snow),
             }
         };
         let pieces = original.pieces.iter().map(|piece| {
@@ -299,18 +297,14 @@ impl CityModels {
     }
 
     /// The material for simple shapes.
-    pub fn plain(
-        &mut self,
-        viewpoint: &Viewpoint,
-        materials: &mut Assets<ModelMaterial>,
-    ) -> Handle<ModelMaterial> {
+    pub fn plain(&mut self, materials: &mut Assets<ModelMaterial>) -> Handle<ModelMaterial> {
         let add = || {
             materials.add(ModelMaterial {
                 base: StandardMaterial {
                     perceptual_roughness: 0.85,
                     ..default()
                 },
-                extension: Outside::new(viewpoint, 0.0),
+                extension: Outside::new(0.0),
             })
         };
         self.plain.get_or_insert_with(add).clone()

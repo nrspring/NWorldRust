@@ -31,6 +31,10 @@ debug = 0
 [profile.dev.package."*"]
 opt-level = 1
 
+# A world with a lot in it needs this to run smoothly. More than that hardly makes a difference.
+[profile.dev.package.game_bevy]
+opt-level = 1
+
 # Generating land, opening maps and drawing them take far too long without this.
 [profile.dev.package.world_generator_bevy]
 opt-level = 2

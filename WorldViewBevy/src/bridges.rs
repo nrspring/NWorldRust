@@ -175,7 +175,6 @@ fn load_bridge_models(
 pub fn build_bridges(
     mut bridges: ResMut<Bridges>,
     mut models: ResMut<BridgeModels>,
-    viewpoint: Res<Viewpoint>,
     map: Res<WorldMap>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ModelMaterial>>,
@@ -233,7 +232,7 @@ pub fn build_bridges(
             let material = known.or_insert_with(|| {
                 materials.add(ModelMaterial {
                     base: piece.material.clone(),
-                    extension: Outside::new(&viewpoint, 0.0),
+                    extension: Outside::new(0.0),
                 })
             });
             commands.spawn((

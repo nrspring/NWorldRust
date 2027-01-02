@@ -325,13 +325,7 @@ fn draw_cities(
                 continue;
             };
             let place = place_of(&building, &shape, &map);
-            let dressed = models.dress(
-                &building,
-                city.biome,
-                &viewpoint,
-                &mut meshes,
-                &mut materials,
-            );
+            let dressed = models.dress(&building, city.biome, &mut meshes, &mut materials);
             let Some((bounds, dressed)) = dressed else {
                 continue;
             };
@@ -359,7 +353,7 @@ fn draw_cities(
             let shapes = commands.spawn((
                 ChildOf(entity),
                 Mesh3d(meshes.add(shapes.into_mesh())),
-                MeshMaterial3d(models.plain(&viewpoint, &mut materials)),
+                MeshMaterial3d(models.plain(&mut materials)),
                 Transform::from_translation(origin),
             ));
             drawn.shapes = Some(shapes.id());

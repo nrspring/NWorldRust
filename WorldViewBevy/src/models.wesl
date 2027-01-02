@@ -15,11 +15,11 @@ struct Outdoors {
     shade: f32,
     /// What shows of the ground in things that mirror it.
     ground: vec3<f32>,
-    /// How much snow lies on it.
-    snow: f32,
 }
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> outdoors: Outdoors;
+/// How much snow lies on it.
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> snow_on_it: f32;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> outdoors: Outdoors;
 
 /// How much light from the sky gets to what faces down, compared to what faces up.
 const BELOW: f32 = 0.55;
@@ -59,7 +59,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var base = alpha_discard(material.flags, material.alpha_cutoff, material.base_color);
     let up = normalize(input.N);
     // Snow doesn't stay on what is too steep.
-    let snow = outdoors.snow * smoothstep(0.35, 0.65, up.y);
+    let snow = snow_on_it * smoothstep(0.35, 0.65, up.y);
     base = vec4(mix(base.rgb, SNOW, 0.92 * snow), base.a);
     let place = in.world_position.xyz;
     let way = place - view.world_position;

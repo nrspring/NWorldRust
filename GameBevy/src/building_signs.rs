@@ -4,6 +4,8 @@
 //! still takes. A fort says how many are inside, and also has a triangle while it can't be resupplied.
 //! If nothing is left of its walls, it is breached until somebody repairs it.
 
+use std::collections::{HashMap, HashSet};
+
 use bevy::{ecs::system::SystemParam, prelude::*, text::LineBreak};
 use world_view_bevy::{
     Step,
@@ -357,19 +359,22 @@ fn show_signs(
     mut pins: Option<ResMut<Assets<Pin>>>,
     mut commands: Commands,
 ) {
-    let is_right = |id: BuildingId, sign: &Sign| {
-        let mut signs = signs.0.iter();
-        signs.any(|it| it.0 == id && it.1 == *sign)
-    };
+    let wanted: HashMap<_, _> = signs.0.iter().map(|(id, sign)| (*id, sign)).collect();
+    let models: HashMap<_, _> = structures
+        .iter()
+        .map(|(it, model, shape)| (it.0, (model, shape)))
+        .collect();
+    let mut there = HashSet::new();
     for (anchor, Anchor(id), sign, children, mut transform, mut visibility) in &mut anchors {
-        if !is_right(*id, sign) {
+        if wanted.get(id) != Some(&sign) {
             commands.entity(anchor).despawn();
             continue;
         }
+        there.insert(*id);
         // The labels around it say so too.
         let is_selected = selected.0 == Some(Subject::Building(*id));
-        let model = structures.iter().find(|it| it.0.0 == *id && !is_selected);
-        let top = model.map(|(_, model, shape)| {
+        let model = models.get(id).filter(|_| !is_selected);
+        let top = model.map(|(model, shape)| {
             let top = shape.map_or(TOP, |it| model.size * it.max.y);
             let height = height_at(&map, model.place) + top;
             model.place.extend(height).xzy()
@@ -399,8 +404,7 @@ fn show_signs(
     }
     let (layer, Layer(alert)) = *layer;
     for (id, sign) in &signs.0 {
-        let is_there = anchors.iter().any(|it| it.1.0 == *id && it.2 == sign);
-        if !is_there {
+        if !there.contains(id) {
             let pin = Pin::new(sign.kind, sign.color);
             // In tests, nothing is drawn.
             let pin = pins.as_mut().map(|it| it.add(pin)).unwrap_or_default();

@@ -144,15 +144,19 @@ fn find_people(
         .collect()
 }
 
-/// How high a name is above a city that is at `foot` in the window, so that it isn't in front of
-/// anybody or of their names. `size` is how large the name is.
-fn height_over(people: &[[Vec2; 2]], names: &[Rect], foot: Vec2, size: Vec2) -> f32 {
+/// Where these people and the names of units are in the window.
+fn taken_by(people: &[[Vec2; 2]], names: &[Rect]) -> Vec<Rect> {
     let figures = people.iter().map(|[feet, head]| Rect {
         min: *head,
         max: Vec2::new(head.x, feet.y),
     });
-    let taken: Vec<Rect> = figures.chain(names.iter().copied()).collect();
-    foot.y - free_bottom(&taken, foot.x, foot.y - STEM, size)
+    figures.chain(names.iter().copied()).collect()
+}
+
+/// How high a name is above a city that is at `foot` in the window, so that it isn't in front of
+/// anything that is `taken`. `size` is how large the name is.
+fn height_over(taken: &[Rect], foot: Vec2, size: Vec2) -> f32 {
+    foot.y - free_bottom(taken, foot.x, foot.y - STEM, size)
 }
 
 /// How high the head of somebody is who stands right in front of the city, or 0 for nobody. The
@@ -181,6 +185,7 @@ fn make_way(
     mut gaps: Query<&mut Node, (With<Gap>, Without<Stem>)>,
 ) {
     let people = find_people(&viewpoint, &map, figures);
+    let taken = taken_by(&people, &names.0);
     let share = 1.0 - (-RISING * time.delta_secs()).exp();
     for (Anchor(city), children) in &anchors {
         let part = |has: &dyn Fn(Entity) -> bool| children.iter().find(|it| has(*it));
@@ -200,7 +205,7 @@ fn make_way(
         };
         let foot = viewpoint.cursor_at(foot_over(city, &map));
         let size = plate.size() * plate.inverse_scale_factor();
-        let goal = height_over(&people, &names.0, foot, size);
+        let goal = height_over(&taken, foot, size);
         let height = line + space;
         let height = match (goal - height).abs() < 0.5 {
             true => goal,
@@ -335,14 +340,17 @@ mod tests {
         let heights = |x: f32, feet: f32| {
             let person = [Vec2::new(x, feet), Vec2::new(x, feet - 46.0)];
             (
-                height_over(&[person], &[], foot, name),
+                height_over(&taken_by(&[person], &[]), foot, name),
                 head_over(&[person], foot),
             )
         };
-        assert_eq!(height_over(&[], &[], foot, name), STEM);
+        assert_eq!(height_over(&[], foot, name), STEM);
         // Somebody's name is where the city's would be.
         let taken = Rect::new(80.0, 150.0, 150.0, 175.0);
-        assert_eq!(height_over(&[], &[taken], foot, name), 50.0 + SPACE);
+        assert_eq!(
+            height_over(&taken_by(&[], &[taken]), foot, name),
+            50.0 + SPACE
+        );
         assert_eq!(head_over(&[], foot), 0.0);
         // In the city, a bit in front of it, and only in front of the name.
         assert_eq!(heights(105.0, 200.0), (46.0 + SPACE, 46.0));

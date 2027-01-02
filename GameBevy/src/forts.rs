@@ -61,7 +61,12 @@ impl Building {
 impl Day {
     /// Everybody in a fort.
     pub fn garrison(&self, fort: BuildingId) -> impl Iterator<Item = Info<'_>> {
-        self.units().filter(move |it| it.fort == Some(fort))
+        // Only what there is to know about those inside has to be found out, not about everybody.
+        let people = self.people.iter().filter(move |it| it.fort == Some(fort));
+        let troops = self.troops.iter().filter(move |it| it.fort == Some(fort));
+        people
+            .map(Info::from)
+            .chain(troops.map(|it| self.info_of(it)))
     }
 
     /// How many people that is. Troops have a lot of them.

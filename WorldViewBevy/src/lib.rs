@@ -66,6 +66,7 @@ pub mod room;
 pub mod runs;
 pub mod saved_map;
 pub mod shallows;
+mod shared;
 pub mod shortcuts;
 pub mod sight;
 pub mod sky;

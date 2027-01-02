@@ -8,12 +8,15 @@
 use std::{collections::HashMap, f32::consts::PI};
 
 use bevy::{
-    asset::embedded_asset,
+    asset::{embedded_asset, uuid_handle},
     gltf::{Gltf, GltfMaterialName},
     math::Affine3A,
     pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::{
+        render_resource::{AsBindGroup, ShaderType},
+        storage::ShaderBuffer,
+    },
     shader::ShaderRef,
     world_serialization::WorldInstanceReady,
 };
@@ -26,6 +29,7 @@ use crate::{
     model_files::ModelFiles,
     picture::{SHADE, SUN},
     room::{Room, make_room},
+    shared::buffer_with,
     sight::{Sight, height_at, meet},
     sky::{Air, linear_color, shader_path},
     topography::Topography,
@@ -206,9 +210,16 @@ pub(crate) type ModelMaterial = ExtendedMaterial<StandardMaterial, Outside>;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 pub(crate) struct Outside {
+    /// How much snow lies on it, from 0 to 1.
     #[uniform(100)]
-    outdoors: Outdoors,
+    snow: f32,
+    /// It is the same for all of them, so this is always `OUTDOORS`.
+    #[storage(101, read_only)]
+    outdoors: Handle<ShaderBuffer>,
 }
+
+/// Where the `Outdoors` are. `show_light` keeps them up to date.
+const OUTDOORS: Handle<ShaderBuffer> = uuid_handle!("5d0cf8b4-7c0e-4f6a-9a53-2c1f6a1f0e77");
 
 /// The same as in `models.wesl`.
 #[derive(Clone, Copy, PartialEq, ShaderType)]
@@ -217,14 +228,11 @@ struct Outdoors {
     sun: Vec3,
     shade: f32,
     ground: Vec3,
-    /// How much snow lies on it, from 0 to 1.
-    snow: f32,
 }
 
 impl Outdoors {
-    fn new(air: Air, snow: f32) -> Self {
+    fn new(air: Air) -> Self {
         Self {
-            snow,
             air,
             sun: SUN,
             shade: SHADE,
@@ -234,10 +242,10 @@ impl Outdoors {
 }
 
 impl Outside {
-    /// `show_light` keeps it up to date from then on.
-    pub(crate) fn new(viewpoint: &Viewpoint, snow: f32) -> Self {
+    pub(crate) fn new(snow: f32) -> Self {
         Self {
-            outdoors: Outdoors::new(Topography::default().air(viewpoint), snow),
+            snow,
+            outdoors: OUTDOORS,
         }
     }
 }
@@ -293,7 +301,6 @@ fn load_models(
 fn finish_model(
     ready: On<WorldInstanceReady>,
     models: Query<Option<&TeamColor>, With<Model>>,
-    viewpoint: Option<Res<Viewpoint>>,
     parts: Query<(
         &Transform,
         Option<&Children>,
@@ -307,7 +314,7 @@ fn finish_model(
     mut materials: ResMut<Materials>,
     mut commands: Commands,
 ) {
-    let (Some(viewpoint), Ok(team)) = (viewpoint, models.get(ready.entity)) else {
+    let Ok(team) = models.get(ready.entity) else {
         return;
     };
     let team = team.map(|it| Srgba::from(it.0).to_u8_array());
@@ -338,7 +345,7 @@ fn finish_model(
             let replacement = replacement.or_insert_with(|| {
                 replacements.add(ModelMaterial {
                     base: painted(original, paint),
-                    extension: Outside::new(&viewpoint, 0.0),
+                    extension: Outside::new(0.0),
                 })
             });
             commands
@@ -378,23 +385,16 @@ fn follow_files(
 fn show_light(
     viewpoint: Res<Viewpoint>,
     topography: Res<Topography>,
-    mut materials: ResMut<Assets<ModelMaterial>>,
+    mut before: Local<Option<Outdoors>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
-    let outdoors = Outdoors::new(topography.air(&viewpoint), 0.0);
-    let outdated: Vec<_> = materials
-        .iter()
-        .map(|(id, material)| {
-            let before = material.extension.outdoors;
-            let snow = before.snow;
-            (id, before, Outdoors { snow, ..outdoors })
-        })
-        .filter(|(_, before, after)| before != after)
-        .collect();
-    for (id, _, outdoors) in outdated {
-        if let Some(mut material) = materials.get_mut(id) {
-            material.extension.outdoors = outdoors;
-        }
+    let outdoors = Outdoors::new(topography.air(&viewpoint));
+    if *before == Some(outdoors) {
+        return;
     }
+    *before = Some(outdoors);
+    // It has a number of its own, and there is always room for that.
+    _ = buffers.insert(&OUTDOORS, buffer_with(&outdoors));
 }
 
 fn place_models(

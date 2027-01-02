@@ -70,7 +70,7 @@ struct Look {
     shot_ahead: vec2<f32>,
 }
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> look: Look;
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<storage, read> look: Look;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var colors: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var colors_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var ground: texture_2d<u32>;
